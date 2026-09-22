@@ -93,6 +93,7 @@
           - "{{ openbao_haproxy_package_name }}"
       register: openbao_haproxy_installed_nevra
       changed_when: false
+      check_mode: false
       when: openbao_haproxy_binary_ready | bool
 
     - name: Assert installed OpenBao HAProxy package identity
@@ -111,6 +112,7 @@
           - -vv
       register: openbao_haproxy_build_features
       changed_when: false
+      check_mode: false
       when: openbao_haproxy_binary_ready | bool
 
     - name: Assert OpenBao HAProxy supports TLS and Prometheus metrics

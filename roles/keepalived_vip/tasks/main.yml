@@ -63,6 +63,7 @@
           - "{{ keepalived_vip_package_name }}"
       register: keepalived_vip_installed_nevra
       changed_when: false
+      check_mode: false
       when: keepalived_vip_dependencies_ready
 
     - name: Assert installed Keepalived package identity
