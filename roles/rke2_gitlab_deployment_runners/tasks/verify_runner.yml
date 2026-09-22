@@ -11,11 +11,18 @@
     _dr_observed_chart: "{{ _dr_live_chart.stdout | from_json }}"
     _dr_repo_ca: "{{ _dr_observed_chart.spec.repoCA | default('') }}"
     _dr_expected_chart: "{{ lookup('ansible.builtin.template', 'helmchart.yaml.j2') | from_yaml }}"
+    # helm-controller v0.17.1 CRD defaults and typed JSON omitempty round-trip.
+    _dr_chart_defaults: {createNamespace: false, driver: secret, failurePolicy: reinstall}
+    _dr_observed_spec: >-
+      {{ _dr_chart_defaults | combine(_dr_observed_chart.spec | dict2items
+         | rejectattr('key', 'equalto', 'set') | items2dict) }}
+    _dr_expected_spec: "{{ _dr_chart_defaults | combine(_dr_expected_chart.spec) }}"
   ansible.builtin.assert:
     that:
-      - >-
-        (_dr_observed_chart.spec | dict2items | rejectattr('key', 'equalto', 'set') | items2dict)
-        == _dr_expected_chart.spec
+      - _dr_observed_spec.createNamespace is boolean
+      - _dr_observed_spec.driver is string
+      - _dr_observed_spec.failurePolicy is string
+      - _dr_observed_spec == _dr_expected_spec
       - >-
         (_dr_repo_ca | hash('sha256') == _dr.chart_repo_ca_sha256 | lower)
         if _dr.chart_repo_ca_src else ('repoCA' not in _dr_observed_chart.spec)

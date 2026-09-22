@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline API-shaped state store; never contacts Kubernetes or GitLab."""
+import copy
 import json
 import os
 import re
@@ -86,7 +87,17 @@ def admission_denial(pod):
 # Simulate only Helm's observed outputs, from the actual Ansible-published values.
 for path in (root / 'manifests').glob('rke2-gitlab-*.yaml'):
     chart = yaml.safe_load(path.read_text())
-    put(chart)
+    # helm-controller v0.17.1 CRD defaults and typed JSON omitempty round-trip.
+    live_chart = copy.deepcopy(chart)
+    live_spec = live_chart['spec']
+    live_spec.setdefault('driver', 'secret')
+    live_spec.setdefault('failurePolicy', 'reinstall')
+    if live_spec.get('createNamespace') is False:
+        del live_spec['createNamespace']
+    overrides = root / 'helmchart-live-spec-overrides.json'
+    if overrides.exists():
+        live_spec.update(json.loads(overrides.read_text()).get(chart['metadata']['name'], {}))
+    put(live_chart)
     release = chart['metadata']['name']
     ns = chart['spec']['targetNamespace']
     values = yaml.safe_load(chart['spec']['valuesContent'])

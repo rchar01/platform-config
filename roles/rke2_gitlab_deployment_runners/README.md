@@ -275,6 +275,12 @@ a UID/resourceVersion-bound dry-run patch also verifies denial through the
 reports that this subresource runtime probe was not exercised. Smoke does not
 inspect GitLab API settings or submit GitLab jobs.
 
+Live HelmChart comparison accounts only for helm-controller `v0.17.1`'s defaults:
+`driver: secret`, `failurePolicy: reinstall`, and omitted `createNamespace: false`.
+Types remain strict, and non-default values or other spec drift still fail.
+Repository CA authentication remains a separate digest/absence check. Static
+source comparison is unchanged; API normalization applies only to live smoke.
+
 ## Offline Verification
 
 ```bash

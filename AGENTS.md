@@ -145,6 +145,11 @@
   complete per-server phase evidence; post-check must report zero changes. See
   [Deployment Runners](roles/rke2_gitlab_deployment_runners/README.md).
 
+- Deployment Runner live HelmChart smoke normalizes only helm-controller `0.17.1`
+  defaults (`driver: secret`, `failurePolicy: reinstall`, omitted boolean
+  `createNamespace: false`). Keep strict types, complete remaining-spec comparison,
+  the separate repository-CA digest check and unchanged static-source comparison.
+
 - `rke2_gitlab_deployment_runner_pull_policy` accepts exactly `always` and
   `if-not-present`, default `always`. Render both executor policy and its
   singleton allowlist; manager Pods remain `Always`. Manual preload requires

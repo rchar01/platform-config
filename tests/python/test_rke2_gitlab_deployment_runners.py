@@ -193,6 +193,82 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
     run(smoke=True).assert_failure()
 
 
+def test_helm_chart_api_defaults_and_live_drift(harness, command_runner):
+    root, fixture, config, _ = harness
+    role = root / 'roles' / ROLE
+    defaults = yaml.safe_load((role / 'defaults/main.yml').read_text())
+    selected = defaults | config | {
+        PREFIX + 'chart_repo_ca_src': config[PREFIX + 'tls_ca_cert_src'],
+        PREFIX + 'chart_repo_ca_sha256': config[PREFIX + 'tls_ca_cert_sha256'],
+    }
+    dr = {key.removeprefix(PREFIX): value for key, value in selected.items() if key.startswith(PREFIX)}
+    play_vars = {'_dr': dr, '_dr_kubectl': [str(fixture / 'kubectl')],
+                 '_dr_repo_ca': Path(dr['chart_repo_ca_src']).read_text()}
+    render_tasks = []
+    for instance in config[ROLE]:
+        release = 'rke2-gitlab-' + instance['profile']
+        render_tasks.append({'ansible.builtin.template': {
+            'src': str(role / 'templates/helmchart.yaml.j2'),
+            'dest': str(fixture / 'manifests' / (release + '.yaml')), 'mode': '0644',
+        }, 'vars': {'_dr_runner': instance, '_dr_release': release}})
+    path = root / 'helm-chart-api.yml'
+    play = {'hosts': 'rke2_servers', 'connection': 'local', 'gather_facts': False,
+            'vars': play_vars, 'tasks': render_tasks}
+    path.write_text(yaml.safe_dump([play]))
+    environment = {'ANSIBLE_ROLES_PATH': str(root / 'roles'), 'DEPLOYMENT_RUNNER_FIXTURE': str(fixture)}
+    command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', path], environment=environment).assert_success()
+    sources = {p: p.read_bytes() for p in (fixture / 'manifests').iterdir()}
+
+    def verify(instance):
+        return {'ansible.builtin.include_role': {
+            'name': ROLE, 'tasks_from': 'verify_runner', 'defaults_from': 'unused',
+        }, 'vars': {'_dr_runner': instance, '_dr_release': 'rke2-gitlab-' + instance['profile']}}
+
+    tasks = []
+    for instance in config[ROLE]:
+        release = 'rke2-gitlab-' + instance['profile']
+        # Confirm the fixture models the actual API discrepancy, not the source.
+        observed = command_runner.run([fixture / 'kubectl', 'get', 'helmchart', release,
+                                       '-n', 'kube-system', '-o=json'], environment=environment).assert_success()
+        spec = json.loads(observed.stdout)['spec']
+        assert 'createNamespace' not in spec
+        assert spec['driver'] == 'secret' and spec['failurePolicy'] == 'reinstall'
+        tasks.append(verify(instance))
+
+    overrides = fixture / 'helmchart-live-spec-overrides.json'
+    instance = config[ROLE][0]
+
+    def override(patch):
+        return {'ansible.builtin.copy': {'dest': str(overrides), 'mode': '0600',
+                                        'content': json.dumps({'rke2-gitlab-apps': patch})}}
+
+    # Explicit false is equivalent too; retain the existing spec.set exception.
+    tasks += [override({'createNamespace': False, 'set': {'global.clusterCIDR': '10.42.0.0/16'}}), verify(instance)]
+    invalid = [
+        {'createNamespace': True}, {'createNamespace': 0},
+        {'createNamespace': 'false'}, {'createNamespace': None},
+        {'driver': 'configmap'}, {'driver': None},
+        {'failurePolicy': 'abort'}, {'failurePolicy': None},
+        {'repo': 'https://unreviewed.example.test'}, {'valuesContent': 'changed'},
+        {'repoCA': play_vars['_dr_repo_ca'] + '\n'}, {'unexpectedField': 'unreviewed'},
+    ]
+    for patch in invalid:
+        tasks += [override(patch), {'block': [verify(instance), {
+            'name': 'Reject unexpected smoke acceptance',
+            'ansible.builtin.fail': {'msg': 'Live HelmChart drift was accepted'},
+        }], 'rescue': [{'ansible.builtin.assert': {
+            'that': "ansible_failed_task.name == 'Require the exact Helm source values and selected repository CA'",
+        }}]}]
+    play['tasks'] = tasks
+    path.write_text(yaml.safe_dump([play]))
+    command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', path],
+                       environment=environment, timeout=180).assert_success()
+    assert all(p.read_bytes() == content for p, content in sources.items())
+    assert not (fixture / 'state.json').exists()
+    calls = [json.loads(line) for line in (fixture / 'calls.jsonl').read_text().splitlines()]
+    assert all('get' in call or 'status' in call for call in calls)
+
+
 def test_invalid_inputs_fail_before_api_or_credentials(harness, command_runner):
     root, fixture, config, run = harness
     cases = [
