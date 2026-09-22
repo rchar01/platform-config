@@ -11,6 +11,12 @@ import yaml
 
 from ansible_test_helpers import assert_failed_with, run_playbook
 from conftest import CommandRunner
+from test_pki_host_local_trust_helper import (
+    TrustCase,
+    install_trust,
+    tree_snapshot,
+    trust_case as trust_case,
+)
 
 
 @dataclass(frozen=True)
@@ -138,6 +144,75 @@ def test_openbao_active_maintenance_with_absent_listener_never_stages(
         extra_vars=({"openbao_lifecycle_test_root": str(isolated_test_dir)},),
     )
     assert_failed_with(result, "private completion marker")
+
+
+@pytest.mark.parametrize("check", (False, True), ids=("normal", "check"))
+@pytest.mark.parametrize("retained", (False, True), ids=("absent", "trust-only"))
+@pytest.mark.parametrize("trust_id", (None, "reviewed-v1"), ids=("omitted", "selected"))
+def test_openbao_staging_task_authenticates_optional_trust(
+    repo_root: Path, trust_case: TrustCase, trust_id: str | None,
+    retained: bool, check: bool,
+) -> None:
+    root = trust_case.work
+    state = root / "state"
+    if retained:
+        install_trust(trust_case, state)
+    before = tree_snapshot(state)
+    variables = {
+        "pki_host_local_certificate_lifecycle_helper_path": str(
+            repo_root / "roles/pki_host_local_certificate/files/platform-pki-host-local-lifecycle"
+        ),
+        "pki_host_local_certificate_state_root": str(state),
+        "pki_host_local_certificate_pending_root": str(root / "tls-pending"),
+        "pki_host_local_certificate_versions_root": str(root / "tls-versions"),
+        "pki_host_local_certificate_service": "openbao-test-01",
+        "pki_host_local_certificate_target": "test-target",
+        "pki_host_local_certificate_service_adapter": "openbao-pristine-v1",
+        "pki_host_local_certificate_service_unit": "openbao.service",
+        "pki_host_local_certificate_service_config_path": str(root / "listener.hcl"),
+        "pki_host_local_certificate_openbao_node_dns": "bao-1.test",
+        "pki_host_local_certificate_openbao_node_address": "192.0.2.10",
+        "pki_host_local_certificate_openbao_backend_port": 18200,
+        "pki_host_local_certificate_openbao_cluster_port": 8201,
+        "pki_host_local_certificate_openbao_container_versions_root": "/openbao/config/tls-versions",
+        "pki_host_local_certificate_openbao_base_config_dir": "/openbao/config",
+        "pki_host_local_certificate_openbao_raft_data_dir": str(root / "raft"),
+        "pki_host_local_certificate_openbao_bootstrap_marker_path": str(root / "marker.json"),
+        "expected_trust_id": "" if trust_id is None else trust_id,
+        "expected_status": "trust-only" if retained else "absent",
+    }
+    # Task-only callers do not load PKI role defaults.
+    if trust_id is not None:
+        variables["pki_host_local_certificate_trust_id"] = trust_id
+    playbook = root / "staging.yml"
+    playbook.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": variables,
+        "tasks": [
+            {"ansible.builtin.include_tasks": str(
+                repo_root / "roles/openbao/tasks/staging_lifecycle_preflight.yml"
+            )},
+            {"ansible.builtin.assert": {"that": [
+                "openbao_staging_lifecycle_preflight_result.cmd[-2] == '--trust-id'",
+                "openbao_staging_lifecycle_preflight_result.cmd[-1] == expected_trust_id",
+                "(openbao_staging_lifecycle_preflight_result.stdout | from_json).status == expected_status",
+                "not openbao_staging_lifecycle_preflight_result.changed",
+            ]}},
+        ],
+    }]), encoding="utf-8")
+    result = trust_case.runner.run([
+        "ansible-playbook", "-i", "localhost,", playbook,
+        *(["--check"] if check else []),
+    ], timeout=30)
+    if retained and trust_id is None:
+        assert_failed_with(result, "select one exact trust ID")
+    else:
+        result.assert_success()
+        assert "changed=0" in result.stdout
+    assert tree_snapshot(state) == before
+    assert state.exists() == retained
+    for name in ("listener.hcl", "tls-pending", "tls-versions", "raft", "marker.json"):
+        assert not (root / name).exists()
 
 
 def test_openbao_orchestration_runs_exact_mocked_role_order(

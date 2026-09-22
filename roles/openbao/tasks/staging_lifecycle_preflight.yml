@@ -37,7 +37,7 @@
       - --bootstrap-marker-path
       - "{{ pki_host_local_certificate_openbao_bootstrap_marker_path }}"
       - --trust-id
-      - "{{ pki_host_local_certificate_trust_id }}"
+      - "{{ pki_host_local_certificate_trust_id | default('') }}"
   register: openbao_staging_lifecycle_preflight_result
   changed_when: false
   check_mode: false
