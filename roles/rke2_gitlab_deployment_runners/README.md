@@ -177,6 +177,34 @@ Select API service and endpoint addresses, GitLab and other necessary targets
 privately. CNI/DNAT behavior and actual connectivity require live qualification.
 Neither jobs nor managers can mutate these policies through the granted RBAC.
 
+### Optional Job Pod DNS Lookup Order
+
+`rke2_gitlab_deployment_runner_dns_ndots` defaults to `""`, which omits the
+override. An explicit value must be an integer from `0` through `15`; booleans,
+numeric strings and null are rejected before filesystem, credential or API reads.
+For example, a private selection can use:
+
+```yaml
+rke2_gitlab_deployment_runner_dns_ndots: 1
+```
+
+The role renders this as a string-valued `ndots` option in the Kubernetes
+executor's `dns_config`. It applies to both build and helper containers in new
+job Pods for both profiles, including helper checkout before the job script.
+Runner's default `ClusterFirst` policy, cluster DNS nameserver and generated
+search domains remain in effect; manager Pod DNS is not changed.
+
+With `1`, names containing at least one dot are tried as written before search
+suffix expansion. This can avoid failed upstream queries for suffixed forms of
+a known fully qualified name, but also changes lookup order for partially
+qualified names such as `service.namespace`. It does not repair upstream DNS or
+establish connectivity. Keep the existing DNS NetworkPolicy and strict TLS.
+Review guarded convergence, manager rollout and zero-change post-checks; then
+qualify normal helper checkout and artifact traffic using fresh acceptance jobs.
+Existing job Pods retain their resolver settings.
+
+See [Runner 18.11.3 Pod DNS settings](https://github.com/gitlabhq/gitlab-runner/blob/v18.11.3/docs/executors/kubernetes/_index.md#configure-pod-dns-settings).
+
 ### Native Job Pod Admission
 
 Each profile owns a cluster-scoped `ValidatingAdmissionPolicy` and matching

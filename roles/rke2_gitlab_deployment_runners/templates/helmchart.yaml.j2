@@ -100,6 +100,12 @@ spec:
             helper_memory_limit = "256Mi"
             helper_ephemeral_storage_request = "128Mi"
             helper_ephemeral_storage_limit = "512Mi"
+{% if _dr.dns_ndots != '' %}
+            [runners.kubernetes.dns_config]
+              [[runners.kubernetes.dns_config.options]]
+                name = "ndots"
+                value = {{ (_dr.dns_ndots | string) | to_json }}
+{% endif %}
             [runners.kubernetes.affinity]
               [runners.kubernetes.affinity.node_affinity]
                 [runners.kubernetes.affinity.node_affinity.required_during_scheduling_ignored_during_execution]

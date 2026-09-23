@@ -158,6 +158,13 @@
   aligned with private `job_image`; switching to Zot uses its verified destination
   digest and restores `always`. No automatic import, push or CI policy override.
 
+- `rke2_gitlab_deployment_runner_dns_ndots` is optional: empty string by default,
+  otherwise a strict integer `0`–`15`. Render a string-valued job-Pod DNS option
+  for both profiles, including helpers; preserve default omission, ClusterFirst,
+  manager DNS, image pins and NetworkPolicies. Reject invalid values before I/O;
+  smoke must retain exact configuration drift checks. Lookup order is not proof
+  of DNS connectivity or helper checkout; qualify fresh jobs after rollout.
+
 - Standalone kube-vip and Runner smoke must resolve optional role defaults in
   a separate namespace, with explicit inventory values taking precedence.
   Do not invoke role convergence or load defaults over inventory to obtain them.

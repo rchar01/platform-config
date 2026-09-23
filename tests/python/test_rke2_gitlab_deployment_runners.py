@@ -269,6 +269,76 @@ def test_helm_chart_api_defaults_and_live_drift(harness, command_runner):
     assert all('get' in call or 'status' in call for call in calls)
 
 
+def test_optional_dns_ndots_render_and_smoke_drift(harness, command_runner):
+    root, fixture, config, _ = harness
+    role = root / 'roles' / ROLE
+    defaults = yaml.safe_load((role / 'defaults/main.yml').read_text())
+    selected = defaults | config
+    tasks = []
+    cases = [('omitted', None), ('empty', ''), ('zero', 0), ('one', 1), ('maximum', 15)]
+    for label, value in cases:
+        settings = selected if label == 'omitted' else selected | {PREFIX + 'dns_ndots': value}
+        dr = {key.removeprefix(PREFIX): val for key, val in settings.items() if key.startswith(PREFIX)}
+        tasks += [
+            {'ansible.builtin.set_fact': {'_deployment_runner_config': settings}},
+            {'ansible.builtin.include_tasks': str(role / 'tasks/validate.yml'), 'vars': {
+                '_dr': dr, '_dr_instances': settings[ROLE], '_dr_leader': 'server',
+            }},
+        ]
+        for instance in settings[ROLE]:
+            tasks.append({'ansible.builtin.template': {
+                'src': str(role / 'templates/helmchart.yaml.j2'),
+                'dest': str(root / f'{label}-{instance["profile"]}.yml'), 'mode': '0600',
+            }, 'vars': {'_dr': dr, '_dr_runner': instance,
+                        '_dr_release': 'rke2-gitlab-' + instance['profile']}})
+    playbook = root / 'dns-ndots.yml'
+    play = {'hosts': 'rke2_servers', 'connection': 'local', 'gather_facts': False, 'tasks': tasks}
+    playbook.write_text(yaml.safe_dump([play]))
+    environment = {'ANSIBLE_ROLES_PATH': str(root / 'roles'), 'DEPLOYMENT_RUNNER_FIXTURE': str(fixture)}
+    command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', playbook],
+                       environment=environment, timeout=120).assert_success()
+    for instance in config[ROLE]:
+        baseline = None
+        for label, value in cases:
+            chart = yaml.safe_load((root / f'{label}-{instance["profile"]}.yml').read_text())
+            values = yaml.safe_load(chart['spec']['valuesContent'])
+            runner = tomllib.loads(values['runners'].pop('config'))
+            executor = runner['runners'][0]['kubernetes']
+            assert 'dns_policy' not in executor
+            assert 'dnsConfig' not in values and 'dnsPolicy' not in values
+            if label in ('omitted', 'empty'):
+                assert 'dns_config' not in executor
+            else:
+                assert executor.pop('dns_config') == {'options': [{'name': 'ndots', 'value': str(value)}]}
+            if baseline is None:
+                baseline = values, runner
+            assert (values, runner) == baseline
+        shutil.copy(root / f'one-{instance["profile"]}.yml',
+                    fixture / 'manifests' / ('rke2-gitlab-' + instance['profile'] + '.yaml'))
+    assert not (fixture / 'calls.jsonl').exists()
+
+    # Smoke must bind the selected option, not just accept any valid DNS config.
+    play['vars'] = {'_dr': {key.removeprefix(PREFIX): value for key, value in selected.items()
+                          if key.startswith(PREFIX)} | {'dns_ndots': 1},
+                    '_dr_kubectl': [str(fixture / 'kubectl')]}
+    play['tasks'] = [{'ansible.builtin.include_role': {
+        'name': ROLE, 'tasks_from': 'verify_runner', 'defaults_from': 'unused',
+    }, 'vars': {'_dr_runner': instance, '_dr_release': 'rke2-gitlab-' + instance['profile']}}
+        for instance in config[ROLE]]
+    playbook.write_text(yaml.safe_dump([play]))
+    args = ['ansible-playbook', '-i', root / 'inventory.yml', playbook, '--check']
+    command_runner.run(args, environment=environment).assert_success()
+    source = fixture / 'manifests/rke2-gitlab-apps.yaml'
+    chart = yaml.safe_load(source.read_text())
+    chart['spec']['valuesContent'] = chart['spec']['valuesContent'].replace('value = "1"', 'value = "2"')
+    source.write_text(yaml.safe_dump(chart))
+    drifted = source.read_bytes()
+    result = command_runner.run(args, environment=environment).assert_failure()
+    assert 'Require the exact Helm source values and selected repository CA' in result.stdout
+    assert source.read_bytes() == drifted
+    assert not (fixture / 'state.json').exists()
+
+
 def test_invalid_inputs_fail_before_api_or_credentials(harness, command_runner):
     root, fixture, config, run = harness
     cases = [
@@ -290,6 +360,8 @@ def test_invalid_inputs_fail_before_api_or_credentials(harness, command_runner):
     ]
     cases += [{PREFIX + 'pull_policy': value}
               for value in ('never', 'Always', 'always ', '', True, ['always'], {}, None)]
+    cases += [{PREFIX + 'dns_ndots': value}
+              for value in (True, False, '1', ' ', 1.0, -1, 16, [], {}, None)]
     # Batch through the real validator task file in one Ansible process, with
     # independent expected-failure blocks; no task-position extraction.
     defaults = yaml.safe_load((root / 'roles' / ROLE / 'defaults/main.yml').read_text())

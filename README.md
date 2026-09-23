@@ -139,6 +139,8 @@ the initial permissions cover fixed canaries, not general application deployment
 For a temporary registry-free job image, use the documented
 [manual preload and Zot handoff](roles/rke2_gitlab_deployment_runners/README.md#temporary-manual-image-preload)
 with the private `if-not-present` exception; the public pull-policy default stays `always`.
+An optional [job-Pod DNS lookup order](roles/rke2_gitlab_deployment_runners/README.md#optional-job-pod-dns-lookup-order)
+setting lets private inventory select `ndots` without changing cluster DNS or network policy.
 
 See the [legacy in-cluster Runner](roles/rke2_gitlab_runner/README.md) for private
 Helm repository and checkout-origin overrides, and the docs index for

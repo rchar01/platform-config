@@ -12,6 +12,8 @@ rke2_gitlab_deployment_runner_manager_image: docker.io/gitlab/gitlab-runner:alpi
 rke2_gitlab_deployment_runner_helper_image: docker.io/gitlab/gitlab-runner-helper:x86_64-v18.11.3@sha256:571952e633d345c74af6458eda2948da99cf5315ce9017e1cab22a4c2226887c
 rke2_gitlab_deployment_runner_job_image: ""
 rke2_gitlab_deployment_runner_pull_policy: always
+# Empty preserves the Kubernetes-generated resolver options for job Pods.
+rke2_gitlab_deployment_runner_dns_ndots: ""
 rke2_gitlab_deployment_runner_acceptance_namespace: ""
 rke2_gitlab_deployment_runner_platform_acceptance_namespace: ""
 rke2_gitlab_deployment_runner_egress: []

@@ -88,6 +88,14 @@
       - _dr.pull_policy in ['always', 'if-not-present']
     fail_msg: Deployment Runner pull policy must be exactly always or if-not-present.
 
+- name: Validate optional deployment Runner DNS ndots
+  ansible.builtin.assert:
+    that:
+      - >-
+        (_dr.dns_ndots is string and _dr.dns_ndots == '') or
+        (_dr.dns_ndots is integer and _dr.dns_ndots >= 0 and _dr.dns_ndots <= 15)
+    fail_msg: Deployment Runner DNS ndots must be empty or an integer from 0 through 15.
+
 - name: Validate pinned chart images and required egress
   ansible.builtin.assert:
     that:
