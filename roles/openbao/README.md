@@ -33,8 +33,11 @@ staging. Stage inventory selects the fixed controller public CA input and pins
 its bytes with `openbao_tls_ca_sha256`; when defined, this digest is enforced by
 the descriptor-pinned CA install action as well as preparation preflight.
 
-The seven [CI initial deployment routes](../../docs/openbao-initial-deployment.md)
+The nine [CI initial deployment routes](../../docs/openbao-initial-deployment.md)
 wrap per-node filesystem PKI and the existing whole-cluster bootstrap playbooks.
+Initial PKI preparation admits only safely absent or exact helper/trust state,
+reuses the trust installer, and requires a real zero-change replay plus the full
+request preflight. Partial preparation requires reviewed recovery.
 Their preflight is read-only; bootstrap start retains its double preflight and
 rollback, while completion requires a real zero-change check before persistence.
 

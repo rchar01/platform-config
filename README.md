@@ -150,8 +150,8 @@ Helm repository and checkout-origin overrides, and the docs index for
   OS, Podman and the lifecycle helper without storage convergence; staging uses
   the pinned public validation CA and existing pristine playbook. All applies
   require fresh checks and zero-change post-checks, with complete phase evidence.
-- **CI initial deployment:** seven fixed [PKI and bootstrap routes](docs/openbao-initial-deployment.md)
-  provide one-node filesystem issue/activation plans and actions, whole-cluster
+- **CI initial deployment:** nine fixed [PKI preparation, issuance and bootstrap routes](docs/openbao-initial-deployment.md)
+  provide one-node trust preparation and filesystem issue/activation, whole-cluster
   bootstrap start, and zero-change completion qualification before persistence.
   Fixed CA/trust/status inputs and complete phase evidence bind each operation;
   offline signing and the attended initialization/unseal ceremony stay separate.

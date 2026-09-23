@@ -25,3 +25,9 @@
         name: openbao
         tasks_from: initial_pki_preflight.yml
       when: openbao_initial_action in ['pki-request', 'pki-activate']
+
+    - name: Inspect safely absent or exact OpenBao PKI preparation
+      ansible.builtin.include_role:
+        name: openbao
+        tasks_from: initial_pki_prepare_preflight.yml
+      when: openbao_initial_action == 'pki-prepare'

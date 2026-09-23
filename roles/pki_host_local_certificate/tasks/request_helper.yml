@@ -70,7 +70,7 @@
 
 - name: Install host-local certificate request helper
   ansible.builtin.copy:
-    src: platform-pki-host-local-request
+    src: "{{ role_path }}/files/platform-pki-host-local-request"
     dest: "{{ pki_host_local_certificate_request_helper_path }}"
     owner: root
     group: root

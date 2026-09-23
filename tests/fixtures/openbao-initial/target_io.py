@@ -2,6 +2,9 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
 
 from ansible.plugins.action import ActionBase
 
@@ -15,6 +18,19 @@ class ActionModule(ActionBase):
         log = Path(variables['fixture_calls'])
         with log.open('a') as stream:
             stream.write(json.dumps(args) + '\n')
+        if not args:
+            return dict(changed=False, ansible_facts={'services': {'openbao.service': {'state': 'stopped'}}})
+        module = variables.get('fixture_native_module')
+        if module:
+            # Only the preparation fixture selects these real install actions.
+            key = 'ingress_root' if module == 'platform_pki_trust_ingress' else 'dest'
+            args[key] = str(target / args[key].lstrip('/'))
+            self._task.args = args
+            action = self._shared_loader_obj.action_loader.get(
+                module, task=self._task, connection=self._connection,
+                play_context=self._play_context, loader=self._loader,
+                templar=self._templar, shared_loader_obj=self._shared_loader_obj)
+            return action.run(tmp=tmp, task_vars=variables)
         if 'path' in args:
             original = args['path']
             args['path'] = str(target / original.lstrip('/'))
@@ -30,6 +46,60 @@ class ActionModule(ActionBase):
             return dict(changed=False, status=dict(ActiveState=scenario.get('active', 'inactive'),
                                                   UnitFileState=scenario.get('unit', 'masked')))
         argv = args['argv']
+        if argv[:2] == ['python3', '-c']:
+            # Execute the shipped guard; map target paths and synthetic ownership
+            # only. No host accounts, service state or credentials are changed.
+            def mapped(value: Any) -> Any:
+                if isinstance(value, dict):
+                    return {key: mapped(item) for key, item in value.items()}
+                if isinstance(value, list):
+                    return [mapped(item) for item in value]
+                if isinstance(value, str) and value.startswith('/'):
+                    return str(target / value.lstrip('/'))
+                return value
+            inputs = mapped(json.loads(argv[3]))
+            namespace: dict[str, Any] = {'__name__': 'fixture_guard'}
+            exec(argv[2], namespace)
+            original = Path.lstat
+
+            def guard_metadata(path, *args, **kwargs):
+                info = original(path, *args, **kwargs)
+                data = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+                data.update(st_uid=0, st_gid=0)
+                if str(path) == inputs['raft']:
+                    data.update(st_uid=100, st_gid=1000)
+                if str(path) == inputs['listener']:
+                    data['st_gid'] = 1000
+                if not path.is_relative_to(target):
+                    data['st_mode'] &= ~0o022
+                return SimpleNamespace(**data)
+
+            account = SimpleNamespace(pw_name='fixture', pw_gid=1234, pw_uid=1234)
+            try:
+                with patch.object(Path, 'lstat', guard_metadata), \
+                     patch('pwd.getpwuid', side_effect=KeyError() if scenario.get('missing_uid') else None,
+                           return_value=account), \
+                     patch('os.initgroups'), patch('os.setgid'), patch('os.setuid'):
+                    if scenario.get('no_traversal'):
+                        with patch('os.access', return_value=False):
+                            observed = namespace['inspect'](inputs)
+                    else:
+                        observed = namespace['inspect'](inputs)
+                return dict(changed=False, rc=0, stdout=observed, stderr='')
+            except (OSError, KeyError, ValueError) as error:
+                return dict(failed=True, changed=False, msg=str(error))
+        if argv[:3] == ['/usr/bin/env', 'python3', '-c']:
+            assert argv[3] == 'import cryptography'
+            return self._execute_module(module_name='ansible.builtin.command', module_args=args, task_vars=variables)
+        if argv[0] == 'find':
+            argv[1] = str(target / argv[1].lstrip('/'))
+            return self._execute_module(module_name='ansible.builtin.command', module_args={'argv': argv}, task_vars=variables)
+        if argv[1] in ('prepare', 'install'):
+            assert argv[0].endswith('/platform-pki-host-local-trust')
+            argv = [str(target / value.lstrip('/')) if value.startswith('/') else value for value in argv]
+            result = self._execute_module(module_name='ansible.builtin.command', module_args={'argv': argv}, task_vars=variables)
+            result['stdout'] = str(result.get('stdout', '')).replace(str(target), '')
+            return result
         if argv[0] == '/usr/bin/realpath':
             return dict(changed=False, rc=0, stdout=argv[-1], stderr='')
         command = argv[1]

@@ -1,0 +1,27 @@
+---
+# Repeat the complete source, cohort and target barrier in the action itself.
+- name: Inspect fixed preparation before any helper copy
+  ansible.builtin.import_playbook: openbao-initial-preflight.yml
+  vars:
+    openbao_initial_action: pki-prepare
+
+- name: Prepare one dormant OpenBao target for initial filesystem issuance
+  hosts: openbao
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  strategy: linear
+  vars:
+    openbao_initial_action: pki-prepare
+  tasks:
+    - name: Require the fixed preparation action
+      ansible.builtin.assert:
+        that:
+          - openbao_initial_action == 'pki-prepare'
+
+    - name: Install reviewed helpers and trust in their owning role context
+      # Task-only inclusion avoids the PKI role's repository-policy dependency.
+      # Bind its source context explicitly for helper stats and copies.
+      ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/trust.yml
+      vars:
+        role_path: "{{ playbook_dir }}/../roles/pki_host_local_certificate"

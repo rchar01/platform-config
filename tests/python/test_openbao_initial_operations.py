@@ -7,6 +7,8 @@ from test_openbao_preparation_operations import HOSTS, inventory, launcher  # no
 
 PREFIX = ['inventory', 'connectivity', 'openbao-initial-preflight']
 ROUTES = {
+    'openbao-pki-prepare-plan': [],
+    'openbao-pki-prepare': ['openbao-pki-prepare', 'openbao-pki-prepare-idempotence', 'openbao-pki-prepare-post-check'],
     'openbao-pki-request-plan': [],
     'openbao-pki-request': ['openbao-pki-request'],
     'openbao-pki-activate-plan': [],
@@ -44,7 +46,12 @@ def test_exact_initial_phase_contract(launcher, operation):
         assert args[args.index('--limit') + 1] == limit
         assert ('--check' in args) == (call['phase'] == 'openbao-bootstrap-complete-check')
         assert ('--diff' in args) == ('--check' in args)
-        if call['phase'] != 'openbao-initial-preflight':
+        if call['phase'] == 'openbao-pki-prepare-post-check':
+            assert args[2].endswith('/playbooks/openbao-initial-preflight.yml')
+            assert 'openbao_initial_action=pki-request' in args
+        elif call['phase'] == 'openbao-pki-prepare-idempotence':
+            assert args[2].endswith('/playbooks/openbao-pki-prepare.yml')
+        elif call['phase'] != 'openbao-initial-preflight':
             name = call['phase'].removesuffix('-check')
             folder = 'maintenance/' if name.startswith('openbao-bootstrap-') else ''
             assert args[2].endswith(f'/playbooks/{folder}{name}.yml')
@@ -62,6 +69,15 @@ def test_every_gate_requires_complete_selected_evidence(launcher, operation, pha
 @pytest.mark.parametrize('phase', ['openbao-initial-preflight', 'openbao-bootstrap-complete-check'])
 def test_readonly_gates_fail_closed(launcher, phase, fault):
     result, calls = run(launcher, 'openbao-bootstrap-complete', phase=phase, fault=fault)
+    result.assert_failure()
+    assert calls[-1]['phase'] == phase
+
+
+@pytest.mark.parametrize('phase', ['openbao-initial-preflight', 'openbao-pki-prepare-idempotence',
+                                  'openbao-pki-prepare-post-check'])
+@pytest.mark.parametrize('fault', ['changed', 'duplicate', 'rescued', 'ok'])
+def test_prepare_zero_change_and_complete_evidence(launcher, phase, fault):
+    result, calls = run(launcher, 'openbao-pki-prepare', phase=phase, fault=fault)
     result.assert_failure()
     assert calls[-1]['phase'] == phase
 

@@ -251,13 +251,14 @@
 
 ## OpenBao Activation Boundary
 
-- Seven CI-only initial deployment routes add per-node `openbao-pki-request-plan`,
+- Nine CI-only initial deployment routes add per-node `openbao-pki-prepare-plan`,
+  `openbao-pki-prepare`, `openbao-pki-request-plan`,
   `openbao-pki-request`, `openbao-pki-activate-plan`, `openbao-pki-activate` and
   full-cohort `openbao-bootstrap-start`, `openbao-bootstrap-complete-plan`,
   `openbao-bootstrap-complete`. Validate/snapshot transport JSON before inventory,
   guard the whole canonical disjoint Rocky cohort (including storage-only exclusion),
   and require complete selected-host evidence at every phase. PKI is filesystem
-  ISSUE-only. Read-only preflight uses task-only PKI validators, exact staged helper,
+  ISSUE-only. Request/activation preflight uses task-only PKI validators, exact staged helper,
   preprovisioned trust and stopped/masked custody; preserve activation replay/recovery
   and stop/remask semantics. Start uses the existing double-preflight/rollback play
   with no check/plan; completion uses its real zero-change check then normal apply.
@@ -268,6 +269,25 @@
   reuse the private writer lock plus procedural ceremony/lifecycle exclusion.
   No helper protocol, locks or activation SSH-source guard changes. See
   [Initial Deployment](docs/openbao-initial-deployment.md).
+
+- Initial PKI preparation admits only exact staged lifecycle plus absent
+  request/trust helpers and state root, or exact all-helper/installed-trust state.
+  Repeat all source/target checks in the action before helper copies; reuse
+  task-only validators, filesystem preflight and dormant custody. Fresh plan is
+  gated by descriptor-pinned native policy/signer source validation before any
+  helper copy; all shipped helpers need protected bounded source metadata before
+  checksum or code loading. Reuse the shipped pure validators without helper changes.
+  Shipped source modes admit exactly `0700` or `0755` for private-umask Git
+  checkouts; keep target helper mode exactly `0755`.
+  Planning is observational and never calls `trust.yml`; exact trust authentication and
+  installation use its owning role context without dependencies. Require normal
+  prepare, a real zero-change second prepare, then full request preflight.
+  Reject partial/retained/drifted state before copies: reviewed recovery is
+  separate, preserving underlying trust-helper semantics. Require inactive/masked
+  staging, pristine Raft, absent leaf/pending/version/bootstrap state and local
+  transfer UID/traversal readiness; actual SSH transfer remains separately
+  qualified. No account/access provisioning, exchange-parent creation, CSR,
+  leaf or service action; do not weaken request gates.
 
 - The four CI-only `openbao-host-plan/apply` and `openbao-stage-plan/apply`
   routes select the exact canonical three-host Rocky cohort, disjoint from

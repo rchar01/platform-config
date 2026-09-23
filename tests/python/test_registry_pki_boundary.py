@@ -199,6 +199,7 @@ def test_only_target_local_registry_pki_entry_points_remain(repo_root: Path) -> 
         "response_activate.yml",
         "response_preflight.yml",
         "trust.yml",
+        "trust_install.yml",
         "validate_client_stage.yml",
         "validate_target_local.yml",
         "validate_trust.yml",

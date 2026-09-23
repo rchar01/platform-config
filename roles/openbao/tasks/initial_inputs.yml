@@ -4,7 +4,7 @@
     that:
       - lookup('ansible.builtin.env', 'CI') == 'true'
       - not ansible_check_mode
-      - openbao_initial_action in ['pki-request', 'pki-activate', 'bootstrap-start', 'bootstrap-complete']
+      - openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate', 'bootstrap-start', 'bootstrap-complete']
       - groups.get('openbao', []) | length == 3
       - groups['openbao'] | difference(groups.get('rocky', [])) | length == 0
       - >-
@@ -16,7 +16,7 @@
           + groups.get('openbao_storage', [])
         ) | length == 0
       - >-
-        (openbao_initial_action in ['pki-request', 'pki-activate']
+        (openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate']
          and ansible_play_hosts_all == [inventory_hostname] and ansible_limit == inventory_hostname)
         or (openbao_initial_action in ['bootstrap-start', 'bootstrap-complete']
             and ansible_play_hosts_all | sort == groups['openbao'] | sort

@@ -19,6 +19,20 @@ inputs. The OpenBao request play honors integer inventory
 read-only validation tasks; activation preserves existing replay/recovery and
 stop/remask behavior.
 
+The fixed OpenBao PKI preparation pair reuses `trust.yml` in this role's context.
+Fresh planning never calls the installer; exact replay is admitted only after
+the OpenBao read-only barrier excludes partial helper/trust and lifecycle state.
+Before any copy, the fixed controller source gate pins protected public bytes
+and reuses the shipped helper's pure policy/signer validators and principal
+bindings. All three shipped helper sources pass ownership, mode, link and size
+checks before hashing or loading code. Shipped sources accept exactly `0700` or
+`0755` (including Git checkout under CI's `umask 077`); target helpers remain
+strictly `0755`. Helper bytes/protocols remain unchanged.
+The action installs reviewed helpers/trust, then requires a real zero-change
+second preparation and full request preflight. Existing helper recovery semantics
+remain available for reviewed recovery, but the fixed route rejects partial
+state before any copy and does not invoke automatic recovery.
+
 The separate `lifecycle_helper_prepare.yml` entry point installs only the fixed
 lifecycle helper and its Python cryptography prerequisite for
 [OpenBao host preparation](../../docs/openbao-preparation.md). Fresh check mode

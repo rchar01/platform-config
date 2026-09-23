@@ -1,0 +1,88 @@
+---
+- name: Validate pinned controller trust content and shipped preparation helpers without writes
+  openbao_pki_prepare_sources:
+    sources: "{{ pki_host_local_certificate_trust_sources }}"
+    sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+    requester_principal: "{{ pki_host_local_certificate_requester_principal }}"
+    response_principal: "{{ pki_host_local_certificate_response_principal }}"
+  register: openbao_prepare_helper_sources
+
+- name: Validate common initial PKI inputs and stopped masked staging
+  ansible.builtin.import_tasks: initial_pki_common.yml
+
+- name: Inspect fixed preparation state and local exchange access without writes
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/initial-pki-prepare-preflight.py') }}"
+      - "{{ openbao_prepare_inputs | to_json }}"
+  vars:
+    openbao_prepare_inputs:
+      helpers:
+        - path: "{{ pki_host_local_certificate_lifecycle_helper_path }}"
+          sha256: "{{ openbao_prepare_helper_sources.helper_sha256.lifecycle }}"
+        - path: "{{ pki_host_local_certificate_request_helper_path }}"
+          sha256: "{{ openbao_prepare_helper_sources.helper_sha256.request }}"
+        - path: "{{ pki_host_local_certificate_trust_helper_path }}"
+          sha256: "{{ openbao_prepare_helper_sources.helper_sha256.trust }}"
+      state: "{{ pki_host_local_certificate_state_root }}"
+      trust_id: "{{ pki_host_local_certificate_trust_id }}"
+      trust_sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+      absent:
+        - "{{ pki_host_local_certificate_pending_root }}"
+        - "{{ pki_host_local_certificate_versions_root }}"
+        - "{{ openbao_bootstrap_marker_path }}"
+        - "{{ openbao_dormant_tls_cert_path }}"
+        - "{{ openbao_dormant_tls_key_path }}"
+      listener: "{{ openbao_listener_path }}"
+      listener_sha256: "{{ lookup('ansible.builtin.template', 'listener.hcl.j2') | hash('sha256') }}"
+      raft: "{{ openbao_data_dir }}"
+      signing_key: "{{ pki_host_local_certificate_request_signing_key_path }}"
+      exchange: "{{ pki_host_local_certificate_filesystem_exchange_root }}"
+      service: "{{ pki_host_local_certificate_service }}"
+      owner_uid: "{{ pki_host_local_certificate_filesystem_owner_uid }}"
+  register: openbao_prepare_observation
+  changed_when: false
+  check_mode: false
+
+- name: Require a complete preparation observation
+  ansible.builtin.assert:
+    that:
+      - openbao_prepare_observation.stderr | length == 0
+      - openbao_prepare_observation.stdout in ['absent', 'exact']
+
+# Even --check can recover interrupted trust publication. Only the exact tree
+# admitted above may reach it. Reuse only the installer's final authentication
+# tasks here; fresh plans never invoke trust.yml or helper installation.
+- name: Inspect exact installed trust for read-only native authentication
+  ansible.builtin.stat:
+    path: "{{ pki_host_local_certificate_state_root }}/trust/{{ pki_host_local_certificate_trust_id }}"
+    follow: false
+  register: pki_host_local_certificate_target_trust
+  when: openbao_prepare_observation.stdout == 'exact'
+
+- name: Require installed trust before native authentication
+  ansible.builtin.assert:
+    that:
+      - pki_host_local_certificate_target_trust.stat.exists
+  when: openbao_prepare_observation.stdout == 'exact'
+
+- name: Authenticate exact installed trust through the existing installer check
+  ansible.builtin.include_tasks: ../../pki_host_local_certificate/tasks/trust_install.yml
+  when: openbao_prepare_observation.stdout == 'exact'
+
+- name: Require exact read-only installed trust authentication
+  ansible.builtin.assert:
+    that:
+      - pki_host_local_certificate_trust_install_result.stderr | length == 0
+      - (pki_host_local_certificate_trust_install_result.stdout | from_json).status == 'existing'
+  when: openbao_prepare_observation.stdout == 'exact'
+
+- name: Authenticate dormant OpenBao custody using the existing adapter
+  ansible.builtin.include_tasks: custody.yml
+
+- name: Require dormant custody before preparation
+  ansible.builtin.assert:
+    that:
+      - openbao_tls_custody.custody == 'dormant'

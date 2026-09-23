@@ -15,6 +15,11 @@ from typing import Any
 
 
 OPERATIONS = {
+    "openbao-pki-prepare-plan": ("inventory", "connectivity", "openbao-initial-preflight"),
+    "openbao-pki-prepare": (
+        "inventory", "connectivity", "openbao-initial-preflight", "openbao-pki-prepare",
+        "openbao-pki-prepare-idempotence", "openbao-pki-prepare-post-check",
+    ),
     "openbao-pki-request-plan": ("inventory", "connectivity", "openbao-initial-preflight"),
     "openbao-pki-request": ("inventory", "connectivity", "openbao-initial-preflight", "openbao-pki-request"),
     "openbao-pki-activate-plan": ("inventory", "connectivity", "openbao-initial-preflight"),
@@ -205,6 +210,8 @@ PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rk
 UNCHANGED_PHASES = frozenset(
     {
         "openbao-initial-preflight",
+        "openbao-pki-prepare-idempotence",
+        "openbao-pki-prepare-post-check",
         "openbao-bootstrap-complete-check",
         "openbao-preflight",
         "openbao-bootstrap-post-check",
