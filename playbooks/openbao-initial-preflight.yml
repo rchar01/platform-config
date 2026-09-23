@@ -31,3 +31,15 @@
         name: openbao
         tasks_from: initial_pki_prepare_preflight.yml
       when: openbao_initial_action == 'pki-prepare'
+
+    - name: Inspect file-only OpenBao certificate installation
+      ansible.builtin.include_role:
+        name: openbao
+        tasks_from: certificate_install_preflight.yml
+      when: openbao_initial_action == 'pki-install'
+
+    - name: Inspect OpenBao isolated TLS proof readiness
+      ansible.builtin.include_role:
+        name: openbao
+        tasks_from: certificate_test_preflight.yml
+      when: openbao_initial_action == 'pki-test'

@@ -1,0 +1,34 @@
+---
+- name: Reauthenticate actual installed certificate and proof source bindings
+  ansible.builtin.import_tasks: certificate_test_inputs.yml
+
+- name: Authenticate descriptor-pinned readiness and exact listener selection
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/certificate-test-probe.py') }}"
+      - observe
+      - "{{ openbao_certificate_test_receipt_inputs | to_json }}"
+  vars:
+    openbao_certificate_test_receipt_inputs:
+      expected: "{{ openbao_certificate_test_expected }}"
+      listener: "{{ openbao_listener_path }}"
+      readiness: "{{ openbao_certificate_readiness_path }}"
+      dormant_sha256: "{{ lookup('ansible.builtin.template', 'listener.hcl.j2') | hash('sha256') }}"
+      require_ready: "{{ openbao_certificate_test_require_ready | default(false) }}"
+  register: openbao_certificate_test_receipt_result
+  changed_when: false
+  check_mode: false
+
+- name: Export authenticated test receipt observation
+  ansible.builtin.set_fact:
+    openbao_certificate_test_observation: "{{ openbao_certificate_test_receipt_result.stdout | from_json }}"
+
+- name: Require complete receipt observation
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_test_receipt_result.stderr | length == 0
+      - openbao_certificate_test_observation.ready is boolean
+      - openbao_certificate_test_require_ready | default(false) is boolean
+      - not openbao_certificate_test_require_ready | default(false) or openbao_certificate_test_observation.ready

@@ -1,0 +1,34 @@
+---
+- name: Resolve certificate consumer defaults in a separate namespace
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/../pki_host_local_certificate/defaults/main.yml"
+    name: openbao_certificate_consumer_defaults
+
+- name: Preserve explicit inventory certificate consumer inputs
+  ansible.builtin.set_fact:
+    "{{ item }}": "{{ openbao_certificate_consumer_defaults[item] }}"
+  loop: "{{ openbao_certificate_consumer_defaults.keys() | list }}"
+  when: item not in query('ansible.builtin.varnames', '^' ~ item ~ '$')
+
+- name: Authenticate new readiness custody independently of service or data state
+  ansible.builtin.include_tasks: certificate_test_receipt.yml
+  vars:
+    openbao_certificate_test_require_ready: true
+
+- name: Derive existing consumer custody schema from authenticated new certificate evidence
+  ansible.builtin.set_fact:
+    openbao_tls_custody:
+      schema: '2'
+      kind: platform-config-openbao-tls-custody
+      custody: host-local
+      request_id: "{{ openbao_certificate_status.request_id }}"
+      host_cert_path: "{{ openbao_certificate_status.version_path }}/fullchain.crt"
+      host_key_path: "{{ openbao_certificate_status.version_path }}/tls.key"
+      container_cert_path: "/openbao/config/tls-versions/{{ openbao_certificate_status.request_id }}/fullchain.crt"
+      container_key_path: "/openbao/config/tls-versions/{{ openbao_certificate_status.request_id }}/tls.key"
+      artifact_sha256: "{{ openbao_certificate_status.artifact_sha256 }}"
+      certificate_sha256: "{{ openbao_certificate_status.certificate_sha256 }}"
+      spki_sha256: "{{ openbao_certificate_status.certificate_spki_sha256 }}"
+      chain_sha256: "{{ openbao_certificate_status.chain_sha256 }}"
+      fullchain_sha256: "{{ openbao_certificate_status.fullchain_sha256 }}"
+      listener_sha256: "{{ openbao_certificate_test_expected.listener_sha256 }}"

@@ -1,0 +1,76 @@
+---
+# The CID comes only from this invocation's successful create. Never discover
+# ownership from a name, label, absence, or a retained workspace on a later run.
+- name: Clean only this attempt's authenticated container
+  when: openbao_certificate_test_cid | length > 0
+  block:
+    - name: Inspect owned container before explicit shutdown
+      ansible.builtin.command:
+        argv: [/usr/bin/timeout, --kill-after=2s, 10s, /usr/bin/podman, inspect, "{{ openbao_certificate_test_cid }}"]
+      register: openbao_certificate_test_before_stop
+      changed_when: false
+
+    - name: Require exact owned identity before shutdown
+      ansible.builtin.assert:
+        that:
+          - openbao_certificate_test_containers | length == 1
+          - openbao_certificate_test_containers[0].Id == openbao_certificate_test_cid
+          - openbao_certificate_test_containers[0].Name == 'platform-openbao-pki-test'
+          - openbao_certificate_test_containers[0].State.Running is boolean
+      vars:
+        openbao_certificate_test_containers: "{{ openbao_certificate_test_before_stop.stdout | from_json }}"
+
+    - name: Record whether proof was still running before explicit stop
+      ansible.builtin.set_fact:
+        openbao_certificate_test_was_running: "{{ (openbao_certificate_test_before_stop.stdout | from_json)[0].State.Running }}"
+
+    - name: Explicitly stop only the owned isolated container
+      ansible.builtin.command:
+        argv: [/usr/bin/timeout, --kill-after=2s, 20s, /usr/bin/podman, stop, --time, '10', "{{ openbao_certificate_test_cid }}"]
+      changed_when: true
+      when: openbao_certificate_test_was_running
+
+    - name: Inspect owned shutdown result before any removal
+      ansible.builtin.command:
+        argv: [/usr/bin/timeout, --kill-after=2s, 10s, /usr/bin/podman, inspect, "{{ openbao_certificate_test_cid }}"]
+      register: openbao_certificate_test_after_stop
+      changed_when: false
+
+    - name: Require explicit clean exit rather than timeout disappearance or OOM
+      ansible.builtin.assert:
+        that:
+          - openbao_certificate_test_containers | length == 1
+          - openbao_certificate_test_containers[0].Id == openbao_certificate_test_cid
+          - openbao_certificate_test_containers[0].State.Running is sameas false
+          - openbao_certificate_test_containers[0].State.Status == 'exited'
+          - openbao_certificate_test_containers[0].State.ExitCode is integer
+          - openbao_certificate_test_containers[0].State.ExitCode == 0
+          - openbao_certificate_test_containers[0].State.OOMKilled is sameas false
+          - openbao_certificate_test_was_running
+      vars:
+        openbao_certificate_test_containers: "{{ openbao_certificate_test_after_stop.stdout | from_json }}"
+
+    - name: Remove only the verified stopped owned container
+      ansible.builtin.command:
+        argv: [/usr/bin/timeout, --kill-after=2s, 15s, /usr/bin/podman, rm, "{{ openbao_certificate_test_cid }}"]
+      changed_when: true
+
+    - name: Verify owned container removal
+      ansible.builtin.command:
+        argv: [/usr/bin/timeout, --kill-after=2s, 10s, /usr/bin/podman, container, exists, "{{ openbao_certificate_test_cid }}"]
+      register: openbao_certificate_test_removed
+      changed_when: false
+      failed_when: openbao_certificate_test_removed.rc != 1
+
+    - name: Remove this attempt's private copies only after verified container cleanup
+      ansible.builtin.file:
+        path: /var/lib/platform-config/openbao-pki-test
+        state: absent
+
+    - name: Record complete owned cleanup
+      ansible.builtin.set_fact:
+        openbao_certificate_test_cleanup_complete: true
+  rescue:
+    - name: Retain unknown container or cleanup-failure evidence
+      ansible.builtin.set_fact:
+        openbao_certificate_test_cleanup_complete: false

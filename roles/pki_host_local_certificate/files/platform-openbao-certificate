@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""Install or authenticate OpenBao certificate files, without service actions."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+import time
+from contextlib import ExitStack
+from types import ModuleType
+
+
+def load_certificate_module() -> ModuleType:
+    # In-process callers must authenticate injected bytes themselves. Neither
+    # CLI arguments nor the environment can select code or change this path.
+    if "__pki_certificate_module__" in globals():
+        module = globals()["__pki_certificate_module__"]
+        if not isinstance(module, ModuleType) or module.__name__ != "platform_pki_certificate":
+            raise RuntimeError("invalid authenticated certificate module")
+        return module
+    path = os.path.abspath(__file__)
+    ancestor_owners = {0}
+    with open("/proc/self/uid_map", encoding="ascii") as stream:
+        if [line.split() for line in stream if line.strip()] != [["0", "0", "4294967295"]]:
+            with open("/proc/sys/kernel/overflowuid", encoding="ascii") as overflow:
+                ancestor_owners.add(int(overflow.read().strip()))
+    descriptors = [os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
+    bindings = []
+
+    def identity(metadata):
+        return (
+            metadata.st_dev, metadata.st_ino, metadata.st_mode,
+            metadata.st_uid, metadata.st_gid, metadata.st_nlink,
+            metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns,
+        )
+
+    try:
+        for component in os.path.dirname(path).split("/")[1:]:
+            parent = descriptors[-1]
+            descriptor = os.open(
+                component, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+                dir_fd=parent,
+            )
+            descriptors.append(descriptor)
+            metadata = os.fstat(descriptor)
+            mode = stat.S_IMODE(metadata.st_mode)
+            if (
+                metadata.st_uid not in ancestor_owners or metadata.st_gid not in ancestor_owners
+                or (mode & 0o022 and not mode & stat.S_ISVTX)
+            ):
+                raise RuntimeError("unsafe certificate module ancestor")
+            bindings.append((parent, component, identity(metadata)))
+        name = "platform_pki_certificate.py"
+        descriptor = os.open(
+            name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=descriptors[-1],
+        )
+        descriptors.append(descriptor)
+        before = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or before.st_gid != 0
+            or stat.S_IMODE(before.st_mode) != 0o644 or before.st_nlink != 1
+            or not 0 < before.st_size <= 1024 * 1024
+        ):
+            raise RuntimeError("unsafe certificate module metadata")
+        chunks = []
+        remaining = 1024 * 1024 + 1
+        while remaining:
+            chunk = os.read(descriptor, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) != before.st_size or identity(os.fstat(descriptor)) != identity(before):
+            raise RuntimeError("certificate module changed during read")
+        bindings.append((descriptors[-2], name, identity(before)))
+        for parent, component, expected in bindings:
+            if identity(os.stat(component, dir_fd=parent, follow_symlinks=False)) != expected:
+                raise RuntimeError("certificate module path binding changed")
+        module = ModuleType("platform_pki_certificate")
+        module.__file__ = os.path.join(os.path.dirname(path), name)
+        exec(compile(data, module.__file__, "exec"), module.__dict__)
+        return module
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
+certificate = load_certificate_module()
+OPENBAO_GID = 1000
+VERSION_MODES = {
+    name: 0o640 if name == "tls.key" else 0o644 if name in certificate.CERTIFICATE_NAMES else 0o600
+    for name in certificate.VERSION_NAMES
+}
+
+
+def open_directory(stack, path, label, *, mode=0o700, gid=0):
+    directory = certificate.PinnedDirectory.open(
+        path, label, private=False,
+        allowed_owner_gids=certificate.trusted_ancestor_owners() | {OPENBAO_GID},
+    )
+    stack.callback(directory.close)
+    metadata = os.fstat(directory.fd)
+    if metadata.st_uid != 0 or metadata.st_gid != gid or stat.S_IMODE(metadata.st_mode) != mode:
+        certificate.fail(f"{label} has unsafe directory metadata")
+    return directory
+
+
+def entries_identity(directory):
+    return {
+        name: certificate.dir_identity(value) if stat.S_ISDIR(value.st_mode) else certificate.file_identity(value)
+        for name, value in certificate.scan(directory, "certificate directory").items()
+    }
+
+
+def read_tree(stack, path, names, label, *, version=False):
+    directory, files, identities = certificate.open_exact_tree(
+        path, names, label,
+        VERSION_MODES if version else None,
+        {name: OPENBAO_GID if name == "tls.key" else 0 for name in names} if version else None,
+        directory_mode=0o750 if version else 0o700,
+        directory_gid=OPENBAO_GID if version else 0,
+        allowed_ancestor_gid=OPENBAO_GID,
+    )
+    stack.callback(directory.close)
+    return directory, files, identities
+
+
+def observe(args, stack, state):
+    """Authenticate the existing tuple; keep descriptors for the final barrier."""
+    snapshots = []
+    absent = []
+
+    def remember(directory):
+        snapshots.append((directory, entries_identity(directory)))
+        return directory
+
+    def optional_root(path, label, *, mode, gid):
+        parent = certificate.PinnedDirectory.open(
+            os.path.dirname(path), f"{label} parent", private=False,
+            allowed_owner_gids=certificate.trusted_ancestor_owners() | {OPENBAO_GID},
+        )
+        stack.callback(parent.close)
+        name = os.path.basename(path)
+        try:
+            os.stat(name, dir_fd=parent.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            absent.append((parent, name))
+            return None
+        return remember(open_directory(stack, path, label, mode=mode, gid=gid))
+
+    state.recheck("locked state root")
+    remember(state)
+    if set(certificate.scan(state, "state root")) != {"lock", "trust"}:
+        certificate.fail("OpenBao certificate installation requires exact lock/trust-only state")
+    trust_root = remember(open_directory(stack, os.path.join(state.path, "trust"), "trust root"))
+    if set(certificate.scan(trust_root, "trust root")) != {args.trust_id}:
+        certificate.fail("trust root must contain only the selected frozen trust")
+    trust_dir, trust, trust_identities = read_tree(
+        stack, os.path.join(trust_root.path, args.trust_id), certificate.TRUST_NAMES, "frozen trust",
+    )
+    snapshots.append((trust_dir, trust_identities))
+    authenticated_trust, policy = certificate.load_trust(state, args.trust_id, args.target)
+    if trust != authenticated_trust:
+        certificate.fail("frozen trust changed during authentication")
+    ca_parent = certificate.PinnedDirectory.open(
+        os.path.dirname(args.validation_ca), "validation CA parent", private=False,
+        allowed_owner_gids=certificate.trusted_ancestor_owners() | {OPENBAO_GID},
+    )
+    stack.callback(ca_parent.close)
+    ca_name = os.path.basename(args.validation_ca)
+    ca_bytes, ca_identity = certificate.read_at(ca_parent, ca_name, "validation CA", mode=0o644)
+    if certificate.sha256(ca_bytes) != args.validation_ca_sha256:
+        certificate.fail("validation CA digest differs from current inventory")
+    intermediate, root = certificate.pem_certificates(ca_bytes, 2, "validation CA chain")
+    certificate.require_ca(intermediate, 0, "validation intermediate")
+    certificate.require_ca(root, 1, "validation root")
+    if intermediate.issuer != root.subject or root.issuer != root.subject:
+        certificate.fail("validation CA issuer names differ from the fixed chain")
+    certificate.verify_certificate_signature(intermediate, root, "validation intermediate")
+    certificate.verify_certificate_signature(root, root, "validation root")
+    current = int(time.time())
+    for ca in (intermediate, root):
+        if not int(ca.not_valid_before_utc.timestamp()) <= current < int(ca.not_valid_after_utc.timestamp()):
+            certificate.fail("validation CA chain is not currently valid")
+    pending_root = optional_root(args.pending_root, "pending root", mode=0o700, gid=0)
+    versions = optional_root(args.versions_root, "versions root", mode=0o750, gid=OPENBAO_GID)
+    pending_names = set(certificate.scan(pending_root, "pending root")) if pending_root else set()
+    version_names = set(certificate.scan(versions, "versions root")) if versions else set()
+    if len(pending_names) > 1:
+        certificate.fail("OpenBao requires at most one pending request")
+    request_id = next(iter(pending_names), None)
+    result = {
+        "schema": 1, "status": "not-requested", "service": args.service,
+        "target": args.target, "request_id": request_id,
+        "inventory_sha256": args.inventory_sha256, "trust_id": args.trust_id,
+        "trust_sha256": {name: certificate.sha256(data) for name, data in trust.items()},
+        "validation_ca_sha256": args.validation_ca_sha256,
+        "request_expired": None, "ingress": "absent", "version_path": None,
+        "artifact_sha256": None, "certificate_sha256": None,
+        "certificate_spki_sha256": None, "chain_sha256": None,
+        "fullchain_sha256": None, "not_after_epoch": None,
+    }
+    observation = {
+        "result": result, "snapshots": snapshots, "absent": absent,
+        "ca": (ca_parent, ca_name, ca_identity), "versions": versions,
+        "ca_not_after": min(int(ca.not_valid_after_utc.timestamp()) for ca in (intermediate, root)),
+        "pending": None, "ingress": None, "ingress_identities": None, "publication": None,
+    }
+    if request_id is None:
+        if version_names:
+            certificate.fail("certificate state exists without a pending request")
+        return observation
+    certificate.require_request_id(request_id)
+    ingress_name = f".ingress-{request_id}"
+    if not version_names.issubset({request_id, ingress_name}):
+        certificate.fail("unknown, legacy or interrupted certificate version state")
+    pending_path = os.path.join(args.pending_root, request_id)
+    pending_dir, pending_files, pending_identities = read_tree(stack, pending_path, certificate.PENDING_NAMES, "pending request")
+    snapshots.append((pending_dir, pending_identities))
+    pending = certificate.validate_pending(pending_path, trust, allowed_ancestor_gid=OPENBAO_GID)
+    if pending["files"] != pending_files:
+        certificate.fail("pending bytes changed during authentication")
+    request = pending["record"]
+    if (
+        request["service"] != args.service or request["target"] != args.target
+        or request["inventory_sha256"] != args.inventory_sha256
+        or request["response_principal"] != policy["response_principal"]
+        or request["operation"] != "issue" or request["profile"] != certificate.PROFILE
+        or request["current_cert_sha256"] != "none" or request["predecessor_request_id"] != "none"
+    ):
+        certificate.fail("pending request differs from current OpenBao issue bindings")
+    certificate.require_digest(request["nonce"], "request nonce")
+    certificate.validate_csr(pending_files["tls.csr"], args.common_name, args.dns_san, args.ip_san)
+    result["request_expired"] = pending["expired"]
+    result["status"] = "request-expired" if pending["expired"] else "request-pending"
+    observation["pending"] = pending
+    response = None
+    ingress_files = None
+    if ingress_name in version_names:
+        ingress = remember(open_directory(stack, os.path.join(args.versions_root, ingress_name), "response ingress"))
+        names = set(certificate.scan(ingress, "response ingress"))
+        if not names.issubset(certificate.RESPONSE_NAMES):
+            certificate.fail("response ingress contains foreign entries")
+        ingress_files = {}
+        ingress_identities = {}
+        for name in names:
+            ingress_files[name], ingress_identities[name] = certificate.read_at(ingress, name, "response ingress file")
+        observation["ingress"] = ingress
+        observation["ingress_identities"] = ingress_identities
+        result["ingress"] = "complete" if names == set(certificate.RESPONSE_NAMES) else "partial"
+        if result["ingress"] == "complete":
+            response = ingress_files
+        else:
+            result["status"] = "request-expired" if pending["expired"] else "response-partial"
+    if request_id in version_names:
+        version_path = os.path.join(args.versions_root, request_id)
+        version, publication, version_identities = read_tree(stack, version_path, certificate.VERSION_NAMES, "immutable version", version=True)
+        snapshots.append((version, version_identities))
+        if any(publication[name] != pending_files[name] for name in ("tls.key", "tls.csr")):
+            certificate.fail("immutable key/CSR differs from authenticated pending bytes")
+        response = {name: publication[name] for name in certificate.RESPONSE_NAMES}
+        if ingress_files is not None and ingress_files != response:
+            certificate.fail("published version has partial or conflicting ingress")
+        result["status"] = "installed"
+        result["version_path"] = version_path
+    if response is not None:
+        if response["ca-chain.crt"] != ca_bytes:
+            certificate.fail("response CA chain differs from exact current validation CA bytes")
+        authenticated = certificate.validate_response_files(response, pending, trust, args)
+        for name in ("artifact_sha256", "certificate_sha256", "certificate_spki_sha256", "chain_sha256", "fullchain_sha256", "not_after_epoch"):
+            result[name] = authenticated[name]
+        observation["publication"] = {"tls.key": pending_files["tls.key"], "tls.csr": pending_files["tls.csr"], **response}
+        if result["status"] != "installed":
+            result["status"] = "request-expired" if pending["expired"] else "response-ready"
+    return observation
+
+
+def recheck(observation, *, stage=None):
+    for directory, expected in observation["snapshots"]:
+        directory.recheck("certificate input")
+        actual = entries_identity(directory)
+        if directory is observation["versions"] and stage is not None:
+            name, identity = stage
+            if actual.pop(name, None) != identity:
+                certificate.fail("staged version path changed")
+        if actual != expected:
+            certificate.fail("certificate inputs changed during authentication")
+    for directory, name in observation["absent"]:
+        directory.recheck("absent certificate root parent")
+        if name in certificate.scan(directory, "absent certificate root parent"):
+            certificate.fail("certificate root appeared during authentication")
+    parent, name, identity = observation["ca"]
+    parent.recheck("validation CA parent")
+    certificate.require_snapshot(parent, name, identity, "validation CA")
+
+
+def publish(args, observation):
+    versions = observation["versions"]
+    request_id = observation["result"]["request_id"]
+    publication = observation["publication"]
+    stage_name = f".stage-{request_id}-{secrets.token_hex(16)}"
+    # Only a complete, revalidated stage may acquire its immutable version name.
+    # Failed stages are intentionally retained, never repaired or removed here.
+    os.mkdir(stage_name, 0o700, dir_fd=versions.fd)
+    os.fsync(versions.fd)
+    with ExitStack() as stack:
+        stage = open_directory(stack, os.path.join(versions.path, stage_name), "new version stage")
+        for name in certificate.VERSION_NAMES:
+            certificate.write_new_at(
+                stage, name, publication[name], mode=VERSION_MODES[name],
+                gid=OPENBAO_GID if name == "tls.key" else 0,
+            )
+        os.fchown(stage.fd, 0, OPENBAO_GID)
+        os.fchmod(stage.fd, 0o750)
+        os.fsync(stage.fd)
+        verified, files, identities = read_tree(stack, stage.path, certificate.VERSION_NAMES, "complete version stage", version=True)
+        if files != publication:
+            certificate.fail("staged certificate bytes changed")
+        if entries_identity(verified) != identities:
+            certificate.fail("complete version stage changed before publication")
+        for name, identity in identities.items():
+            certificate.require_snapshot(verified, name, identity, "staged certificate file")
+        verified.recheck("complete version stage")
+        stage_identity = certificate.dir_identity(os.fstat(verified.fd))
+        recheck(observation, stage=(stage_name, stage_identity))
+        current = int(time.time())
+        if current >= observation["pending"]["expires"]:
+            certificate.fail("request expired before first publication")
+        if current >= observation["ca_not_after"]:
+            certificate.fail("validation CA expired before first publication")
+        if observation["result"]["not_after_epoch"] - current < args.minimum_remaining_lifetime_seconds:
+            certificate.fail("certificate lifetime fell below current minimum before publication")
+        certificate.rename_noreplace(versions, stage_name, request_id)
+        os.fsync(versions.fd)
+        if certificate.dir_identity(os.stat(request_id, dir_fd=versions.fd, follow_symlinks=False)) != stage_identity:
+            certificate.fail("published version path changed")
+
+
+def cleanup_ingress(observation):
+    recheck(observation)
+    ingress = observation["ingress"]
+    if ingress is None:
+        return
+    if observation["result"]["status"] != "installed" or observation["result"]["ingress"] != "complete":
+        certificate.fail("ingress cleanup requires an authenticated installed version")
+    identities = observation["ingress_identities"]
+    for name in certificate.RESPONSE_NAMES:
+        certificate.require_snapshot(ingress, name, identities[name], "authenticated ingress file")
+        os.unlink(name, dir_fd=ingress.fd)
+    os.fsync(ingress.fd)
+    ingress.recheck("authenticated ingress")
+    os.rmdir(os.path.basename(ingress.path), dir_fd=observation["versions"].fd)
+    os.fsync(observation["versions"].fd)
+
+
+def execute(args):
+    with ExitStack() as stack:
+        state = open_directory(stack, args.state_root, "state root")
+        _, identity, lock = certificate.read_at(state, "lock", "state lock", maximum=0, allow_empty=True, keep_open=True)
+        stack.callback(os.close, lock)
+        try:
+            fcntl.flock(lock, (fcntl.LOCK_SH if args.command == "status" else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            certificate.fail("another certificate operation holds the state lock")
+        certificate.require_snapshot(state, "lock", identity, "state lock")
+        observation = observe(args, stack, state)
+        recheck(observation)
+        certificate.require_snapshot(state, "lock", identity, "state lock")
+        if args.command == "status":
+            return observation["result"]
+        if observation["result"]["status"] == "response-ready":
+            publish(args, observation)
+            certificate.require_snapshot(state, "lock", identity, "state lock")
+            observation = observe(args, stack, state)
+        if observation["result"]["status"] != "installed":
+            certificate.fail("install requires a complete authenticated unexpired response or exact published version")
+        cleanup_ingress(observation)
+        final = observe(args, stack, state)
+        recheck(final)
+        state.recheck("state root")
+        certificate.require_snapshot(state, "lock", identity, "state lock")
+        return final["result"]
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("install", "status"):
+        child = commands.add_parser(command, allow_abbrev=False)
+        for name in ("state-root", "pending-root", "versions-root", "service", "target", "trust-id", "inventory-sha256", "common-name", "validation-ca", "validation-ca-sha256"):
+            child.add_argument(f"--{name}", required=True)
+        child.add_argument("--dns-san", action="append", required=True)
+        child.add_argument("--ip-san", action="append", default=[])
+        child.add_argument("--minimum-remaining-lifetime-seconds", type=int, required=True)
+    return parser
+
+
+def validate_arguments(args):
+    roots = [args.state_root, args.pending_root, args.versions_root]
+    for path in [*roots, args.validation_ca]:
+        certificate.canonical_path(path, "certificate path")
+    for index, left in enumerate(roots):
+        for right in roots[index + 1:]:
+            if os.path.commonpath((left, right)) in {left, right}:
+                certificate.fail("certificate roots must be disjoint")
+        if os.path.commonpath((left, args.validation_ca)) in {left, args.validation_ca}:
+            certificate.fail("validation CA must be outside certificate state")
+    if (
+        os.path.basename(args.pending_root) != "tls-pending"
+        or os.path.basename(args.versions_root) != "tls-versions"
+    ):
+        certificate.fail("pending and versions roots require the canonical directory names")
+    if re.fullmatch(r"openbao-[a-z0-9][a-z0-9-]{0,53}", args.service, re.ASCII) is None:
+        certificate.fail("service must be an OpenBao identity")
+    certificate.require_identity(args.target, "target")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.trust_id, re.ASCII) is None:
+        certificate.fail("trust ID is not canonical")
+    certificate.require_digest(args.inventory_sha256, "current inventory digest")
+    certificate.require_digest(args.validation_ca_sha256, "current validation CA digest")
+    certificate.validate_sans(args.common_name, args.dns_san, args.ip_san)
+    if args.minimum_remaining_lifetime_seconds <= 0:
+        certificate.fail("minimum remaining lifetime must be positive")
+
+
+def main():
+    args = build_parser().parse_args()
+    try:
+        if os.geteuid() != 0 or os.getegid() != 0:
+            certificate.fail("OpenBao certificate operations require root:root")
+        os.umask(0o077)
+        validate_arguments(args)
+        result = execute(args)
+    except (certificate.LifecycleError, OSError, ValueError) as error:
+        print(f"OpenBao certificate operation failed: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

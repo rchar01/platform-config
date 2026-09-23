@@ -24,6 +24,15 @@ OPERATIONS = {
     "openbao-pki-request": ("inventory", "connectivity", "openbao-initial-preflight", "openbao-pki-request"),
     "openbao-pki-activate-plan": ("inventory", "connectivity", "openbao-initial-preflight"),
     "openbao-pki-activate": ("inventory", "connectivity", "openbao-initial-preflight", "openbao-pki-activate"),
+    "openbao-pki-install-plan": ("inventory", "connectivity", "openbao-initial-preflight"),
+    "openbao-pki-install": (
+        "inventory", "connectivity", "openbao-initial-preflight", "openbao-pki-install",
+        "openbao-pki-install-idempotence", "openbao-pki-install-post-check",
+    ),
+    "openbao-pki-test-plan": ("inventory", "connectivity", "openbao-initial-preflight"),
+    "openbao-pki-test": (
+        "inventory", "connectivity", "openbao-initial-preflight", "openbao-pki-test", "openbao-pki-test-post-check",
+    ),
     "openbao-bootstrap-start": ("inventory", "connectivity", "openbao-initial-preflight", "openbao-bootstrap-start"),
     "openbao-bootstrap-complete-plan": (
         "inventory", "connectivity", "openbao-initial-preflight", "openbao-bootstrap-complete-check",
@@ -212,6 +221,9 @@ UNCHANGED_PHASES = frozenset(
         "openbao-initial-preflight",
         "openbao-pki-prepare-idempotence",
         "openbao-pki-prepare-post-check",
+        "openbao-pki-install-idempotence",
+        "openbao-pki-install-post-check",
+        "openbao-pki-test-post-check",
         "openbao-bootstrap-complete-check",
         "openbao-preflight",
         "openbao-bootstrap-post-check",

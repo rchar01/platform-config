@@ -1,0 +1,19 @@
+---
+- name: Inspect fixed OpenBao certificate test before any action
+  ansible.builtin.import_playbook: openbao-initial-preflight.yml
+  vars:
+    openbao_initial_action: pki-test
+
+- name: Test and select one installed OpenBao certificate
+  hosts: openbao
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  strategy: linear
+  vars:
+    openbao_initial_action: pki-test
+  tasks:
+    - name: Execute the isolated proof once or authenticate exact completed replay
+      ansible.builtin.include_role:
+        name: openbao
+        tasks_from: certificate_test.yml

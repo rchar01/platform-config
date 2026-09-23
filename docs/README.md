@@ -97,7 +97,8 @@ and other secrets belong outside Git.
 - [OpenBao CI Preparation](openbao-preparation.md): Whole-cluster host/runtime/helper
   preparation and inactive staging, fixed public CA input, and complete phase evidence.
 - [OpenBao CI Initial Deployment](openbao-initial-deployment.md): Per-node PKI
-  preparation/issuance and whole-cluster bootstrap, fixed inputs and ceremony handoff.
+  preparation/issuance, file-only install and isolated test/readiness, then
+  whole-cluster bootstrap with fixed inputs and a separate ceremony handoff.
 - [OpenBao Edge and VIP Acceptance](operator-runbook.md#openbao-edge-plans):
   Source-bound activation plans, approvals, guard recovery, active desired-state
   handoff, and the standalone dev endpoint release boundary.

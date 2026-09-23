@@ -13,6 +13,10 @@ ROUTES = {
     'openbao-pki-request': ['openbao-pki-request'],
     'openbao-pki-activate-plan': [],
     'openbao-pki-activate': ['openbao-pki-activate'],
+    'openbao-pki-install-plan': [],
+    'openbao-pki-install': ['openbao-pki-install', 'openbao-pki-install-idempotence', 'openbao-pki-install-post-check'],
+    'openbao-pki-test-plan': [],
+    'openbao-pki-test': ['openbao-pki-test', 'openbao-pki-test-post-check'],
     'openbao-bootstrap-start': ['openbao-bootstrap-start'],
     'openbao-bootstrap-complete-plan': ['openbao-bootstrap-complete-check'],
     'openbao-bootstrap-complete': ['openbao-bootstrap-complete-check', 'openbao-bootstrap-complete'],
@@ -51,6 +55,14 @@ def test_exact_initial_phase_contract(launcher, operation):
             assert 'openbao_initial_action=pki-request' in args
         elif call['phase'] == 'openbao-pki-prepare-idempotence':
             assert args[2].endswith('/playbooks/openbao-pki-prepare.yml')
+        elif call['phase'] in ('openbao-pki-install-post-check', 'openbao-pki-test-post-check'):
+            assert args[2].endswith('/playbooks/openbao-initial-preflight.yml')
+            required = 'openbao_certificate_install_require_installed' if 'install' in call['phase'] else 'openbao_certificate_test_require_ready'
+            assert any('"' + required + '":true' in arg for arg in args)
+        elif call['phase'] == 'openbao-pki-install-idempotence':
+            assert args[2].endswith('/playbooks/openbao-pki-install.yml')
+        elif call['phase'] == 'openbao-pki-request':
+            assert args[2].endswith('/playbooks/openbao-initial-pki-request.yml')
         elif call['phase'] != 'openbao-initial-preflight':
             name = call['phase'].removesuffix('-check')
             folder = 'maintenance/' if name.startswith('openbao-bootstrap-') else ''
@@ -78,6 +90,18 @@ def test_readonly_gates_fail_closed(launcher, phase, fault):
 @pytest.mark.parametrize('fault', ['changed', 'duplicate', 'rescued', 'ok'])
 def test_prepare_zero_change_and_complete_evidence(launcher, phase, fault):
     result, calls = run(launcher, 'openbao-pki-prepare', phase=phase, fault=fault)
+    result.assert_failure()
+    assert calls[-1]['phase'] == phase
+
+
+@pytest.mark.parametrize('operation,phase', [
+    ('openbao-pki-install', 'openbao-pki-install-idempotence'),
+    ('openbao-pki-install', 'openbao-pki-install-post-check'),
+    ('openbao-pki-test', 'openbao-pki-test-post-check'),
+])
+@pytest.mark.parametrize('fault', ['changed', 'duplicate', 'rescued', 'ok', 'missing'])
+def test_certificate_postchecks_require_complete_zero_change_evidence(launcher, operation, phase, fault):
+    result, calls = run(launcher, operation, phase=phase, fault=fault)
     result.assert_failure()
     assert calls[-1]['phase'] == phase
 

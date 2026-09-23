@@ -1,0 +1,15 @@
+---
+- name: Validate fixed initial test inputs and stopped masked custody
+  ansible.builtin.import_tasks: initial_pki_common.yml
+
+- name: Require the fixed test operation
+  ansible.builtin.assert:
+    that:
+      - openbao_initial_action == 'pki-test'
+      - openbao_certificate_test_require_ready | default(false) is boolean
+
+- name: Authenticate listener and optional readiness receipt
+  ansible.builtin.import_tasks: certificate_test_receipt.yml
+
+- name: Repeat real-service and retained-resource gates
+  ansible.builtin.import_tasks: certificate_test_pristine.yml

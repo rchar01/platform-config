@@ -1,0 +1,266 @@
+---
+- name: Repeat the full read-only test barrier immediately before action
+  ansible.builtin.import_tasks: certificate_test_preflight.yml
+
+- name: Test only when no authenticated complete receipt exists
+  when: not openbao_certificate_test_observation.ready
+  block:
+    - name: Bind this attempt to its authenticated inputs
+      ansible.builtin.set_fact:
+        openbao_certificate_test_original: "{{ openbao_certificate_test_expected }}"
+        openbao_certificate_test_cid: ''
+        openbao_certificate_test_failed: false
+        openbao_certificate_test_cleanup_complete: false
+
+    - name: Execute isolated proof with unconditional owned cleanup
+      block:
+        - name: Create the previously absent private target-local workspace
+          ansible.builtin.file:
+            path: /var/lib/platform-config/openbao-pki-test
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+
+        - name: Create private read-only mount source
+          ansible.builtin.file:
+            path: /var/lib/platform-config/openbao-pki-test/config
+            state: directory
+            owner: root
+            group: '1000'
+            mode: '0750'
+
+        - name: Copy certificate and key only within this target
+          ansible.builtin.copy:
+            src: "{{ openbao_certificate_status.version_path }}/{{ item }}"
+            dest: "/var/lib/platform-config/openbao-pki-test/config/{{ item }}"
+            remote_src: true
+            owner: root
+            group: '1000'
+            mode: '0440'
+          loop: [fullchain.crt, tls.key]
+          no_log: true
+
+        - name: Write the fixed isolated configuration without joins or audit
+          ansible.builtin.copy:
+            content: "{{ openbao_certificate_test_config }}"
+            dest: /var/lib/platform-config/openbao-pki-test/config/proof.hcl
+            owner: root
+            group: '1000'
+            mode: '0440'
+
+        - name: Reauthenticate installed inputs after private copying
+          ansible.builtin.import_tasks: certificate_test_receipt.yml
+
+        - name: Require unchanged proof bindings before process creation
+          ansible.builtin.assert:
+            that:
+              - openbao_certificate_test_expected == openbao_certificate_test_original
+              - not openbao_certificate_test_observation.ready
+
+        - name: Authenticate exact temporary configuration and key copies
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - "{{ lookup('ansible.builtin.file', role_path ~ '/files/certificate-test-probe.py') }}"
+              - copies
+              - "{{ openbao_certificate_test_original | to_json }}"
+          changed_when: false
+
+        - name: Create exactly one isolated preloaded-image proof with independent runtime cap
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/timeout
+              - --kill-after=2s
+              - 30s
+              - /usr/bin/podman
+              - create
+              - --name=platform-openbao-pki-test
+              - --pull=never
+              - --image-volume=ignore
+              - --systemd=false
+              - --restart=no
+              - --timeout=180
+              - --read-only
+              - --read-only-tmpfs=false
+              - --user=100:1000
+              - --cap-drop=all
+              - --security-opt=no-new-privileges
+              - --tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+              - --publish=127.0.0.1::18200
+              - --volume=/var/lib/platform-config/openbao-pki-test/config:/proof:ro,Z
+              - --entrypoint=/bin/sh
+              - "{{ openbao_image }}"
+              - -ec
+              - umask 077; mkdir -m 700 /tmp/raft; exec /usr/bin/bao server -config=/proof/proof.hcl
+          register: openbao_certificate_test_create
+          changed_when: true
+
+        - name: Require one canonical owned CID from successful creation
+          ansible.builtin.assert:
+            that:
+              - openbao_certificate_test_create.stdout is match('^[0-9a-f]{64}$')
+
+        - name: Retain this invocation's sole cleanup authority
+          ansible.builtin.set_fact:
+            openbao_certificate_test_cid: "{{ openbao_certificate_test_create.stdout }}"
+
+        - name: Start only the owned isolated container
+          ansible.builtin.command:
+            argv: [/usr/bin/timeout, --kill-after=2s, 20s, /usr/bin/podman, start, "{{ openbao_certificate_test_cid }}"]
+          changed_when: true
+
+        - name: Inspect isolated identity and loopback port before TLS
+          ansible.builtin.command:
+            argv: [/usr/bin/timeout, --kill-after=2s, 10s, /usr/bin/podman, inspect, "{{ openbao_certificate_test_cid }}"]
+          register: openbao_certificate_test_running
+          changed_when: false
+
+        - name: Require running fixed non-root capped loopback proof
+          ansible.builtin.assert:
+            that:
+              - openbao_certificate_test_containers | length == 1
+              - openbao_certificate_test_container.Id == openbao_certificate_test_cid
+              - openbao_certificate_test_container.Name == 'platform-openbao-pki-test'
+              - openbao_certificate_test_container.State.Running is sameas true
+              - openbao_certificate_test_container.Config.Timeout == 180
+              - openbao_certificate_test_container.Config.User == '100:1000'
+              - openbao_certificate_test_container.HostConfig.ReadonlyRootfs is sameas true
+              - >-
+                openbao_certificate_test_container.NetworkSettings.Ports | dict2items
+                | rejectattr('value', 'equalto', none) | map(attribute='key') | list == ['18200/tcp']
+              - openbao_certificate_test_ports | length == 1
+              - openbao_certificate_test_ports[0].HostIp == '127.0.0.1'
+              - openbao_certificate_test_container.HostConfig.RestartPolicy.Name in ['', 'no']
+              - openbao_certificate_test_binds | length == 1
+              - openbao_certificate_test_binds[0].Source == '/var/lib/platform-config/openbao-pki-test/config'
+              - openbao_certificate_test_binds[0].Destination == '/proof'
+              - openbao_certificate_test_binds[0].RW is sameas false
+              - openbao_certificate_test_container.Mounts | map(attribute='Type') | difference(['bind', 'tmpfs']) | length == 0
+              - openbao_certificate_test_container.HostConfig.Tmpfs.keys() | list == ['/tmp']
+              - >-
+                ['rw', 'nosuid', 'nodev', 'noexec', 'size=64m', 'mode=1777']
+                | difference(openbao_certificate_test_container.HostConfig.Tmpfs['/tmp'].split(',')) | length == 0
+          vars:
+            openbao_certificate_test_containers: "{{ openbao_certificate_test_running.stdout | from_json }}"
+            openbao_certificate_test_container: "{{ openbao_certificate_test_containers[0] }}"
+            openbao_certificate_test_ports: "{{ openbao_certificate_test_container.NetworkSettings.Ports['18200/tcp'] }}"
+            openbao_certificate_test_binds: "{{ openbao_certificate_test_container.Mounts | selectattr('Type', 'equalto', 'bind') | list }}"
+
+        - name: Prove strict CA hostname served leaf and typed uninitialized OpenBao health
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/timeout
+              - --kill-after=2s
+              - 40s
+              - python3
+              - -c
+              - "{{ lookup('ansible.builtin.file', role_path ~ '/files/certificate-test-probe.py') }}"
+              - tls
+              - "{{ openbao_certificate_test_tls_inputs | to_json }}"
+          vars:
+            openbao_certificate_test_tls_inputs:
+              ca: "{{ openbao_tls_ca_path }}"
+              ca_sha256: "{{ openbao_tls_ca_sha256 }}"
+              leaf: "{{ openbao_certificate_status.version_path }}/tls.crt"
+              leaf_sha256: "{{ openbao_certificate_status.certificate_sha256 }}"
+              hostname: "{{ openbao_node_dns }}"
+              port: "{{ (openbao_certificate_test_running.stdout | from_json)[0].NetworkSettings.Ports['18200/tcp'][0].HostPort | int }}"
+          register: openbao_certificate_test_tls_result
+          changed_when: false
+
+        - name: Require complete TLS proof result
+          ansible.builtin.assert:
+            that:
+              - openbao_certificate_test_tls_result.stderr | length == 0
+              - (openbao_certificate_test_tls_result.stdout | from_json) == {'tls':true, 'version':'2.6.1'}
+      rescue:
+        - name: Preserve proof failure even if owned cleanup succeeds
+          ansible.builtin.set_fact:
+            openbao_certificate_test_failed: true
+      always:
+        - name: Attempt explicit owned cleanup without touching the real service
+          ansible.builtin.include_tasks: certificate_test_cleanup.yml
+
+        - name: Reobserve real service even after proof or cleanup failure
+          ansible.builtin.systemd_service:
+            name: openbao.service
+          register: openbao_certificate_test_final_unit
+
+        - name: Reobserve real Raft and bootstrap artifacts even when owned evidence is retained
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - "{{ lookup('ansible.builtin.file', role_path ~ '/files/certificate-test-probe.py') }}"
+              - pristine
+              - "{{ {'raft': openbao_data_dir, 'absent': [openbao_bootstrap_marker_path, openbao_dormant_tls_cert_path, openbao_dormant_tls_key_path]} | to_json }}"
+          register: openbao_certificate_test_final_raft
+          changed_when: false
+
+        - name: Require real service and storage remained pristine and inactive
+          ansible.builtin.assert:
+            that:
+              - openbao_certificate_test_final_unit.status.ActiveState == 'inactive'
+              - openbao_certificate_test_final_unit.status.UnitFileState == 'masked'
+              - openbao_certificate_test_final_raft.stderr | length == 0
+              - (openbao_certificate_test_final_raft.stdout | from_json).pristine is sameas true
+
+    - name: Require both proof and explicit cleanup success before selection
+      ansible.builtin.assert:
+        that:
+          - not openbao_certificate_test_failed
+          - openbao_certificate_test_cleanup_complete
+        fail_msg: Isolated proof or cleanup failed; no readiness receipt may be published. Retain unknown state for reviewed recovery.
+
+    - name: Reauthenticate actual inputs and all real-service postconditions after cleanup
+      ansible.builtin.import_tasks: certificate_test_preflight.yml
+
+    - name: Require unchanged inputs and absent receipt before atomic selection
+      ansible.builtin.assert:
+        that:
+          - openbao_certificate_test_expected == openbao_certificate_test_original
+          - not openbao_certificate_test_observation.ready
+
+    - name: Atomically select the exact authenticated immutable listener paths
+      ansible.builtin.copy:
+        content: "{{ openbao_certificate_test_listener }}"
+        dest: "{{ openbao_listener_path }}"
+        owner: root
+        group: '1000'
+        mode: '0640'
+        unsafe_writes: false
+
+    - name: Reauthenticate selected listener and real-service postconditions before publication
+      ansible.builtin.import_tasks: certificate_test_preflight.yml
+
+    - name: Require exact final listener and unchanged proof inputs
+      ansible.builtin.assert:
+        that:
+          - openbao_certificate_test_expected == openbao_certificate_test_original
+          - openbao_certificate_test_observation.listener_sha256 == openbao_certificate_test_original.listener_sha256
+          - not openbao_certificate_test_observation.ready
+
+    - name: Observe successful proof completion time
+      ansible.builtin.command:
+        argv: [/usr/bin/date, '+%s']
+      register: openbao_certificate_test_time
+      changed_when: false
+
+    - name: Publish canonical protected readiness last without replacing retained evidence
+      ansible.builtin.copy:
+        content: |
+          {{ openbao_certificate_test_original | combine({'tested_at_epoch': openbao_certificate_test_time.stdout | int})
+             | to_json(sort_keys=true, separators=[',', ':'], ensure_ascii=true) }}
+        dest: "{{ openbao_certificate_readiness_path }}"
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+        unsafe_writes: false
+
+- name: Authenticate readiness-only postcheck without repeating the TLS action
+  ansible.builtin.include_tasks: certificate_test_preflight.yml
+  vars:
+    openbao_certificate_test_require_ready: true

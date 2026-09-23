@@ -251,23 +251,38 @@
 
 ## OpenBao Activation Boundary
 
-- Nine CI-only initial deployment routes add per-node `openbao-pki-prepare-plan`,
+- `test-openbao-image` is an opt-in disposable proof, not an activation route.
+  Require exact preloaded images, synthetic keys, loopback-only publication and
+  private container tmpfs Raft storage. Bound container/runtime calls and clean up
+  only owned CIDs; retain failed cleanup evidence. Keep normal exit success separate
+  from hard-cap nonzero exit, without assuming a portable timeout code. No real
+  service/data mutation or implicit pull/build. It does not qualify target Podman,
+  actual SSH loss, production SELinux access or helper/custody migration.
+
+- Thirteen CI-only initial deployment routes include ten per-node PKI routes:
+  `openbao-pki-prepare-plan`,
   `openbao-pki-prepare`, `openbao-pki-request-plan`,
-  `openbao-pki-request`, `openbao-pki-activate-plan`, `openbao-pki-activate` and
+  `openbao-pki-request`, `openbao-pki-install-plan`, `openbao-pki-install`,
+  `openbao-pki-test-plan`, `openbao-pki-test`, `openbao-pki-activate-plan`,
+  `openbao-pki-activate`, plus
   full-cohort `openbao-bootstrap-start`, `openbao-bootstrap-complete-plan`,
   `openbao-bootstrap-complete`. Validate/snapshot transport JSON before inventory,
   guard the whole canonical disjoint Rocky cohort (including storage-only exclusion),
   and require complete selected-host evidence at every phase. PKI is filesystem
-  ISSUE-only. Request/activation preflight uses task-only PKI validators, exact staged helper,
-  preprovisioned trust and stopped/masked custody; preserve activation replay/recovery
-  and stop/remask semantics. Start uses the existing double-preflight/rollback play
+  ISSUE-only. Fresh flow is prepare/request/offline signing-transfer/install/test/bootstrap;
+  retain combined activation for existing consumers, with no dev migration.
+  The initial request wrapper repeats source/target preflight before the existing
+  request play. Use task-only PKI validators, exact packages, preprovisioned trust
+  and stopped/masked custody; preserve existing activation replay/recovery and
+  stop/remask semantics. Start uses the existing double-preflight/rollback play
   with no check/plan; completion uses its real zero-change check then normal apply.
   Bind fixed service CA, four public trust sources (PKI only), and environment status
   token (completion only), separate from source Git CA. Preserve the 3600 request TTL
   default and typed integer inventory override, without CLI/JSON TTL selectors.
   Keep offline signing/transfer and attended initialization/unseal outside CI;
   reuse the private writer lock plus procedural ceremony/lifecycle exclusion.
-  No helper protocol, locks or activation SSH-source guard changes. See
+  Preserve existing helper protocols, writer exclusion and activation SSH-source
+  guards; native private CI bindings still require review. See
   [Initial Deployment](docs/openbao-initial-deployment.md).
 
 - Initial PKI preparation admits only exact staged lifecycle plus absent
@@ -276,9 +291,15 @@
   task-only validators, filesystem preflight and dormant custody. Fresh plan is
   gated by descriptor-pinned native policy/signer source validation before any
   helper copy; all shipped helpers need protected bounded source metadata before
-  checksum or code loading. Reuse the shipped pure validators without helper changes.
-  Shipped source modes admit exactly `0700` or `0755` for private-umask Git
-  checkouts; keep target helper mode exactly `0755`.
+  checksum or code loading. Keep the three old helper bytes unchanged. Also install
+  independently pinned `/usr/local/libexec/platform-openbao-certificate` (`0755`)
+  and sibling `platform_pki_certificate.py` (`0644`), plus the reviewed service CA.
+  The new package must be both absent or both exact; reject partial/source/target
+  drift before copies. Existing `/etc/openbao/tls/ca.crt` must already be exact.
+  Executable source modes admit `0700`/`0755`, module sources `0600`/`0644`.
+  The module intentionally duplicates extracted old certificate core during
+  transition; no generator/runtime loading of the old monolith or claim of a
+  completed global shared-core refactor.
   Planning is observational and never calls `trust.yml`; exact trust authentication and
   installation use its owning role context without dependencies. Require normal
   prepare, a real zero-change second prepare, then full request preflight.
@@ -288,6 +309,28 @@
   transfer UID/traversal readiness; actual SSH transfer remains separately
   qualified. No account/access provisioning, exchange-parent creation, CSR,
   leaf or service action; do not weaken request gates.
+
+- File-only install requires current inventory and exact current CA-chain bytes,
+  rejects request expiry before first publication, and reauthenticates installed
+  replay. Status is read-only with no installed-state registry. Require normal
+  install, a real zero-change second install, then an installed/absent-ingress
+  zero-change post-check; keep listener dormant, service masked and Raft pristine.
+  Test has a read-only plan, one action and readiness-only zero-change post-check.
+  Ansible owns the preloaded-image loopback/tmpfs proof with `--image-volume=ignore`,
+  `--systemd=false`, `--restart=no`, `--timeout=180`, UID `100`:GID `1000` and
+  target-local key copies; never start/unmask the real unit or copy keys to the
+  controller. Require strict peer-leaf TLS, native typed health `501`, clean exit
+  and verified owned-CID/workspace cleanup before atomic listener selection and
+  root-owned `0600` readiness publication last. Retain unknown/failed cleanup.
+  Exact receipt replay is zero-change without retesting; exact selected listener
+  without receipt reruns proof; unknown listener or malformed/stale receipt fails.
+  Custody chooses the new path by receipt presence with no malformed fallback;
+  absent-receipt existing consumers stay unchanged. Bootstrap retains pristine
+  full-scope gates. Test readiness is distinct from certificate chain and active
+  state. Immutable helper/task-source pins bind the receipt: future helper updates,
+  renewal and active migration are not qualified or ordinary update routes.
+  Target Podman 5.4, actual SELinux, transfer UID/SSH, live GitLab and service
+  activation remain separate qualification.
 
 - The four CI-only `openbao-host-plan/apply` and `openbao-stage-plan/apply`
   routes select the exact canonical three-host Rocky cohort, disjoint from

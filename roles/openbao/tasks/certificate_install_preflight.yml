@@ -1,0 +1,50 @@
+---
+- name: Validate fixed initial file-only installation inputs
+  ansible.builtin.import_tasks: initial_pki_common.yml
+
+- name: Require the fixed certificate installation action
+  ansible.builtin.assert:
+    that:
+      - openbao_initial_action == 'pki-install'
+      - openbao_certificate_install_require_installed | default(false) is boolean
+
+- name: Authenticate current certificate files and installed package
+  ansible.builtin.import_tasks: certificate_status.yml
+
+- name: Require an actionable response or exact installed replay
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_status.status in ['request-pending', 'response-partial', 'response-ready', 'installed']
+      - not openbao_certificate_install_require_installed | default(false) or openbao_certificate_status.status == 'installed'
+      - not openbao_certificate_install_require_installed | default(false) or openbao_certificate_status.ingress == 'absent'
+
+- name: Require pristine storage and exact dormant listener even for installed replay
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/initial-pki-prepare-preflight.py') }}"
+      - "{{ openbao_certificate_package_inputs | combine(openbao_certificate_dormant_inputs) | to_json }}"
+  vars:
+    openbao_certificate_dormant_inputs:
+      package_only: false
+      install_only: true
+      absent:
+        - "{{ openbao_bootstrap_marker_path }}"
+        - "{{ openbao_certificate_readiness_path }}"
+        - "{{ openbao_dormant_tls_cert_path }}"
+        - "{{ openbao_dormant_tls_key_path }}"
+        - /run/systemd/generator/multi-user.target.wants/openbao.service
+        - /etc/systemd/system/multi-user.target.wants/openbao.service
+      listener: "{{ openbao_listener_path }}"
+      listener_sha256: "{{ lookup('ansible.builtin.template', 'listener.hcl.j2') | hash('sha256') }}"
+      raft: "{{ openbao_data_dir }}"
+  register: openbao_certificate_dormant_observation
+  changed_when: false
+  check_mode: false
+
+- name: Require complete dormant installation evidence
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_dormant_observation.stdout == 'exact'
+      - openbao_certificate_dormant_observation.stderr | length == 0

@@ -33,13 +33,26 @@ staging. Stage inventory selects the fixed controller public CA input and pins
 its bytes with `openbao_tls_ca_sha256`; when defined, this digest is enforced by
 the descriptor-pinned CA install action as well as preparation preflight.
 
-The nine [CI initial deployment routes](../../docs/openbao-initial-deployment.md)
-wrap per-node filesystem PKI and the existing whole-cluster bootstrap playbooks.
-Initial PKI preparation admits only safely absent or exact helper/trust state,
-reuses the trust installer, and requires a real zero-change replay plus the full
-request preflight. Partial preparation requires reviewed recovery.
-Their preflight is read-only; bootstrap start retains its double preflight and
-rollback, while completion requires a real zero-change check before persistence.
+The thirteen [CI initial deployment routes](../../docs/openbao-initial-deployment.md)
+include ten per-node filesystem PKI routes and the existing whole-cluster bootstrap
+playbooks. Fresh installs use prepare → request → offline signing/transfer →
+file-only install → isolated test → bootstrap. Preparation pins the new certificate
+CLI/module independently, installs the reviewed service CA and reuses the trust
+installer. It admits only safely absent or exact package/helper/trust state;
+partial state or drift requires reviewed recovery. Prepare/install each require
+a real zero-change second action and post-check. The initial request wrapper
+repeats preflight before existing request creation.
+
+Installation publishes authenticated immutable files without selecting a listener
+or starting a service. The separate test uses one capped, loopback-only container
+with private tmpfs Raft and target-local key copies; it requires strict TLS/leaf
+identity, uninitialized health and verified owned cleanup before listener selection
+and root-only readiness publication. It never starts or unmasks the real unit.
+Exact receipt replay is zero-change without rerunning the proof; test post-check
+is readiness-only. Bootstrap retains full-scope pristine gates, double preflight
+and rollback; completion requires a real zero-change check before persistence.
+Combined activation remains for existing consumers. These paths do not qualify
+live activation, renewal, helper updates or active-state migration.
 
 ## Required Inputs
 
@@ -85,12 +98,31 @@ the service is stopped and disabled. Its `/openbao/config/tls/tls.crt` and
 `tls.key` selections must remain absent; the role never creates placeholders or
 transfers leaf material from the controller.
 
-Once lifecycle state exists, the role invokes the fixed
+If `/var/lib/platform-config/openbao-pki-readiness.json` is present, custody
+authenticates the new installed certificate, current CA and exact test receipt
+through `certificate_test_custody.yml`. Malformed/stale receipts fail without
+fallback. This local readiness record is distinct from the signed certificate
+chain and PKI active state. Its helper/module and task-source pins are immutable;
+future source updates require a separately designed and qualified handoff.
+
+With no new receipt, existing-consumer custody is unchanged. Once lifecycle state
+exists, that path invokes the fixed
 `openbao-pristine-v1` `openbao-custody` adapter and accepts only its strict
 authenticated schema-2 result. Authenticated versions remain under
 `/etc/openbao/tls-versions/<request-id>/`, visible through the existing config
 directory mount at `/openbao/config/tls-versions/<request-id>/`. Normal
 convergence validates but does not replace the adapter-owned active listener.
+
+## Disposable Image Proof
+
+The opt-in `make test-openbao-image` requires preloaded images and uses synthetic
+TLS material, private tmpfs Raft storage and a loopback endpoint. It tests native
+configuration, TLS success/rejection, clean stop and a separate runtime-cap
+failure, without invoking `openbao.service`. See [Development](../../docs/development.md).
+Pre-initialization startup writes Raft files; this fixture does not establish that
+starting/stopping the real unit preserves pristine data. It does not implement a
+new certificate-installation or service-activation route, or change existing PKI
+helper/receipt contracts.
 
 ## Activation Boundary
 

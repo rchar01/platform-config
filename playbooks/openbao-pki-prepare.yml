@@ -19,9 +19,45 @@
         that:
           - openbao_initial_action == 'pki-prepare'
 
+    - name: Repeat complete source and target barriers immediately before copies
+      ansible.builtin.include_role:
+        name: openbao
+        tasks_from: initial_pki_prepare_preflight.yml
+
+    - name: Install the pinned OpenBao certificate package bytes
+      ansible.builtin.copy:
+        content: "{{ openbao_certificate_sources.certificate_content[item.key] | b64decode }}"
+        dest: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - key: certificate
+          path: "{{ openbao_certificate_helper_path }}"
+          mode: "0755"
+        - key: certificate_module
+          path: "{{ openbao_certificate_module_path }}"
+          mode: "0644"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Install only the approved validation CA after the foreign-file barrier
+      platform_pki_reviewed_ca:
+        source: "{{ openbao_tls_ca_src }}"
+        sha256: "{{ openbao_tls_ca_sha256 }}"
+        dest: "{{ openbao_tls_ca_path }}"
+        mode: "0644"
+
     - name: Install reviewed helpers and trust in their owning role context
       # Task-only inclusion avoids the PKI role's repository-policy dependency.
       # Bind its source context explicitly for helper stats and copies.
       ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/trust.yml
       vars:
         role_path: "{{ playbook_dir }}/../roles/pki_host_local_certificate"
+
+    - name: Require complete preparation and request readiness
+      ansible.builtin.include_role:
+        name: openbao
+        tasks_from: initial_pki_preflight.yml
+      vars:
+        openbao_initial_action: pki-request

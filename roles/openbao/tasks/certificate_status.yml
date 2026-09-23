@@ -1,0 +1,54 @@
+---
+- name: Authenticate installed certificate package and current controller CA
+  ansible.builtin.import_tasks: certificate_package.yml
+
+- name: Build fixed file-only OpenBao certificate arguments
+  ansible.builtin.set_fact:
+    openbao_certificate_common_argv: >-
+      {{
+        [
+          '--state-root', pki_host_local_certificate_state_root,
+          '--pending-root', pki_host_local_certificate_pending_root,
+          '--versions-root', pki_host_local_certificate_versions_root,
+          '--service', pki_host_local_certificate_service,
+          '--target', pki_host_local_certificate_target,
+          '--trust-id', pki_host_local_certificate_trust_id,
+          '--inventory-sha256', pki_host_local_certificate_inventory_sha256,
+          '--common-name', pki_host_local_certificate_common_name,
+          '--validation-ca', openbao_tls_ca_path,
+          '--validation-ca-sha256', openbao_tls_ca_sha256,
+          '--minimum-remaining-lifetime-seconds',
+          pki_host_local_certificate_minimum_remaining_lifetime_seconds | string
+        ]
+        + (pki_host_local_certificate_dns_sans | map('regex_replace', '^', '--dns-san=') | list)
+        + (pki_host_local_certificate_ip_sans | map('regex_replace', '^', '--ip-san=') | list)
+      }}
+
+- name: Bind reusable read-only certificate status command
+  ansible.builtin.set_fact:
+    openbao_certificate_status_argv: "{{ [openbao_certificate_helper_path, 'status'] + openbao_certificate_common_argv }}"
+
+- name: Authenticate current OpenBao certificate files without service actions
+  ansible.builtin.command:
+    argv: "{{ openbao_certificate_status_argv }}"
+  register: openbao_certificate_status_result
+  changed_when: false
+  check_mode: false
+
+- name: Export authenticated OpenBao certificate status
+  ansible.builtin.set_fact:
+    openbao_certificate_status: "{{ openbao_certificate_status_result.stdout | from_json }}"
+
+- name: Require current certificate status bindings
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_status_result.stderr | length == 0
+      - openbao_certificate_status is mapping
+      - openbao_certificate_status.schema == 1
+      - openbao_certificate_status.service == pki_host_local_certificate_service
+      - openbao_certificate_status.target == pki_host_local_certificate_target
+      - openbao_certificate_status.inventory_sha256 == pki_host_local_certificate_inventory_sha256
+      - openbao_certificate_status.validation_ca_sha256 == openbao_tls_ca_sha256
+      - openbao_certificate_status.trust_id == pki_host_local_certificate_trust_id
+      - openbao_certificate_status.trust_sha256 == pki_host_local_certificate_trust_sha256
+      - openbao_certificate_status.status in ['not-requested', 'request-pending', 'request-expired', 'response-partial', 'response-ready', 'installed']

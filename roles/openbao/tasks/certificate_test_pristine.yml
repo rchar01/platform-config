@@ -1,0 +1,75 @@
+---
+- name: Observe real service without any lifecycle action
+  ansible.builtin.systemd_service:
+    name: openbao.service
+  register: openbao_certificate_test_unit
+
+- name: Require real service inactive and masked
+  ansible.builtin.assert:
+    that:
+      - not openbao_service_enabled
+      - openbao_service_state == 'stopped'
+      - openbao_certificate_test_unit.status.ActiveState == 'inactive'
+      - openbao_certificate_test_unit.status.UnitFileState == 'masked'
+
+- name: Reject retained real or isolated containers
+  ansible.builtin.command:
+    argv: [/usr/bin/timeout, --kill-after=2s, 10s, /usr/bin/podman, container, exists, "{{ item }}"]
+  loop: [openbao, platform-openbao-pki-test]
+  register: openbao_certificate_test_existing
+  changed_when: false
+  failed_when: openbao_certificate_test_existing.rc != 1
+  check_mode: false
+
+- name: Reject retained native OpenBao processes
+  ansible.builtin.command:
+    argv: [/usr/bin/pgrep, -x, bao]
+  register: openbao_certificate_test_process
+  changed_when: false
+  failed_when: openbao_certificate_test_process.rc != 1
+  check_mode: false
+
+- name: Require pristine real Raft and absent temporary or bootstrap resources
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/certificate-test-probe.py') }}"
+      - pristine
+      - "{{ openbao_certificate_test_pristine_inputs | to_json }}"
+  vars:
+    openbao_certificate_test_pristine_inputs:
+      raft: "{{ openbao_data_dir }}"
+      absent:
+        - /var/lib/platform-config/openbao-pki-test
+        - "{{ openbao_bootstrap_marker_path }}"
+        - "{{ openbao_dormant_tls_cert_path }}"
+        - "{{ openbao_dormant_tls_key_path }}"
+        - /run/systemd/generator/multi-user.target.wants/openbao.service
+        - /etc/systemd/system/multi-user.target.wants/openbao.service
+  register: openbao_certificate_test_pristine_result
+  changed_when: false
+  check_mode: false
+
+- name: Require complete pristine evidence
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_test_pristine_result.stderr | length == 0
+      - (openbao_certificate_test_pristine_result.stdout | from_json).pristine is sameas true
+
+- name: Inspect exact preloaded image without pulling or starting it
+  ansible.builtin.command:
+    argv: [/usr/bin/timeout, --kill-after=2s, 10s, /usr/bin/podman, image, inspect, "{{ openbao_image }}"]
+  register: openbao_certificate_test_image_result
+  changed_when: false
+  check_mode: false
+
+- name: Require the exact locally available image digest and architecture
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_test_images | length == 1
+      - openbao_certificate_test_images[0].Digest == openbao_image_digest
+      - openbao_certificate_test_images[0].Architecture == openbao_image_architecture
+      - openbao_certificate_test_images[0].Os == 'linux'
+  vars:
+    openbao_certificate_test_images: "{{ openbao_certificate_test_image_result.stdout | from_json }}"

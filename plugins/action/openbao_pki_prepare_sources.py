@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import stat
 import sys
-from typing import Any
+from typing import AbstractSet, Any
 
 from ansible.errors import AnsibleActionFail
 from ansible.plugins.action import ActionBase
@@ -31,7 +32,7 @@ TRUST_NAMES = ('approvers.allowed_signers', 'policy', 'requesters.allowed_signer
 MAX_HELPER_SIZE = 1024 * 1024
 
 
-def pin_helper_metadata(path, repository):
+def pin_helper_metadata(path, repository, modes: AbstractSet[int] = frozenset({0o700, 0o755})):
     """Pin shipped executable metadata before reading or executing any bytes."""
     components = path.split('/')[1:]
     descriptors = [os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
@@ -49,10 +50,11 @@ def pin_helper_metadata(path, repository):
                              dir_fd=descriptors[-1])
         metadata = os.fstat(descriptor)
         # Git materializes tracked executables as 0700 under CI's umask 077.
-        # This is source custody; targets still require exactly 0755.
+        # Source custody admits private-umask checkouts. Each target keeps its
+        # exact executable or normal-module mode.
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
                 or metadata.st_uid != repository.st_uid or metadata.st_gid != repository.st_gid
-                or stat.S_IMODE(metadata.st_mode) not in {0o700, 0o755}
+                or stat.S_IMODE(metadata.st_mode) not in modes
                 or not 0 < metadata.st_size <= MAX_HELPER_SIZE):
             raise AnsibleActionFail('Shipped OpenBao preparation helper metadata is unsafe')
         pinned = PinnedSource(path, descriptors, components, descriptor, identity(metadata), b'', label)
@@ -72,17 +74,23 @@ class ActionModule(ActionBase):
         task_vars = task_vars or {}
         result = super().run(tmp=None, task_vars=task_vars)
         args = self._task.args
-        if set(args) != {'sources', 'sha256', 'requester_principal', 'response_principal'}:
+        package_only = set(args) == {'package_only'} and args['package_only'] is True
+        if not package_only and set(args) != {'sources', 'sha256', 'requester_principal', 'response_principal'}:
             raise AnsibleActionFail('OpenBao preparation source validation accepts only fixed trust bindings')
-        sources, digests = args['sources'], args['sha256']
+        sources, digests = args.get('sources'), args.get('sha256')
         config = os.environ.get('PLATFORM_INFRASTRUCTURE_CONFIG_DIR', '')
         expected = {name: config + '/pki-source/pki/csr-trust/' + name for name in TRUST_NAMES}
-        if (not config.startswith('/') or sources != expected
-                or not isinstance(digests, dict) or set(digests) != set(TRUST_NAMES)):
+        if not package_only and (not config.startswith('/') or sources != expected
+                                or not isinstance(digests, dict) or set(digests) != set(TRUST_NAMES)):
             raise AnsibleActionFail('OpenBao preparation requires the four fixed public trust sources and digests')
-        # These entry points live directly under playbooks/. No caller-selected
-        # helper path or executable is accepted by this action.
-        repository_path = os.path.normpath(os.path.join(task_vars['playbook_dir'], '..'))
+        # Fixed initial plays and maintenance consumers of certificate_status
+        # share these sources. Neither accepts a selected helper path/executable.
+        playbook_dir = task_vars['playbook_dir']
+        if playbook_dir.endswith('/playbooks/maintenance'):
+            playbook_dir = os.path.dirname(playbook_dir)
+        if not playbook_dir.endswith('/playbooks'):
+            raise AnsibleActionFail('OpenBao source validation requires a fixed repository playbook directory')
+        repository_path = os.path.normpath(os.path.join(playbook_dir, '..'))
         pinned = []
         try:
             repository = os.lstat(repository_path)
@@ -93,7 +101,14 @@ class ActionModule(ActionBase):
                 path = repository_path + '/roles/pki_host_local_certificate/files/platform-pki-host-local-' + name
                 helpers[name] = pin_helper_metadata(path, repository)
                 pinned.append(helpers[name])
-            # All three metadata contracts must pass before any helper checksum
+            for name, filename, modes in (
+                ('certificate', 'platform-openbao-certificate', {0o700, 0o755}),
+                ('certificate_module', 'platform_pki_certificate.py', {0o600, 0o644}),
+            ):
+                path = repository_path + '/roles/pki_host_local_certificate/files/' + filename
+                helpers[name] = pin_helper_metadata(path, repository, modes)
+                pinned.append(helpers[name])
+            # All metadata contracts must pass before any helper checksum
             # or module execution. Read retained descriptors, never reopen paths.
             for helper in helpers.values():
                 data = bytearray()
@@ -106,6 +121,14 @@ class ActionModule(ActionBase):
                 if len(data) != helper.file_identity[6]:
                     raise AnsibleActionFail('Shipped OpenBao preparation helper changed while being read')
                 helper.data = bytes(data)
+            result.update(changed=False, helper_sha256={name: hashlib.sha256(source.data).hexdigest()
+                                                       for name, source in helpers.items()},
+                          certificate_content={name: base64.b64encode(helpers[name].data).decode('ascii')
+                                               for name in ('certificate', 'certificate_module')})
+            if package_only:
+                for source in pinned:
+                    source.recheck()
+                return result
             contents = {}
             for name in TRUST_NAMES:
                 source = pin_controller_source(sources[name], digests[name])

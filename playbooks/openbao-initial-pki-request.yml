@@ -1,0 +1,8 @@
+---
+- name: Repeat production source and target preflight before request creation
+  ansible.builtin.import_playbook: openbao-initial-preflight.yml
+  vars:
+    openbao_initial_action: pki-request
+
+- name: Publish through the existing fixed request route after production admission
+  ansible.builtin.import_playbook: openbao-pki-request.yml

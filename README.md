@@ -93,6 +93,8 @@ configuration, secrets, SSH agents, or container-engine sockets. Parallel checks
 do not replace serial `make verify`; offline checks do not establish live service
 qualification. See [Development](docs/development.md) and [Testing](docs/testing.md)
 for focused suites and opt-in integration checks.
+The [OpenBao image proof](roles/openbao/README.md#disposable-image-proof) requires
+preloaded images and tests disposable TLS, shutdown and timeout behaviour only.
 
 ## Operational Entry Points
 
@@ -150,11 +152,15 @@ Helm repository and checkout-origin overrides, and the docs index for
   OS, Podman and the lifecycle helper without storage convergence; staging uses
   the pinned public validation CA and existing pristine playbook. All applies
   require fresh checks and zero-change post-checks, with complete phase evidence.
-- **CI initial deployment:** nine fixed [PKI preparation, issuance and bootstrap routes](docs/openbao-initial-deployment.md)
-  provide one-node trust preparation and filesystem issue/activation, whole-cluster
-  bootstrap start, and zero-change completion qualification before persistence.
-  Fixed CA/trust/status inputs and complete phase evidence bind each operation;
-  offline signing and the attended initialization/unseal ceremony stay separate.
+- **CI initial deployment:** thirteen fixed [PKI preparation, issuance and bootstrap routes](docs/openbao-initial-deployment.md)
+  include ten per-node PKI routes. Fresh installs use prepare → request → offline
+  signing/transfer → file-only install → isolated test → whole-cluster bootstrap.
+  Prepare/install require real zero-change second actions; test publishes exact
+  readiness after owned cleanup, with a readiness-only post-check. The real unit
+  stays inactive/masked until bootstrap. Combined activation remains for existing
+  consumers. Fixed CA/trust/status inputs and complete phase evidence bind each
+  operation; attended initialization/unseal stays separate. This does not qualify
+  renewal, helper updates, active migration or live service activation.
 
 **Never run ordinary `playbooks/openbao.yml` staging against an active or
 initialized cluster**, including as an idempotency check. Use the fixed active

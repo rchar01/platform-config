@@ -1,0 +1,105 @@
+---
+- name: Repeat full file-only installation barrier immediately before mutation
+  ansible.builtin.import_tasks: certificate_install_preflight.yml
+
+- name: Bind the existing file-only response transport arguments
+  ansible.builtin.set_fact:
+    openbao_certificate_transport_argv:
+      - --state-root
+      - "{{ pki_host_local_certificate_state_root }}"
+      - --pending-root
+      - "{{ pki_host_local_certificate_pending_root }}"
+      - --versions-root
+      - "{{ pki_host_local_certificate_versions_root }}"
+      - --service
+      - "{{ pki_host_local_certificate_service }}"
+      - --target
+      - "{{ pki_host_local_certificate_target }}"
+      - --service-adapter
+      - openbao-pristine-v1
+      - --service-unit
+      - openbao.service
+      - --service-config
+      - "{{ openbao_listener_path }}"
+      - --node-dns
+      - "{{ openbao_node_dns }}"
+      - --node-address
+      - "{{ openbao_node_address }}"
+      - --backend-port
+      - "{{ openbao_backend_port | string }}"
+      - --cluster-port
+      - "{{ openbao_cluster_port | string }}"
+      - --container-versions-root
+      - /openbao/config/tls-versions
+      - --base-config-dir
+      - /openbao/config
+      - --raft-data-dir
+      - "{{ openbao_data_dir }}"
+      - --bootstrap-marker-path
+      - "{{ openbao_bootstrap_marker_path }}"
+      - --trust-id
+      - "{{ pki_host_local_certificate_trust_id }}"
+
+- name: Import only when authenticated status requires a response
+  when: openbao_certificate_status.status in ['request-pending', 'response-partial']
+  block:
+    - name: Prepare response ingress with the existing file-only transport
+      ansible.builtin.command:
+        argv: "{{ [pki_host_local_certificate_lifecycle_helper_path, 'target-response-prepare'] + openbao_certificate_transport_argv }}"
+      register: openbao_certificate_ingress_result
+      changed_when: (openbao_certificate_ingress_result.stdout | from_json).status == 'prepared'
+
+    - name: Require matching response ingress metadata
+      ansible.builtin.assert:
+        that:
+          - openbao_certificate_ingress_result.stderr | length == 0
+          - openbao_certificate_ingress.status in ['prepared', 'existing']
+          - openbao_certificate_ingress.request_id == openbao_certificate_status.request_id
+          - openbao_certificate_ingress.ingress_dir == pki_host_local_certificate_versions_root ~ '/.ingress-' ~ openbao_certificate_status.request_id
+          - openbao_certificate_ingress.keys() | list | sort == ['ingress_device', 'ingress_dir', 'ingress_inode', 'request_id', 'status']
+      vars:
+        openbao_certificate_ingress: "{{ openbao_certificate_ingress_result.stdout | from_json }}"
+
+    - name: Import the fixed offline response without lifecycle installation
+      ansible.builtin.command:
+        argv: >-
+          {{
+            [pki_host_local_certificate_lifecycle_helper_path, 'target-response-import']
+            + openbao_certificate_transport_argv
+            + ['--exchange-root', pki_host_local_certificate_filesystem_exchange_root,
+               '--input-owner-uid', pki_host_local_certificate_filesystem_owner_uid | string]
+          }}
+      register: openbao_certificate_import_result
+      changed_when: (openbao_certificate_import_result.stdout | from_json).status == 'imported'
+
+    - name: Require matching completed response import
+      ansible.builtin.assert:
+        that:
+          - openbao_certificate_import_result.stderr | length == 0
+          - openbao_certificate_import.status in ['imported', 'existing']
+          - openbao_certificate_import.request_id == openbao_certificate_status.request_id
+          - openbao_certificate_import.keys() | list | sort == ['request_id', 'status']
+      vars:
+        openbao_certificate_import: "{{ openbao_certificate_import_result.stdout | from_json }}"
+
+- name: Reauthenticate current pins and dormant state after transfer
+  ansible.builtin.import_tasks: certificate_install_preflight.yml
+
+- name: Install immutable certificate files or clean authenticated complete ingress
+  ansible.builtin.command:
+    argv: "{{ [openbao_certificate_helper_path, 'install'] + openbao_certificate_common_argv }}"
+  register: openbao_certificate_install_result
+  changed_when: openbao_certificate_status.status != 'installed' or openbao_certificate_status.ingress != 'absent'
+
+- name: Require successful file-only certificate installation
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_install_result.stderr | length == 0
+      - (openbao_certificate_install_result.stdout | from_json).status == 'installed'
+      - (openbao_certificate_install_result.stdout | from_json).ingress == 'absent'
+      - (openbao_certificate_install_result.stdout | from_json).request_id == openbao_certificate_status.request_id
+
+- name: Reauthenticate installed files and current pins after installation
+  ansible.builtin.include_tasks: certificate_install_preflight.yml
+  vars:
+    openbao_certificate_install_require_installed: true

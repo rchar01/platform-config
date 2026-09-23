@@ -14,10 +14,13 @@ actions and never carries request/response payloads or signer/leaf keys.
 
 OpenBao has separate [CI initial deployment routes](../../docs/openbao-initial-deployment.md)
 with filesystem issue-only scope, one literal node and fixed public controller
-inputs. The OpenBao request play honors integer inventory
+inputs. Fresh installs use prepare → request → offline signing/transfer → file-only
+install → isolated test → bootstrap. `playbooks/openbao-initial-pki-request.yml`
+repeats initial preflight before importing the existing request play, which honors
+integer inventory
 `openbao_pki_request_ttl_seconds` (`1..604800`, default `3600`). Its plan reuses
-read-only validation tasks; activation preserves existing replay/recovery and
-stop/remask behavior.
+read-only validation tasks. Combined activation remains for existing consumers
+with its existing replay/recovery and stop/remask behavior.
 
 The fixed OpenBao PKI preparation pair reuses `trust.yml` in this role's context.
 Fresh planning never calls the installer; exact replay is admitted only after
@@ -27,11 +30,27 @@ and reuses the shipped helper's pure policy/signer validators and principal
 bindings. All three shipped helper sources pass ownership, mode, link and size
 checks before hashing or loading code. Shipped sources accept exactly `0700` or
 `0755` (including Git checkout under CI's `umask 077`); target helpers remain
-strictly `0755`. Helper bytes/protocols remain unchanged.
-The action installs reviewed helpers/trust, then requires a real zero-change
-second preparation and full request preflight. Existing helper recovery semantics
+strictly `0755`. Those three helper bytes/protocols remain unchanged.
+OpenBao preparation additionally pins and installs `platform-openbao-certificate`
+(`0755`) and its normal sibling `platform_pki_certificate.py` (`0644`) under
+`/usr/local/libexec`, plus the reviewed `/etc/openbao/tls/ca.crt`. The package must
+be both absent or both exact; an existing CA must already be exact. Source CLI
+modes are `0700`/`0755`, module modes `0600`/`0644`, with protected bounded reads
+before copies. The action installs reviewed helpers/trust, then requires a real
+zero-change second preparation and full request preflight. Existing helper recovery semantics
 remain available for reviewed recovery, but the fixed route rejects partial
 state before any copy and does not invoke automatic recovery.
+
+The new module intentionally duplicates extracted certificate core from the old
+lifecycle monolith during transition; the new CLI does not generate or runtime-load
+that monolith. This is not a completed global shared-core refactor. Its file-only
+`install`/read-only `status` authenticate current inventory and exact current CA
+chain bytes without an installed-state registry or service actions. First install
+rejects expired requests; exact installed replay still requires reauthentication.
+The OpenBao role owns the separate isolated proof, listener selection and test-only
+readiness receipt. Receipt-bound helper/task pins do not provide an ordinary update,
+renewal or active-migration route. See the initial deployment guide for replay,
+cleanup and qualification limits.
 
 The separate `lifecycle_helper_prepare.yml` entry point installs only the fixed
 lifecycle helper and its Python cryptography prerequisite for

@@ -2,6 +2,10 @@
 - name: Validate common initial PKI inputs and stopped masked staging
   ansible.builtin.import_tasks: initial_pki_common.yml
 
+- name: Require the complete installed certificate package before production issuance
+  ansible.builtin.include_tasks: certificate_package.yml
+  when: openbao_initial_action == 'pki-request'
+
 - name: Inspect preprovisioned target trust without installing it
   ansible.builtin.stat:
     path: "{{ item.value }}"

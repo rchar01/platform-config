@@ -6,7 +6,7 @@ usage() {
     'Usage: platform-config-operation OPERATION --inventory PATH --controller-vars PATH [--plan PATH] [--node HOST (storage or OpenBao PKI routes only)]' \
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
-    'CI-only initial OpenBao deployment: openbao-pki-prepare-plan, openbao-pki-prepare, openbao-pki-request-plan, openbao-pki-request, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
+    'CI-only initial OpenBao deployment: openbao-pki-prepare-plan, openbao-pki-prepare, openbao-pki-request-plan, openbao-pki-request, openbao-pki-install-plan, openbao-pki-install, openbao-pki-test-plan, openbao-pki-test, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
     'Fixed operations: storage-check, storage-apply, openbao-storage-check, openbao-storage-apply, rke2-host-aliases-plan, rke2-host-aliases-apply, rke2-bootstrap-plan, rke2-converge-plan, rke2-bootstrap, rke2-deploy, rke2-deployment-runners-smoke, openbao-status, openbao-restart-plan, openbao-restart, openbao-converge-plan, openbao-deploy, openbao-haproxy-plan, openbao-haproxy-activate, openbao-keepalived-plan, openbao-keepalived-activate, openbao-smoke, openbao-vip-smoke, openbao-haproxy-failover-plan, openbao-haproxy-failover, openbao-haproxy-failover-recover' >&2
 }
 
@@ -84,7 +84,7 @@ truncate_summary_output() {
 operation=$1
 shift
 case "$operation" in
-  openbao-pki-prepare-plan | openbao-pki-prepare | openbao-pki-request-plan | openbao-pki-request | openbao-pki-activate-plan | openbao-pki-activate | openbao-bootstrap-start | openbao-bootstrap-complete-plan | openbao-bootstrap-complete) ;;
+  openbao-pki-prepare-plan | openbao-pki-prepare | openbao-pki-request-plan | openbao-pki-request | openbao-pki-activate-plan | openbao-pki-activate | openbao-pki-install-plan | openbao-pki-install | openbao-pki-test-plan | openbao-pki-test | openbao-bootstrap-start | openbao-bootstrap-complete-plan | openbao-bootstrap-complete) ;;
   openbao-host-plan | openbao-host-apply | openbao-stage-plan | openbao-stage-apply) ;;
   registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
@@ -481,7 +481,33 @@ case "$operation" in
           require_phase_evidence openbao-pki-prepare-post-check
         fi
         ;;
-      pki-request | pki-activate)
+      pki-install)
+        if [[ $operation != *-plan ]]; then
+          run_playbook openbao-pki-install playbooks/openbao-pki-install.yml "$node"
+          require_phase_evidence openbao-pki-install
+          run_playbook openbao-pki-install-idempotence playbooks/openbao-pki-install.yml "$node"
+          require_phase_evidence openbao-pki-install-idempotence
+          run_playbook openbao-pki-install-post-check playbooks/openbao-initial-preflight.yml "$node" \
+            --extra-vars '{"openbao_initial_action":"pki-install","openbao_certificate_install_require_installed":true}'
+          require_phase_evidence openbao-pki-install-post-check
+        fi
+        ;;
+      pki-test)
+        if [[ $operation != *-plan ]]; then
+          run_playbook openbao-pki-test playbooks/openbao-pki-test.yml "$node"
+          require_phase_evidence openbao-pki-test
+          run_playbook openbao-pki-test-post-check playbooks/openbao-initial-preflight.yml "$node" \
+            --extra-vars '{"openbao_initial_action":"pki-test","openbao_certificate_test_require_ready":true}'
+          require_phase_evidence openbao-pki-test-post-check
+        fi
+        ;;
+      pki-request)
+        if [[ $operation != *-plan ]]; then
+          run_playbook openbao-pki-request playbooks/openbao-initial-pki-request.yml "$node"
+          require_phase_evidence openbao-pki-request
+        fi
+        ;;
+      pki-activate)
         if [[ $operation != *-plan ]]; then
           run_playbook "openbao-$openbao_action" "playbooks/openbao-$openbao_action.yml" "$node"
           require_phase_evidence "openbao-$openbao_action"

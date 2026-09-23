@@ -10,13 +10,18 @@
 - name: Validate common initial PKI inputs and stopped masked staging
   ansible.builtin.import_tasks: initial_pki_common.yml
 
+- name: Validate absent or exact certificate package and reviewed validation CA
+  ansible.builtin.include_tasks: certificate_package.yml
+  vars:
+    openbao_certificate_package_require: false
+
 - name: Inspect fixed preparation state and local exchange access without writes
   ansible.builtin.command:
     argv:
       - python3
       - -c
       - "{{ lookup('ansible.builtin.file', role_path ~ '/files/initial-pki-prepare-preflight.py') }}"
-      - "{{ openbao_prepare_inputs | to_json }}"
+      - "{{ openbao_prepare_inputs | combine(openbao_certificate_package_inputs) | combine({'package_only': false}) | to_json }}"
   vars:
     openbao_prepare_inputs:
       helpers:
@@ -35,6 +40,7 @@
         - "{{ openbao_bootstrap_marker_path }}"
         - "{{ openbao_dormant_tls_cert_path }}"
         - "{{ openbao_dormant_tls_key_path }}"
+        - "{{ openbao_certificate_readiness_path }}"
       listener: "{{ openbao_listener_path }}"
       listener_sha256: "{{ lookup('ansible.builtin.template', 'listener.hcl.j2') | hash('sha256') }}"
       raft: "{{ openbao_data_dir }}"

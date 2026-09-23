@@ -1,0 +1,124 @@
+---
+- name: Authenticate installed certificate and current package sources
+  ansible.builtin.import_tasks: certificate_status.yml
+
+- name: Require the fixed installed OpenBao test identity
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_status.status == 'installed'
+      - openbao_certificate_status.ingress == 'absent'
+      - openbao_certificate_status.request_id is match('^[0-9a-f]{32}$')
+      - openbao_certificate_status.version_path == '/etc/openbao/tls-versions/' ~ openbao_certificate_status.request_id
+      - openbao_listener_path == '/etc/openbao/listener.hcl'
+      - openbao_data_dir == '/var/lib/openbao'
+      - openbao_service_name == 'openbao.service'
+      - openbao_container_name == 'openbao'
+      - openbao_version == '2.6.1'
+      - openbao_container_uid | string == '100'
+      - openbao_container_gid | string == '1000'
+      - openbao_image == openbao_image_registry ~ '@' ~ openbao_image_digest
+      - openbao_image_digest == 'sha256:15e90b578c970ae57b596ed51295380cd54f93860fe36758f05b455d71aae0e0'
+
+- name: Inspect controller role source ownership
+  ansible.builtin.stat:
+    path: "{{ role_path }}"
+    follow: false
+    get_checksum: false
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_become: false
+  register: openbao_certificate_test_source_root
+
+- name: Inspect controller proof sources before loading probe and template bytes
+  ansible.builtin.stat:
+    path: "{{ role_path }}/{{ item }}"
+    follow: false
+    get_checksum: false
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_become: false
+  loop:
+    - files/certificate-test-probe.py
+    - templates/certificate-test-listener.hcl.j2
+    - tasks/certificate_test.yml
+    - tasks/certificate_test_cleanup.yml
+    - tasks/certificate_test_inputs.yml
+    - tasks/certificate_test_receipt.yml
+    - tasks/certificate_test_pristine.yml
+    - tasks/certificate_test_preflight.yml
+  register: openbao_certificate_test_source_stats
+
+- name: Require bounded protected controller proof sources
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists and item.stat.isreg and not item.stat.islnk
+      - item.stat.nlink == 1
+      - item.stat.uid == openbao_certificate_test_source_root.stat.uid
+      - item.stat.gid == openbao_certificate_test_source_root.stat.gid
+      - item.stat.mode in ['0600', '0644', '0700', '0755']
+      - item.stat.size > 0 and item.stat.size <= 65536
+  loop: "{{ openbao_certificate_test_source_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Reset proof source bindings for this observation
+  ansible.builtin.set_fact:
+    openbao_certificate_test_source_sha256: {}
+
+- name: Bind exact controller proof bytes
+  ansible.builtin.set_fact:
+    openbao_certificate_test_source_sha256: >-
+      {{ openbao_certificate_test_source_sha256 | combine({item.item:
+         lookup('ansible.builtin.file', role_path ~ '/' ~ item.item, rstrip=false) | hash('sha256')}) }}
+  loop: "{{ openbao_certificate_test_source_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Bind immutable selected listener
+  ansible.builtin.set_fact:
+    openbao_certificate_test_listener: "{{ lookup('ansible.builtin.template', 'certificate-test-listener.hcl.j2') }}"
+
+# Native startup tests the selected listener's exact grammar/settings, changing
+# only network addresses and certificate paths for the isolated mount.
+- name: Bind minimal isolated configuration using the selected listener
+  ansible.builtin.set_fact:
+    openbao_certificate_test_config: |
+      ui = false
+      log_level = "error"
+      api_addr = "https://127.0.0.1:18200"
+      cluster_addr = "https://127.0.0.1:18201"
+      storage "raft" {
+        path = "/tmp/raft"
+        node_id = "isolated-certificate-test"
+      }
+      {{ openbao_certificate_test_listener
+         | replace('"' ~ openbao_node_address ~ ':' ~ openbao_backend_port ~ '"', '"0.0.0.0:18200"')
+         | replace('"' ~ openbao_node_address ~ ':' ~ openbao_cluster_port ~ '"', '"0.0.0.0:18201"')
+         | replace('/openbao/config/tls-versions/' ~ openbao_certificate_status.request_id, '/proof') }}
+
+- name: Derive current readiness bindings from authenticated inputs
+  ansible.builtin.set_fact:
+    openbao_certificate_test_expected:
+      schema: 1
+      service: "{{ openbao_certificate_status.service }}"
+      target: "{{ openbao_certificate_status.target }}"
+      request_id: "{{ openbao_certificate_status.request_id }}"
+      inventory_sha256: "{{ openbao_certificate_status.inventory_sha256 }}"
+      trust_id: "{{ openbao_certificate_status.trust_id }}"
+      trust_sha256: "{{ openbao_certificate_status.trust_sha256 }}"
+      artifact_sha256: "{{ openbao_certificate_status.artifact_sha256 }}"
+      certificate_sha256: "{{ openbao_certificate_status.certificate_sha256 }}"
+      spki_sha256: "{{ openbao_certificate_status.certificate_spki_sha256 }}"
+      chain_sha256: "{{ openbao_certificate_status.chain_sha256 }}"
+      fullchain_sha256: "{{ openbao_certificate_status.fullchain_sha256 }}"
+      version_path: "{{ openbao_certificate_status.version_path }}"
+      listener_sha256: "{{ openbao_certificate_test_listener | hash('sha256') }}"
+      ca_sha256: "{{ openbao_tls_ca_sha256 }}"
+      image: "{{ openbao_image }}"
+      version: "{{ openbao_version }}"
+      hostname: "{{ openbao_node_dns }}"
+      config_sha256: "{{ openbao_certificate_test_config | hash('sha256') }}"
+      package_sha256: "{{ openbao_certificate_sources.helper_sha256 }}"
+      source_sha256: "{{ openbao_certificate_test_source_sha256 }}"

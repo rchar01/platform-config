@@ -17,7 +17,7 @@ class ActionModule(ActionBase):
         scenario = variables.get('fixture_scenario', {})
         log = Path(variables['fixture_calls'])
         with log.open('a') as stream:
-            stream.write(json.dumps(args) + '\n')
+            stream.write(json.dumps({**args, '_fixture_check_mode': bool(self._task.check_mode)}) + '\n')
         if not args:
             return dict(changed=False, ansible_facts={'services': {'openbao.service': {'state': 'stopped'}}})
         module = variables.get('fixture_native_module')
@@ -66,9 +66,9 @@ class ActionModule(ActionBase):
                 info = original(path, *args, **kwargs)
                 data = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
                 data.update(st_uid=0, st_gid=0)
-                if str(path) == inputs['raft']:
+                if str(path) == inputs.get('raft'):
                     data.update(st_uid=100, st_gid=1000)
-                if str(path) == inputs['listener']:
+                if str(path) == inputs.get('listener') or str(path) == str(target / 'etc/openbao/tls'):
                     data['st_gid'] = 1000
                 if not path.is_relative_to(target):
                     data['st_mode'] &= ~0o022
@@ -94,6 +94,24 @@ class ActionModule(ActionBase):
         if argv[0] == 'find':
             argv[1] = str(target / argv[1].lstrip('/'))
             return self._execute_module(module_name='ansible.builtin.command', module_args={'argv': argv}, task_vars=variables)
+        if argv[0].endswith('/platform-openbao-certificate'):
+            assert argv[1] in ('install', 'status')
+            installed = target / 'certificate-fixture-installed'
+            ingress = target / 'certificate-fixture-ingress'
+            if argv[1] == 'install' and not installed.exists():
+                installed.touch()
+            if argv[1] == 'install' and ingress.exists():
+                ingress.unlink()
+            status = 'response-ready' if (target / 'response-fixture-imported').exists() else scenario.get('certificate_status', 'response-ready')
+            result = dict(schema=1, status='installed' if installed.exists() else status,
+                          service=argv[argv.index('--service') + 1], target=argv[argv.index('--target') + 1],
+                          inventory_sha256=argv[argv.index('--inventory-sha256') + 1],
+                          validation_ca_sha256=argv[argv.index('--validation-ca-sha256') + 1],
+                          trust_id=argv[argv.index('--trust-id') + 1],
+                          trust_sha256=variables['pki_host_local_certificate_trust_sha256'],
+                          request_expired=scenario.get('request_expired', False), request_id='a' * 32,
+                          ingress='complete' if ingress.exists() else 'absent' if installed.exists() or status == 'request-pending' else 'complete')
+            return dict(changed=False, rc=0, stdout=json.dumps(result), stderr='')
         if argv[1] in ('prepare', 'install'):
             assert argv[0].endswith('/platform-pki-host-local-trust')
             argv = [str(target / value.lstrip('/')) if value.startswith('/') else value for value in argv]
@@ -112,7 +130,13 @@ class ActionModule(ActionBase):
                           host_cert_path='/etc/openbao/tls/tls.crt', host_key_path='/etc/openbao/tls/tls.key',
                           container_cert_path='/openbao/config/tls/tls.crt', container_key_path='/openbao/config/tls/tls.key',
                           artifact_sha256='none', certificate_sha256='none', spki_sha256='none', chain_sha256='none',
-                          fullchain_sha256='none', listener_sha256=hashlib.sha256((target / 'etc/openbao/listener.hcl').read_bytes()).hexdigest())
+                           fullchain_sha256='none', listener_sha256=hashlib.sha256((target / 'etc/openbao/listener.hcl').read_bytes()).hexdigest())
+        elif command == 'target-response-prepare':
+            result = dict(status='prepared', request_id='a' * 32, ingress_device=1, ingress_inode=2,
+                          ingress_dir=variables['pki_host_local_certificate_versions_root'] + '/.ingress-' + 'a' * 32)
+        elif command == 'target-response-import':
+            (target / 'response-fixture-imported').touch()
+            result = dict(status='imported', request_id='a' * 32)
         elif command == 'target-status':
             assert '--trust-id' in argv and '--minimum-remaining-lifetime-seconds' in argv
             status, action = scenario.get('status', ['request-pending', 'await-response'])

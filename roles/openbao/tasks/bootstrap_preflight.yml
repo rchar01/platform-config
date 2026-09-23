@@ -16,6 +16,10 @@
 - name: Resolve authenticated OpenBao bootstrap custody
   ansible.builtin.include_tasks: custody.yml
 
+- name: Recheck pristine inactive masked state for explicit new certificate custody
+  ansible.builtin.include_tasks: certificate_test_pristine.yml
+  when: openbao_new_certificate_receipt.stat.exists
+
 - name: Reject dormant OpenBao bootstrap custody
   ansible.builtin.assert:
     that:

@@ -322,16 +322,39 @@ digest-pinned Runner manager image. It verifies the exact manager-only socket mo
 Quadlet SELinux label exception, check-mode non-mutation, opt-out removal, and
 idempotency without contacting a real GitLab instance or running a real CI job.
 
-`make test-openbao-image` is also opt-in. It pulls the exact approved OpenBao
-`2.6.1` `linux/amd64` manifest, verifies its version and non-root identity, and
-runs the generated native configuration validator against valid and invalid
-rendered HCL without starting a server.
+`make test-openbao-image` is also opt-in. Preload the development image and the
+exact OpenBao `2.6.1` `linux/amd64` reference before running it; the test fails on
+missing images and never pulls or builds implicitly. An explicit preload is:
+
+```bash
+podman pull ghcr.io/openbao/openbao@sha256:15e90b578c970ae57b596ed51295380cd54f93860fe36758f05b455d71aae0e0
+PLATFORM_CONFIG_DEV_IMAGE=localhost/platform-config-dev:latest make test-openbao-image
+```
+
+It verifies artifact identity and valid/invalid native HCL, then uses synthetic
+P-384 TLS material in a non-root disposable instance. Only the synthetic config
+is bind-mounted; the private Raft directory is created by UID `100` on a bounded
+container tmpfs. The endpoint is published on an ephemeral loopback port, with
+no retry joins, initialization, unseal or real service/storage access. Checks cover
+strict CA/hostname and served-leaf identity, typed uninitialized health, wrong
+CA/name/key rejection, actual disposable Raft writes, clean shutdown and unchanged
+certificate bytes/synthetic unmounted data. Test keys and fixtures are Git-ignored
+and removed on successful cleanup.
+
+A separate detached instance exercises Podman's target-side runtime cap after
+the launcher exits. Normal shutdown must exit zero; the hard-cap scenario must
+exit nonzero without OOM in its bounded interval. Do not require one portable
+timeout exit code or count timeout as successful TLS validation. Cleanup tracks
+owned container IDs, preserves failures and reports retained protected fixtures
+if cleanup fails. This proves neither actual SSH-loss recovery nor the real unit's
+state, and host Podman results do not automatically qualify target Podman 5.4.
 
 `make test-openbao-rocky` installs Podman in a privileged disposable Rocky 10.1
 systemd container, stages the role with its service disabled, verifies check
 mode, idempotency, mount rejection, and atomic candidate preservation, then
 explicitly starts an uninitialized node, requires TLS health status `501`, and
-returns it to an idempotent disabled state without initialization side effects.
+returns it to an idempotent disabled state without initialization or unseal.
+Uninitialized health is not evidence of an empty Raft directory after startup.
 The deactivation path also removes seeded persistent systemd enablement and
 proves a failed pre-Quadlet staging attempt remains masked across daemon reload.
 

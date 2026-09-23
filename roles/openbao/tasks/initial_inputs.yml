@@ -4,7 +4,7 @@
     that:
       - lookup('ansible.builtin.env', 'CI') == 'true'
       - not ansible_check_mode
-      - openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate', 'bootstrap-start', 'bootstrap-complete']
+      - openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate', 'pki-install', 'pki-test', 'bootstrap-start', 'bootstrap-complete']
       - groups.get('openbao', []) | length == 3
       - groups['openbao'] | difference(groups.get('rocky', [])) | length == 0
       - >-
@@ -16,7 +16,7 @@
           + groups.get('openbao_storage', [])
         ) | length == 0
       - >-
-        (openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate']
+        (openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate', 'pki-install', 'pki-test']
          and ansible_play_hosts_all == [inventory_hostname] and ansible_limit == inventory_hostname)
         or (openbao_initial_action in ['bootstrap-start', 'bootstrap-complete']
             and ansible_play_hosts_all | sort == groups['openbao'] | sort
@@ -28,6 +28,9 @@
       - openbao_lifecycle_preflight_mode | default('inactive-custody') == 'inactive-custody'
       - openbao_service_name | default('openbao.service') == 'openbao.service'
       - openbao_tls_ca_path | default('/etc/openbao/tls/ca.crt') == '/etc/openbao/tls/ca.crt'
+      - openbao_certificate_helper_path | default('/usr/local/libexec/platform-openbao-certificate') == '/usr/local/libexec/platform-openbao-certificate'
+      - openbao_certificate_module_path | default('/usr/local/libexec/platform_pki_certificate.py') == '/usr/local/libexec/platform_pki_certificate.py'
+      - openbao_certificate_readiness_path | default('/var/lib/platform-config/openbao-pki-readiness.json') == '/var/lib/platform-config/openbao-pki-readiness.json'
     fail_msg: Initial deployment requires the exact disjoint canonical Rocky cohort and inactive CI intent.
 
 - name: Require coherent canonical identity throughout the OpenBao cohort

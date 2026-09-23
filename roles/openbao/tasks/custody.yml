@@ -1,4 +1,15 @@
 ---
+- name: Inspect only the fixed new certificate readiness selector
+  ansible.builtin.stat:
+    path: /var/lib/platform-config/openbao-pki-readiness.json
+    follow: false
+    get_checksum: false
+  register: openbao_new_certificate_receipt
+
+- name: Authenticate explicit new receipt custody without legacy fallback
+  ansible.builtin.include_tasks: certificate_test_custody.yml
+  when: openbao_new_certificate_receipt.stat.exists
+
 - name: Inspect OpenBao host-local custody prerequisites
   ansible.builtin.stat:
     path: "{{ item }}"
@@ -8,6 +19,7 @@
     - "{{ pki_host_local_certificate_lifecycle_helper_path }}"
     - "{{ pki_host_local_certificate_state_root }}"
     - "{{ openbao_listener_path }}"
+  when: not openbao_new_certificate_receipt.stat.exists
 
 - name: Require the exact OpenBao listener artifact
   ansible.builtin.assert:
@@ -18,6 +30,7 @@
       - openbao_custody_prerequisite_stats.results[2].stat.gid == openbao_container_gid | int
       - openbao_custody_prerequisite_stats.results[2].stat.mode == '0640'
     fail_msg: OpenBao custody requires the private adapter-owned listener artifact.
+  when: not openbao_new_certificate_receipt.stat.exists
 
 - name: Inspect absent OpenBao lifecycle state paths
   ansible.builtin.stat:
@@ -29,7 +42,7 @@
     - activation-journal
     - request.journal
     - trust-install.journal
-  when: not openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and not openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Inspect dormant OpenBao leaf paths
   ansible.builtin.stat:
@@ -38,6 +51,7 @@
   loop:
     - "{{ openbao_dormant_tls_cert_path }}"
     - "{{ openbao_dormant_tls_key_path }}"
+  when: not openbao_new_certificate_receipt.stat.exists
 
 - name: Inspect dormant OpenBao data
   ansible.builtin.command:
@@ -53,7 +67,7 @@
   register: openbao_dormant_data_entries
   changed_when: false
   check_mode: false
-  when: not openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and not openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Inspect dormant OpenBao lifecycle marker and enablement
   ansible.builtin.stat:
@@ -63,11 +77,11 @@
     - "{{ openbao_bootstrap_marker_path }}"
     - "/run/systemd/generator/multi-user.target.wants/{{ openbao_service_name }}"
     - "/etc/systemd/system/multi-user.target.wants/{{ openbao_service_name }}"
-  when: not openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and not openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Inspect dormant OpenBao service state
   ansible.builtin.service_facts:
-  when: not openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and not openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Resolve exact absent-state OpenBao custody
   ansible.builtin.set_fact:
@@ -86,7 +100,7 @@
       chain_sha256: none
       fullchain_sha256: none
       listener_sha256: "{{ openbao_custody_prerequisite_stats.results[2].stat.checksum }}"
-  when: not openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and not openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Require exact pristine absent-state OpenBao custody
   ansible.builtin.assert:
@@ -103,7 +117,7 @@
       Absent OpenBao lifecycle state permits only the exact dormant listener,
       absent leaf material and lifecycle artifacts, pristine Raft data, and a
       stopped, disabled service.
-  when: not openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and not openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Require available OpenBao lifecycle helper for existing state
   ansible.builtin.assert:
@@ -114,7 +128,7 @@
       - openbao_custody_prerequisite_stats.results[0].stat.gr_name == 'root'
       - openbao_custody_prerequisite_stats.results[0].stat.mode == '0755'
     fail_msg: Existing OpenBao lifecycle state requires the exact root-owned helper.
-  when: openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Resolve authenticated OpenBao host-local custody
   ansible.builtin.command:
@@ -156,12 +170,12 @@
   register: openbao_custody_command
   changed_when: false
   check_mode: false
-  when: openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Parse authenticated OpenBao custody
   ansible.builtin.set_fact:
     openbao_tls_custody: "{{ openbao_custody_command.stdout | from_json }}"
-  when: openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and openbao_custody_prerequisite_stats.results[1].stat.exists
 
 - name: Validate strict OpenBao custody schema
   ansible.builtin.assert:
@@ -173,7 +187,7 @@
       - openbao_tls_custody.custody in ['dormant', 'host-local']
       - openbao_tls_custody.listener_sha256 == openbao_custody_prerequisite_stats.results[2].stat.checksum
     fail_msg: OpenBao lifecycle helper returned invalid or stale custody metadata.
-  when: openbao_custody_prerequisite_stats.results[1].stat.exists
+  when: not openbao_new_certificate_receipt.stat.exists and openbao_custody_prerequisite_stats.results[1].stat.exists
   vars:
     openbao_custody_schema_keys:
       - artifact_sha256

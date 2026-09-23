@@ -1,0 +1,87 @@
+---
+# Pure source/target integrity barrier. Preparation alone permits a wholly absent
+# package; no caller may repair partial files, drift or a foreign validation CA.
+- name: Require fixed OpenBao certificate package paths
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_helper_path == '/usr/local/libexec/platform-openbao-certificate'
+      - openbao_certificate_module_path == '/usr/local/libexec/platform_pki_certificate.py'
+      - openbao_certificate_readiness_path == '/var/lib/platform-config/openbao-pki-readiness.json'
+      - openbao_tls_ca_path == '/etc/openbao/tls/ca.crt'
+      - openbao_certificate_package_require | default(true) is boolean
+      - openbao_certificate_package_require | default(true) or openbao_initial_action == 'pki-prepare'
+
+- name: Require certificate package and readiness paths disjoint from existing PKI artifacts
+  ansible.builtin.assert:
+    that:
+      - item.0 != item.1
+      - not item.0.startswith(item.1 ~ '/')
+      - not item.1.startswith(item.0 ~ '/')
+  loop: "{{ openbao_certificate_fixed_paths | product(openbao_certificate_existing_paths) | list }}"
+  vars:
+    openbao_certificate_fixed_paths:
+      - "{{ openbao_certificate_helper_path }}"
+      - "{{ openbao_certificate_module_path }}"
+      - "{{ openbao_certificate_readiness_path }}"
+    openbao_certificate_existing_paths:
+      - "{{ pki_host_local_certificate_state_root }}"
+      - "{{ pki_host_local_certificate_pending_root }}"
+      - "{{ pki_host_local_certificate_versions_root }}"
+      - "{{ pki_host_local_certificate_filesystem_exchange_root }}"
+      - "{{ pki_host_local_certificate_lifecycle_helper_path }}"
+      - "{{ pki_host_local_certificate_request_helper_path }}"
+      - "{{ pki_host_local_certificate_trust_helper_path }}"
+      - "{{ pki_host_local_certificate_request_signing_key_path }}"
+      - "{{ pki_host_local_certificate_reviewed_ca_target_path }}"
+      - "{{ openbao_listener_path }}"
+      - "{{ openbao_bootstrap_marker_path }}"
+      - "{{ openbao_data_dir }}"
+      - "{{ openbao_dormant_tls_cert_path }}"
+      - "{{ openbao_dormant_tls_key_path }}"
+      - "{{ openbao_tls_ca_path }}"
+
+- name: Pin all shipped OpenBao certificate package sources before hashing
+  openbao_pki_prepare_sources:
+    package_only: true
+  register: openbao_certificate_sources
+
+- name: Authenticate the reviewed controller CA without installation
+  platform_pki_reviewed_ca:
+    source: "{{ openbao_tls_ca_src }}"
+    sha256: "{{ openbao_tls_ca_sha256 }}"
+    dest: "{{ openbao_tls_ca_path }}"
+    mode: "0644"
+  check_mode: true
+  changed_when: false
+
+- name: Bind exact certificate package target inputs
+  ansible.builtin.set_fact:
+    openbao_certificate_package_inputs:
+      package_only: true
+      require_package: "{{ openbao_certificate_package_require | default(true) }}"
+      certificate_package:
+        - path: "{{ openbao_certificate_helper_path }}"
+          sha256: "{{ openbao_certificate_sources.helper_sha256.certificate }}"
+          mode: "0755"
+        - path: "{{ openbao_certificate_module_path }}"
+          sha256: "{{ openbao_certificate_sources.helper_sha256.certificate_module }}"
+          mode: "0644"
+      ca: "{{ openbao_tls_ca_path }}"
+      ca_sha256: "{{ openbao_tls_ca_sha256 }}"
+
+- name: Inspect exact installed OpenBao certificate package and CA
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/initial-pki-prepare-preflight.py') }}"
+      - "{{ openbao_certificate_package_inputs | to_json }}"
+  register: openbao_certificate_package_observation
+  changed_when: false
+  check_mode: false
+
+- name: Require complete certificate package integrity evidence
+  ansible.builtin.assert:
+    that:
+      - openbao_certificate_package_observation.stdout == 'exact'
+      - openbao_certificate_package_observation.stderr | length == 0

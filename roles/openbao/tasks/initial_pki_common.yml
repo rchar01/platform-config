@@ -1,8 +1,13 @@
 ---
+- name: Pin shipped source metadata before initial PKI helper observations
+  openbao_pki_prepare_sources:
+    package_only: true
+  when: openbao_initial_action != 'pki-activate'
+
 - name: Require initial filesystem OpenBao issuance and matching validation CA
   ansible.builtin.assert:
     that:
-      - openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate']
+      - openbao_initial_action in ['pki-prepare', 'pki-request', 'pki-activate', 'pki-install', 'pki-test']
       - pki_host_local_certificate_transport == 'filesystem'
       - pki_host_local_certificate_operation == 'issue'
       - pki_host_local_certificate_service_adapter == 'openbao-pristine-v1'

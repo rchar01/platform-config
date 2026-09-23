@@ -1,0 +1,19 @@
+---
+- name: Inspect fixed certificate installation before any file action
+  ansible.builtin.import_playbook: openbao-initial-preflight.yml
+  vars:
+    openbao_initial_action: pki-install
+
+- name: Install one OpenBao certificate without selecting or starting it
+  hosts: openbao
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  strategy: linear
+  vars:
+    openbao_initial_action: pki-install
+  tasks:
+    - name: Install through the fixed file-only certificate route
+      ansible.builtin.include_role:
+        name: openbao
+        tasks_from: certificate_install.yml
