@@ -1,0 +1,42 @@
+---
+- name: Require a canonical approved OpenBao CA inspection target
+  ansible.builtin.assert:
+    that:
+      - _openbao_status_via_ssh
+      - _openbao_status_ca_member in openbao_cluster_members
+      - _openbao_status_ca_member.name in _openbao_status_expected_ca_checksums
+    fail_msg: OpenBao completion CA inspection requires a canonical approved host.
+
+- name: Inspect the fixed installed OpenBao completion CA
+  ansible.builtin.stat:
+    path: /etc/openbao/tls/ca.crt
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: "{{ _openbao_status_ca_member.name }}"
+  become: true
+  become_user: root
+  vars:
+    ansible_connection: ansible.builtin.ssh
+    ansible_become: true
+    ansible_become_user: root
+    ansible_become_method: ansible.builtin.sudo
+    ansible_pipelining: true
+    ansible_ssh_pipelining: true
+  register: _openbao_status_target_ca_stat
+
+- name: Authenticate installed OpenBao CA metadata and approved bytes
+  ansible.builtin.assert:
+    that:
+      - _openbao_status_target_ca_stat.stat.exists
+      - _openbao_status_target_ca_stat.stat.isreg
+      - not _openbao_status_target_ca_stat.stat.islnk
+      - _openbao_status_target_ca_stat.stat.nlink == 1
+      - _openbao_status_target_ca_stat.stat.uid == 0
+      - _openbao_status_target_ca_stat.stat.mode == '0644'
+      - _openbao_status_target_ca_stat.stat.checksum == openbao_status_ca_stat.stat.checksum
+      - _openbao_status_target_ca_stat.stat.checksum == openbao_tls_ca_sha256
+      - _openbao_status_target_ca_stat.stat.checksum == _openbao_status_expected_ca_checksums[_openbao_status_ca_member.name]
+    fail_msg: >-
+      SSH-local completion requires the fixed root-owned single-link regular
+      0644 CA to match the current approved controller CA and this host's
+      approved pending observation; status never repairs trust.

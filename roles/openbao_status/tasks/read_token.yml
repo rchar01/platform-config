@@ -1,0 +1,44 @@
+---
+- name: Check OpenBao status token source on controller
+  ansible.builtin.stat:
+    path: "{{ openbao_status_token_src }}"
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_become: false
+  register: openbao_status_token_stat
+  no_log: true
+
+- name: Assert OpenBao status token source is private
+  ansible.builtin.assert:
+    that:
+      - openbao_status_token_stat.stat.exists
+      - openbao_status_token_stat.stat.isreg
+      - openbao_status_token_stat.stat.mode is match('^0?[46]00$')
+    fail_msg: >-
+      The outside-Git OpenBao status token must be a controller-side regular
+      file readable only by its owner.
+  no_log: true
+
+- name: Read OpenBao status token on controller
+  ansible.builtin.slurp:
+    path: "{{ openbao_status_token_src }}"
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_become: false
+  register: openbao_status_token_file
+  no_log: true
+
+- name: Hold OpenBao status token in memory
+  ansible.builtin.set_fact:
+    openbao_status_token: "{{ openbao_status_token_file.content | b64decode | trim }}"
+    cacheable: false
+  no_log: true
+
+- name: Assert OpenBao status token is not empty
+  ansible.builtin.assert:
+    that:
+      - openbao_status_token | length > 0
+    fail_msg: "The outside-Git OpenBao status token file is empty."
+  no_log: true

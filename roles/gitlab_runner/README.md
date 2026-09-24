@@ -105,6 +105,41 @@ when the temporary exception ends.
 `always`-only; its separate preflight rejects this override. This role validation
 does not qualify live Runner image lookup or job execution on Podman `5.4.0`.
 
+### Update Existing Static Host Mappings
+
+Fresh registration receives `gitlab_runner_docker_extra_hosts` through the
+existing registration arguments. Inventory edits alone do not update a registered
+Runner: preflight compares its complete ordered `extra_hosts` list exactly and
+rejects drift before convergence.
+
+For an approved alias-only change, use a reviewed in-place update:
+
+1. Record the intended list in private inventory, preserving its existing entries.
+   Pause the Runner in GitLab, drain jobs and exclude other configuration writers.
+2. Take a root-only backup of `gitlab_runner_config_path` outside Git. The file
+   contains the authentication token; do not publish it in logs or artifacts.
+3. Edit only `extra_hosts` in the existing `[runners.docker]` table. Preserve the
+   registration, token and all other fields. Do not add a duplicate key/table or
+   replace the configuration with a registration template.
+4. Parse both files with target Python `tomllib` and compare them in memory:
+   only the reviewed `docker.extra_hosts` list may differ, and it must equal
+   inventory. Report only the non-secret list or pass/fail. Retain a root-owned
+   `0600`, single-link regular file with no symlink; require the rest of the
+   managed contract to match before ordinary role convergence.
+5. Ensure the manager loads the updated configuration before resuming jobs. If
+   performing a controlled restart, restart only `gitlab_runner_service_name`
+   (default `gitlab-runner.service`) while paused and drained, not Podman globally.
+6. Validate resolution from a newly created job container, then the actual
+   strict-TLS application check. Existing containers are not retrofitted. A
+   lookup on the Runner VM does not establish job-container resolution or access.
+
+Keep `gitlab_runner_force_register: false`; this procedure neither re-registers
+the Runner nor adds automatic alias reconciliation. Other contract drift still
+requires its own review. OpenBao's delegated direct-node health checks need each
+node DNS name resolved to its direct service address; later VIP checks separately
+require the service DNS name to resolve to the VIP. Keep HTTPS names and CA
+validation intact. See [OpenBao Without DNS](../../docs/private-workflow.md#openbao-without-dns).
+
 ## Manager Concurrency
 
 `gitlab_runner_concurrent` defaults to `1` and accepts only a positive integer
@@ -156,9 +191,11 @@ The role reads only the non-secret managed contract from an existing
 not contain exactly the one declared executor identity or when Docker host,
 image, privilege, pull policy, extra hosts, volumes, or networking differ.
 The role does not reconcile this drift automatically; its re-registration path
-requires explicit force. A reviewed matching in-place policy edit is described
-under [Temporary Offline Preload](#temporary-offline-preload). Tokens are neither
-returned nor logged by this preflight.
+requires explicit force. Reviewed in-place updates are described under
+[Temporary Offline Preload](#temporary-offline-preload) and
+[Update Existing Static Host Mappings](#update-existing-static-host-mappings).
+They preserve registration when the complete managed contract matches afterward.
+Tokens are neither returned nor logged by this preflight.
 
 Runner tags are server-side GitLab settings for pre-created runner
 authentication tokens. `gitlab_runner_tags` documents intended tags but does not

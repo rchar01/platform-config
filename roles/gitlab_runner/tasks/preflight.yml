@@ -253,7 +253,10 @@
     fail_msg: >-
       Existing GitLab Runner configuration does not contain the one declared
       executor contract. Pause jobs, create a root-only config.toml backup,
-      and run one controlled apply with gitlab_runner_force_register=true.
+      and review the drift. For an approved pull-policy or extra-hosts-only
+      change, follow the role README's in-place procedure and match the complete
+      inventory contract without re-registration. Other migrations require a
+      separately reviewed controlled apply with gitlab_runner_force_register=true.
   when:
     - gitlab_runner_config_stat.stat.exists
     - not gitlab_runner_force_register | bool

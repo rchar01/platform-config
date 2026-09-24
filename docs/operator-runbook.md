@@ -1376,7 +1376,14 @@ with the retained root or named administrator identity. The expired status
 token cannot create its own replacement.
 
 Set `openbao_bootstrap_complete_ready: true` only after the ceremony and status
-token setup. Run the read-only qualification first:
+token setup. If the controller is restricted to SSH management, explicitly select
+`openbao_bootstrap_status_via_ssh: true` on all three hosts and approve transient
+use of the limited token on the elected active node. See the
+[fixed SSH-local completion path](../roles/openbao_status/README.md#ssh-local-bootstrap-completion)
+for its native SSH/pipelining, CA and complete-pending-signature requirements.
+Default `false` preserves controller-side status and its existing recovery
+semantics. This option does not migrate subsequent edge or rolling checks.
+Run the read-only qualification first:
 
 ```bash
 make complete-openbao-bootstrap ENV=dev LIMIT=openbao EXTRA_ARGS=--check

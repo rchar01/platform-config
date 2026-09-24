@@ -190,14 +190,19 @@ in private configuration. The examples below use the SAN service hostname
      - bao.example.invalid:192.0.2.86
    ```
 
-   Append to the existing list and preserve its other mappings.
+   Append to the existing list and preserve its other mappings. Direct-node
+   health/status checks also need every canonical node DNS name mapped to its
+   reviewed service address. These checks run in the CI job when delegated to
+   `localhost`; target-host mappings and SSH success do not satisfy this gate.
 
-   Updating an existing registration requires a controlled one-time
-   `gitlab_runner_force_register: true` apply from a separate controller while
-   the Runner is paused and idle. Keep a separate operator rollback backup and
-   use a literal `--limit` (Make `LIMIT`) equal to that one Runner's exact
-   inventory hostname, then immediately return force registration to false.
-   See [Runner registration](../roles/gitlab_runner/README.md#registration).
+   For an existing registration, use the reviewed
+   [in-place static-host update](../roles/gitlab_runner/README.md#update-existing-static-host-mappings)
+   while the Runner is paused and idle, preserving its token and all other
+   fields. Match inventory and the complete registered contract, keep
+   `gitlab_runner_force_register: false`, and qualify a newly created job.
+   Inventory alone does not update existing TOML; ordinary convergence still
+   rejects drift. Controlled force registration remains a separate migration
+   route, not a prerequisite for an alias-only correction.
 
 3. **Managed hosts:** use private `platform_host_aliases` entries with `address`
    and `names` through the `common` role for host-local `/etc/hosts` resolution,

@@ -126,6 +126,13 @@
   migration or re-registration; self-bootstrap remains `always`-only. See
   [Temporary Offline Preload](roles/gitlab_runner/README.md#temporary-offline-preload).
 
+- `gitlab_runner_docker_extra_hosts` is inventory-owned and compared as an exact
+  ordered list. Existing Runners may use the documented paused/drained in-place
+  alias-only edit with a root-only backup, preserved token/registration and full
+  remaining-contract agreement. Keep force registration false and automatic drift
+  failure; qualify newly created job containers and strict TLS separately. See
+  [Static Host Updates](roles/gitlab_runner/README.md#update-existing-static-host-mappings).
+
 ## RKE2 Runner Boundary
 
 - `rke2_gitlab_deployment_runners` is a separate, empty-by-default acceptance-only
@@ -338,6 +345,17 @@
   renewal and active migration are not qualified or ordinary update routes.
   Target Podman 5.4, actual SELinux, transfer UID/SSH, live GitLab and service
   activation remain separate qualification.
+
+- `openbao_bootstrap_status_via_ssh` is a strict, false-by-default completion-only
+  opt-in. The fixed status entry requires all three approved pending signatures,
+  canonical SSH hosts and reauthenticated installed CAs; use strict node-local
+  TLS and the unchanged health/Raft/audit validators before and after persistence.
+  Read the controller token only after all health passes, deliver it transiently
+  only to the active node with native SSH/sudo pipelining, reject remote-file
+  retention and clear non-cacheable sensitive facts on exit. No target token file,
+  helper, tunnel or receipt-bound PKI change. Preserve ordinary controller status
+  and legacy recovery semantics; edge and Kubernetes-client qualification remain
+  separate. See `roles/openbao_status/README.md#ssh-local-bootstrap-completion`.
 
 - The four CI-only `openbao-host-plan/apply` and `openbao-stage-plan/apply`
   routes select the exact canonical three-host Rocky cohort, disjoint from

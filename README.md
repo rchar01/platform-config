@@ -163,6 +163,9 @@ Helm repository and checkout-origin overrides, and the docs index for
   consumers. Fixed CA/trust/status inputs and complete phase evidence bind each
   operation; attended initialization/unseal stays separate. This does not qualify
   renewal, helper updates, active migration or live service activation.
+  An explicitly approved [SSH-local completion check](roles/openbao_status/README.md#ssh-local-bootstrap-completion)
+  supports controllers without direct backend HTTPS access, retaining strict
+  cluster checks and transient leader-only status-token delivery.
 
 **Never run ordinary `playbooks/openbao.yml` staging against an active or
 initialized cluster**, including as an idempotency check. Use the fixed active
@@ -188,6 +191,9 @@ maintenance and acceptance procedures.
   cluster identity. CI needs a new pipeline on the pushed handoff revision.
   [DNS infrastructure is optional](docs/private-workflow.md#openbao-without-dns);
   service-hostname certificate identity remains required.
+  Direct-node CI checks also need canonical node mappings in the job container;
+  existing Docker Runners use the reviewed
+  [static-host update](roles/gitlab_runner/README.md#update-existing-static-host-mappings).
 - Exclude concurrent lifecycle work. Plans are consumed before final preflight;
   retained guards require [reviewed recovery](docs/operator-runbook.md#openbao-edge-guard-recovery),
   never consumed-record deletion or plan reuse. Activation rollback is limited to

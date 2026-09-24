@@ -4,8 +4,16 @@
     timeout: "{{ openbao_status_stability_delay }}"
   delegate_to: localhost
   become: false
+  vars:
+    ansible_become: false
   when: openbao_status_observation_number | int > 0
   check_mode: false
+
+- name: Reauthenticate the active OpenBao CA before the Raft read
+  ansible.builtin.include_tasks: authenticate_target_ca.yml
+  vars:
+    _openbao_status_ca_member: "{{ openbao_status_active_member }}"
+  when: _openbao_status_via_ssh
 
 - name: Query authenticated OpenBao Raft configuration
   ansible.builtin.uri:
@@ -15,7 +23,7 @@
     method: GET
     headers:
       X-Vault-Token: "{{ openbao_status_token }}"
-    ca_path: "{{ openbao_tls_ca_src }}"
+    ca_path: "{{ '/etc/openbao/tls/ca.crt' if _openbao_status_via_ssh else openbao_tls_ca_src }}"
     validate_certs: true
     use_proxy: false
     follow_redirects: none
@@ -30,8 +38,17 @@
       - 502
       - 503
     timeout: "{{ openbao_status_request_timeout }}"
-  delegate_to: localhost
-  become: false
+  delegate_to: "{{ openbao_status_active_member.name if _openbao_status_via_ssh else 'localhost' }}"
+  become: "{{ _openbao_status_via_ssh }}"
+  become_user: root
+  vars:
+    ansible_connection: "{{ 'ansible.builtin.ssh' if _openbao_status_via_ssh else hostvars['localhost'].ansible_connection | default('local') }}"
+    ansible_become: "{{ _openbao_status_via_ssh }}"
+    ansible_become_user: root
+    ansible_become_method: ansible.builtin.sudo
+    ansible_pipelining: true
+    ansible_ssh_pipelining: true
+  async: 0
   register: openbao_status_raft_query
   check_mode: false
   no_log: true

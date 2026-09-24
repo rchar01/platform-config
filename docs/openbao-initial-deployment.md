@@ -286,6 +286,17 @@ root token outside these routes, and establish the least-privilege status
 identity. Completion uses the existing pending-marker, CA, audit, health and
 stable three-voter checks before persistence and active-marker publication.
 
+When the external Runner has SSH access but no direct OpenBao API network route,
+the private strict boolean `openbao_bootstrap_status_via_ssh: true` selects the
+fixed [SSH-local completion status](../roles/openbao_status/README.md#ssh-local-bootstrap-completion)
+entry. Default `false` retains controller status. Both completion checkpoints
+still require health/Raft/audit evidence; the limited status token is transiently
+delivered only to the active node after healthy three-node observations. No
+listener/PKI helper change, tunnel or TLS bypass is involved. Retain receipt-bound
+helper/test bytes when selecting a newer config revision for this orchestration
+change. Later edge/status consumers retain their controller-network prerequisites
+and need separate qualification from an allowed client context.
+
 Use the existing private CI writer lock and procedurally exclude concurrent
 custodian ceremonies, other lifecycle jobs and out-of-band host/trust changes
 for the entire operation. Existing helper protocols and writer exclusion remain

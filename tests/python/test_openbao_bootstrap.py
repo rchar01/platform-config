@@ -243,7 +243,7 @@ def test_openbao_bootstrap_completion_has_promptless_check_apply_boundary(
     preflight = (
         repo_root / "roles/openbao/tasks/bootstrap_pending_preflight.yml"
     ).read_text(encoding="utf-8")
-    status = (repo_root / "roles/openbao_status/tasks/main.yml").read_text(
+    status = (repo_root / "roles/openbao_status/tasks/status.yml").read_text(
         encoding="utf-8"
     )
     raft = (repo_root / "roles/openbao_status/tasks/observe_raft.yml").read_text(
@@ -256,6 +256,39 @@ def test_openbao_bootstrap_completion_has_promptless_check_apply_boundary(
     assert source.count("when: not ansible_check_mode") == 4
     assert status.count("check_mode: false") >= 2
     assert "check_mode: false" in raft
+
+
+def test_openbao_bootstrap_status_fixed_entry_selection(repo_root: Path) -> None:
+    plays = yaml.safe_load((repo_root / COMPLETE_PLAYBOOK).read_text())
+    status_tasks = [
+        task for play in plays for task in play["tasks"]
+        if task.get("ansible.builtin.include_role", {}).get("name") == "openbao_status"
+    ]
+    assert len(status_tasks) == 2
+    for task in status_tasks:
+        assert task["ansible.builtin.include_role"]["tasks_from"] == (
+            "{{ 'bootstrap_complete_ssh.yml' if openbao_bootstrap_status_via_ssh "
+            "| default(false) else 'main.yml' }}"
+        )
+        assert task["run_once"] is True
+    defaults = yaml.safe_load((repo_root / "roles/openbao/defaults/main.yml").read_text())
+    assert defaults["openbao_bootstrap_status_via_ssh"] is False
+    main = yaml.safe_load((repo_root / "roles/openbao_status/tasks/main.yml").read_text())
+    assert main[0]["ansible.builtin.include_tasks"] == "status.yml"
+    assert main[0]["vars"]["_openbao_status_via_ssh"] is False
+
+
+@pytest.mark.parametrize("value", ["true", 1])
+def test_openbao_bootstrap_completion_rejects_nonboolean_status_optin(
+    repo_root: Path, isolated_test_dir: Path, value: object,
+) -> None:
+    code, output = _run_complete_playbook(
+        repo_root, isolated_test_dir, check_mode=True,
+        variables={"openbao_bootstrap_status_via_ssh": value},
+    )
+    assert code != 0
+    assert "consistent boolean SSH status opt-in" in output
+    assert "Inspect local pending OpenBao bootstrap state" not in output
 
 
 def test_openbao_bootstrap_completion_check_qualifies_without_mutation(

@@ -1,0 +1,65 @@
+---
+- name: Exercise shipped status routing with synthetic target I/O
+  hosts: openbao
+  gather_facts: false
+  become: true
+  strategy: linear
+  tasks:
+    - name: Collect approved pending observations using completion serialization
+      ansible.builtin.set_fact:
+        openbao_bootstrap_complete_approved_observations: >-
+          {{ ansible_play_hosts_all
+             | map('extract', hostvars, 'openbao_bootstrap_pending_observation')
+             | sort(attribute='inventory_host') | list }}
+      run_once: true
+      delegate_to: localhost
+      delegate_facts: true
+
+    - name: Hash approved pending observations using completion serialization
+      ansible.builtin.set_fact:
+        openbao_bootstrap_complete_approved_signature: >-
+          {{ hostvars['localhost'].openbao_bootstrap_complete_approved_observations
+             | to_json | hash('sha256') }}
+      run_once: true
+      delegate_to: localhost
+      delegate_facts: true
+
+    - name: Bind each pending marker to the approved signature
+      ansible.builtin.set_fact:
+        openbao_bootstrap_pending_marker_signature: >-
+          {{ '' if fixture_fault == 'missing-signature' and inventory_hostname == 'bao-3'
+             else hostvars['localhost'].openbao_bootstrap_complete_approved_signature }}
+
+    - name: Exercise the real role once in the production become context
+      run_once: true
+      block:
+        - name: Include shipped status entry
+          ansible.builtin.include_role:
+            name: openbao_status
+            tasks_from: "{{ fixture_entry }}"
+      rescue:
+        - name: Retain failure for rethrow after cleanup verification
+          ansible.builtin.set_fact:
+            fixture_status_failed: true
+      always:
+        - name: Check transient SSH status facts after success or failure
+          ansible.builtin.assert:
+            that:
+              - openbao_status_token == ''
+              - openbao_status_token_file == {}
+              - openbao_status_token_stat == {}
+              - openbao_status_raft_query == {}
+              - openbao_status_audit_response == {}
+          when: fixture_entry == 'bootstrap_complete_ssh.yml'
+          no_log: true
+
+        - name: Verified transient SSH status cleanup
+          ansible.builtin.debug:
+            msg: Transient authentication facts are empty.
+          when: fixture_entry == 'bootstrap_complete_ssh.yml'
+
+    - name: Fixture rethrows status failure after cleanup
+      ansible.builtin.fail:
+        msg: Fixture rethrows status failure after cleanup
+      when: fixture_status_failed | default(false)
+      run_once: true

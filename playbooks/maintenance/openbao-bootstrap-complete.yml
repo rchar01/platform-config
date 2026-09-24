@@ -4,11 +4,23 @@
   become: true
   gather_facts: true
   any_errors_fatal: true
+  strategy: linear
   tasks:
+    - name: Require a strict bootstrap-only OpenBao SSH status opt-in
+      ansible.builtin.assert:
+        that:
+          - openbao_bootstrap_status_via_ssh | default(false) is boolean
+          - >-
+            openbao_bootstrap_status_via_ssh | default(false)
+            == hostvars[ansible_play_hosts_all[0]].openbao_bootstrap_status_via_ssh | default(false)
+        fail_msg: OpenBao completion requires one consistent boolean SSH status opt-in.
+
     - name: Require exact explicit OpenBao completion selection
       ansible.builtin.assert:
         that:
           - groups.get('openbao', []) | length == 3
+          - ansible_play_hosts_all | sort == groups.get('openbao', []) | sort
+          - ansible_play_batch | sort == groups.get('openbao', []) | sort
           - ansible_limit is defined
           - ansible_limit | default('') | length > 0
           - >-
@@ -87,6 +99,7 @@
   become: true
   gather_facts: true
   any_errors_fatal: true
+  strategy: linear
   tasks:
     - name: Reinspect local pending OpenBao bootstrap state
       ansible.builtin.include_role:
@@ -121,8 +134,7 @@
     - name: Require initialized, unsealed, audited OpenBao cluster
       ansible.builtin.include_role:
         name: openbao_status
-      vars:
-        ansible_become: false
+        tasks_from: "{{ 'bootstrap_complete_ssh.yml' if openbao_bootstrap_status_via_ssh | default(false) else 'main.yml' }}"
       run_once: true # noqa run-once[task]
 
     - name: Preserve accepted OpenBao cluster identity
@@ -138,6 +150,7 @@
   become: true
   gather_facts: false
   any_errors_fatal: true
+  strategy: linear
   tasks:
     - name: Enable persistent OpenBao activation
       ansible.builtin.include_role:
@@ -150,12 +163,12 @@
   become: true
   gather_facts: false
   any_errors_fatal: true
+  strategy: linear
   tasks:
     - name: Requalify persistently active OpenBao cluster
       ansible.builtin.include_role:
         name: openbao_status
-      vars:
-        ansible_become: false
+        tasks_from: "{{ 'bootstrap_complete_ssh.yml' if openbao_bootstrap_status_via_ssh | default(false) else 'main.yml' }}"
       run_once: true # noqa run-once[task]
       when: not ansible_check_mode
 
