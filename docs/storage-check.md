@@ -157,12 +157,25 @@ Allowed keys and values:
 | Keys | Accepted values |
 | --- | --- |
 | `platform_ci_ssh_private_key_files` | Hostname-to-absolute-literal-path object covering the selected node; other mapped hosts are allowed. |
-| `ansible_ssh_private_key_file` | Exactly `{{ platform_ci_ssh_private_key_files[inventory_hostname] }}`, with that map present. |
+| `ansible_ssh_private_key_file` | Exactly `{{ platform_ci_ssh_private_key_files[inventory_hostname] }}`, with that map present, or the paired delegated form below. |
+| `platform_ci_ssh_private_key_files_by_target` | Optional destination-to-port-to-path object, requiring both the hostname map and the exact delegated expression below. |
 | `ansible_ssh_executable` | Absolute literal executable path. |
 | `ansible_ssh_args` | Nonempty literal SSH argument string; keep host-key verification enabled and review transport policy. |
 | `ansible_ssh_password_mechanism` | Exactly `disable`. |
 | `ansible_ssh_pkcs11_provider`, `ansible_ssh_common_args`, `ansible_ssh_extra_args` | Exactly the empty string emitted by CI. |
 | `ansible_become_password`, `ansible_become_pass`, `ansible_sudo_pass`, `ansible_su_pass`, `ansible_private_key`, `ansible_password`, `ansible_ssh_pass` | JSON `null` only, clearing password/inline-key inputs as CI does. |
+
+For delegated SSH (used by initial OpenBao completion), the exact alternative is:
+
+```jinja
+{{ platform_ci_ssh_private_key_files_by_target[ansible_host | default(inventory_hostname)][ansible_port | default(22, true) | string] }}
+```
+
+Its target map uses literal IPv4/IPv6 or DNS destinations, decimal string ports
+`1`–`65535`, and absolute literal key paths. It must contain exactly the hostname
+map's paths, including multiplicity. Normalized duplicate destination/port pairs,
+empty maps, missing companion fields and mixed old/new forms are rejected. Existing
+hostname-only clients remain valid; they do not gain delegated identity selection.
 
 Literal paths and arguments cannot contain Jinja expressions or control
 characters. These checks constrain highest-precedence input; they do not qualify

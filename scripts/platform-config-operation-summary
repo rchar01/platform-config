@@ -361,7 +361,8 @@ def transport_controller_vars(path: Path) -> dict[str, Any]:
         "ansible_ssh_private_key_file": "{{ platform_ci_ssh_private_key_files[inventory_hostname] }}",
     }
     allowed = null_fields | fixed_fields.keys() | {
-        "platform_ci_ssh_private_key_files", "ansible_ssh_executable", "ansible_ssh_args",
+        "platform_ci_ssh_private_key_files", "platform_ci_ssh_private_key_files_by_target",
+        "ansible_ssh_executable", "ansible_ssh_args",
     }
 
     def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -393,6 +394,15 @@ def transport_controller_vars(path: Path) -> dict[str, Any]:
         raise SummaryError from None
     if not isinstance(values, dict) or values.keys() - allowed:
         raise SummaryError
+    if "platform_ci_ssh_private_key_files_by_target" in values:
+        # Extra vars outrank task vars. Resolve the key against the delegated
+        # destination, not inventory_hostname (which remains the original host).
+        fixed_fields["ansible_ssh_private_key_file"] = (
+            "{{ platform_ci_ssh_private_key_files_by_target[ansible_host | default(inventory_hostname)]"
+            "[ansible_port | default(22, true) | string] }}"
+        )
+        if not {"ansible_ssh_private_key_file", "platform_ci_ssh_private_key_files"} <= values.keys():
+            raise SummaryError
     for key, value in values.items():
         if key in null_fields:
             if value is not None:
@@ -411,10 +421,38 @@ def transport_controller_vars(path: Path) -> dict[str, Any]:
         elif key == "ansible_ssh_executable":
             if not literal(value).startswith("/"):
                 raise SummaryError
+        elif key == "platform_ci_ssh_private_key_files_by_target":
+            pass  # Validate against the hostname map after its paths are checked.
         else:
             literal(value)
     if "ansible_ssh_private_key_file" in values and "platform_ci_ssh_private_key_files" not in values:
         raise SummaryError
+    if "platform_ci_ssh_private_key_files_by_target" in values:
+        targets = values["platform_ci_ssh_private_key_files_by_target"]
+        if not isinstance(targets, dict) or not targets:
+            raise SummaryError
+        endpoints = set()
+        paths = []
+        for target, ports in targets.items():
+            target = safe_text(target, 253)
+            try:
+                endpoint = str(ipaddress.ip_address(target))
+            except ValueError:
+                if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                           for label in target.split(".")):
+                    raise SummaryError
+                endpoint = target.lower()
+            if not isinstance(ports, dict) or not ports:
+                raise SummaryError
+            for port, path in ports.items():
+                if re.fullmatch(r"[1-9][0-9]{0,4}", port) is None or int(port) > 65535:
+                    raise SummaryError
+                if (endpoint, port) in endpoints or not literal(path).startswith("/"):
+                    raise SummaryError
+                endpoints.add((endpoint, port))
+                paths.append(path)
+        if sorted(paths) != sorted(values["platform_ci_ssh_private_key_files"].values()):
+            raise SummaryError
     return values
 
 
@@ -613,6 +651,15 @@ def command_hosts(args: argparse.Namespace) -> None:
             if ("platform_ci_ssh_private_key_files" in values
                     and selected - values["platform_ci_ssh_private_key_files"].keys()):
                 raise SummaryError
+            if (operation in OPENBAO_INITIAL_OPERATIONS
+                    and "platform_ci_ssh_private_key_files_by_target" in values):
+                for host in selected:
+                    target = hostvars[host].get("ansible_host", host)
+                    port = hostvars[host].get("ansible_port", 22)
+                    if (not isinstance(target, str) or type(port) is not int or not 1 <= port <= 65535
+                            or values["platform_ci_ssh_private_key_files_by_target"].get(target, {}).get(str(port))
+                            != values["platform_ci_ssh_private_key_files"][host]):
+                        raise SummaryError
         for host in sorted(selected):
             records.append({"schema": 1, "kind": "host", "host": host, "role": "openbao"})
     else:

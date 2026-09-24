@@ -357,6 +357,11 @@
   and legacy recovery semantics; edge and Kubernetes-client qualification remain
   separate. See `roles/openbao_status/README.md#ssh-local-bootstrap-completion`.
 
+- Initial OpenBao CI SSH keys follow the destination address/port, not the original
+  play host. Accept only the exact paired target-map expression and validated
+  hostname/target maps in transport JSON; preserve legacy hostname-only callers.
+  Test delegated identity through the SSH plugin with real extra-var precedence.
+
 - The four CI-only `openbao-host-plan/apply` and `openbao-stage-plan/apply`
   routes select the exact canonical three-host Rocky cohort, disjoint from
   `openbao_storage` and other service groups; `container_hosts` membership is not

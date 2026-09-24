@@ -66,6 +66,17 @@ operational intent, TTL, CA/trust pins and token paths cannot be supplied there.
 When the per-host SSH key map is present, coverage is required for the selected
 PKI host or all three bootstrap hosts.
 
+Initial CI also supplies `platform_ci_ssh_private_key_files_by_target`, keyed by
+SSH destination and string port, with the exact delegated-safe expression in the
+[transport schema](storage-check.md#controller-variables). Each delegated member
+uses its own identity rather than the original play host's key. The two maps must
+contain the same key paths;
+normalized duplicate destination/port pairs and partial/mixed forms are rejected.
+After inventory resolution, each selected destination/port must map to that host's
+own key path before connectivity is attempted.
+Publish matching config and CI revisions before selecting them privately. Legacy
+hostname-only controller JSON remains accepted for existing callers.
+
 Inventory resolution checks the entire three-host canonical
 `openbao_cluster_members` cohort, including for a one-node PKI operation. All
 hosts must be Rocky and disjoint from the same service groups excluded during

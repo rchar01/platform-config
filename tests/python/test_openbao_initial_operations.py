@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from test_openbao_preparation_operations import HOSTS, inventory, launcher  # noqa: F401
+from test_transport_controller_vars import delegated_controller_vars, TARGET_MAP, KEY_MAP
 
 
 PREFIX = ['inventory', 'connectivity', 'openbao-initial-preflight']
@@ -163,6 +164,50 @@ def test_only_transport_json_before_inventory(launcher, controller):
 def test_transport_snapshot_and_selected_key_coverage(launcher):
     result, _ = run(launcher, tamper=True, controller={'platform_ci_ssh_private_key_files': {HOSTS[0]: '/tmp/key'}})
     result.assert_success()
+
+
+@pytest.mark.parametrize('operation', ['openbao-pki-request-plan', 'openbao-bootstrap-complete-plan'])
+def test_delegated_transport_snapshot(launcher, operation):
+    controller = delegated_controller_vars()
+    data = cohort()
+    for i, host in enumerate(HOSTS, 1):
+        data['_meta']['hostvars'][host]['ansible_host'] = f'192.0.2.{i}'
+    selected = HOSTS[:1] if operation.startswith('openbao-pki-') else HOSTS
+    controller[KEY_MAP] = {host: f'/synthetic/{host}' for host in selected}
+    controller[TARGET_MAP] = {f'192.0.2.{i}': {'22': f'/synthetic/{host}'}
+                              for i, host in enumerate(selected, 1)}
+    result, calls = run(launcher, operation, data=data, tamper=True, controller=controller)
+    result.assert_success()
+    assert [call['phase'] for call in calls] == PREFIX + ROUTES[operation]
+
+
+def test_invalid_delegated_transport_rejected_before_inventory(launcher):
+    controller = delegated_controller_vars()
+    controller[TARGET_MAP]['192.0.2.1']['22'] = '/unexpected/key'
+    result, calls = run(launcher, 'openbao-bootstrap-complete-plan', controller=controller)
+    result.assert_failure()
+    assert not calls
+
+
+@pytest.mark.parametrize('case', ['valid', 'swapped-keys', 'wrong-port', 'wrong-target'])
+def test_delegated_transport_matches_inventory_before_ping(launcher, case):
+    controller = delegated_controller_vars()
+    controller[KEY_MAP] = {host: f'/synthetic/{host}' for host in HOSTS}
+    controller[TARGET_MAP] = {host: {'22': path} for host, path in controller[KEY_MAP].items()}
+    data = cohort()  # Missing ansible_host falls back to the inventory hostname.
+    data['_meta']['hostvars'][HOSTS[1]]['ansible_port'] = 2222
+    controller[TARGET_MAP][HOSTS[1]] = {'2222': controller[KEY_MAP][HOSTS[1]]}
+    if case == 'swapped-keys':
+        controller[TARGET_MAP][HOSTS[0]]['22'] = controller[KEY_MAP][HOSTS[1]]
+        controller[TARGET_MAP][HOSTS[1]]['2222'] = controller[KEY_MAP][HOSTS[0]]
+    if case == 'wrong-port': data['_meta']['hostvars'][HOSTS[1]]['ansible_port'] = 2223
+    if case == 'wrong-target': data['_meta']['hostvars'][HOSTS[1]]['ansible_host'] = '192.0.2.99'
+    result, calls = run(launcher, 'openbao-bootstrap-complete-plan', data=data, controller=controller)
+    if case == 'valid':
+        result.assert_success()
+    else:
+        result.assert_failure()
+        assert [call['phase'] for call in calls] == ['inventory']
 
 
 @pytest.mark.parametrize('operation', ['openbao-pki-request', 'openbao-bootstrap-start', 'openbao-bootstrap-complete'])

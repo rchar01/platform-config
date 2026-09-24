@@ -165,7 +165,8 @@ Helm repository and checkout-origin overrides, and the docs index for
   renewal, helper updates, active migration or live service activation.
   An explicitly approved [SSH-local completion check](roles/openbao_status/README.md#ssh-local-bootstrap-completion)
   supports controllers without direct backend HTTPS access, retaining strict
-  cluster checks and transient leader-only status-token delivery.
+  cluster checks and transient leader-only status-token delivery. CI SSH keys
+  follow the delegated destination and port; publish matching config/CI pins.
 
 **Never run ordinary `playbooks/openbao.yml` staging against an active or
 initialized cluster**, including as an idempotency check. Use the fixed active
