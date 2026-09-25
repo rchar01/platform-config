@@ -19,7 +19,7 @@ HOSTS = ["bao-1", "bao-2", "bao-3"]
 def _copy_tasks(repo_root, root):
     destination = root / "playbooks/tasks"
     destination.mkdir(parents=True, exist_ok=True)
-    for name in ("openbao-smoke.yml", "openbao-vip-status.yml", "openbao-vip-sample.yml"):
+    for name in ("openbao-smoke.yml", "openbao-vip-status.yml", "openbao-vip-sample.yml", "openbao-edge-probe.yml"):
         source = (repo_root / "playbooks/tasks" / name).read_text()
         source = source.replace("ansible.builtin.command:", "ansible.legacy.command:")
         source = source.replace("ansible.builtin.pause:", "ansible.legacy.vip_pause:")
@@ -116,6 +116,44 @@ def test_vip_smoke_runs_imported_smoke_and_three_fresh_strict_samples(vip_smoke,
     pauses = [e for e in events if e["action"] == "vip_pause"]
     assert {e["sample"] for e in pauses} == {2, 3}
     assert all(int(e["args"]["seconds"]) >= 2 for e in pauses)
+
+
+@pytest.mark.parametrize('fault', ['', 'source', 'body', 'vip-body'])
+def test_worker_probe_delegation_strict_curl_and_results(repo_root, vip_smoke, command_runner, fault):
+    from test_openbao_edge_probe import probe_vars, stage_probe, worker_inventory
+
+    root = vip_smoke[0]
+    stage_probe(repo_root, root)
+    variables = probe_vars(root)
+    data = yaml.safe_load(vip_smoke[2].read_text())
+    data['all']['vars'].update(variables)
+    worker_inventory(data)
+    vip_smoke[2].write_text(yaml.safe_dump(data))
+    overrides = {'source': {'vip_test_local_ip': '192.0.2.99'},
+                 'body': {'vip_test_haproxy_body': {'initialized': 1}},
+                 'vip-body': {'vip_test_body': {'cluster_id': 'other-cluster'}}}.get(fault, {})
+    result = _run(command_runner, vip_smoke, overrides)
+    if fault:
+        result.assert_failure()
+        assert {'source': 'failed smoke status', 'body': 'Worker HAProxy health',
+                'vip-body': 'VIP health must be active'}[fault] in result.stdout
+    else:
+        result.assert_success()
+    queries = [e for e in _events(root) if e['args'].get('argv', [None])[0] == 'curl']
+    assert len(queries) == (3 if fault in ('source', 'body') else 9)
+    for event in queries:
+        argv = event['args']['argv']
+        assert event['delegate'] == 'worker-a'
+        assert event['become'] is False
+        assert argv[:2] == ['curl', '--disable']
+        assert argv[argv.index('--interface') + 1] == '192.0.2.40'
+        assert argv[argv.index('--cacert') + 1] == str(root / 'ca.crt')
+        assert argv[argv.index('--noproxy') + 1] == '*'
+        assert argv[argv.index('--write-out') + 1] == r'\n%{http_code} %{remote_ip} %{local_ip}'
+        assert not set(argv) & {'-k', '--insecure', '-L', '--location'}
+    for event in _events(root):
+        if event['args'].get('argv', [None])[0] == 'getent':
+            assert event['delegate'] == 'worker-a'
 
 
 @pytest.mark.parametrize("limit", [None, "bao-1", "openbao,other"])
@@ -248,9 +286,9 @@ def _read_only_contract(repo_root):
                "command", "uri", "wait_for", "pause", "include_tasks", "import_tasks",
                "include_role", "import_role"}
     keywords = {"name", "when", "vars", "register", "changed_when", "failed_when",
-                "check_mode", "become", "delegate_to", "run_once", "loop", "loop_control",
+                "check_mode", "become", "become_user", "delegate_to", "run_once", "loop", "loop_control",
                 "tags", "no_log", "until", "retries", "delay", "ignore_errors",
-                "ignore_unreachable", "environment", "block", "rescue", "always"}
+                "ignore_unreachable", "environment", "block", "rescue", "always", "async"}
 
     def visit_role(spec):
         role = repo_root / "roles" / spec["name"]
@@ -264,6 +302,7 @@ def _read_only_contract(repo_root):
 
     def visit_tasks(tasks, parent):
         for task in tasks:
+            assert task.get('async', 0) == 0
             for key in ("block", "rescue", "always"):
                 visit_tasks(task.get(key, []), parent)
             actions = set(task) - keywords
@@ -276,6 +315,16 @@ def _read_only_contract(repo_root):
                 args = task[action]
                 if module in {"include_tasks", "import_tasks"}:
                     target = args if isinstance(args, str) else args["file"]
+                    if parent == repo_root / 'roles/openbao_status/tasks' and '{{' in target:
+                        # Fixed, owned status transport entries: traverse both branches.
+                        routes = {
+                            "{{ 'active_ssh.yml' if openbao_active_status_via_ssh else 'main.yml' }}":
+                                ('active_ssh.yml', 'main.yml'),
+                        }
+                        assert target in routes, target
+                        for entry in routes[target]:
+                            visit_file(parent / entry)
+                        continue
                     assert "{{" not in target
                     visit_file(parent / target)
                 elif module in {"include_role", "import_role"}:

@@ -1,0 +1,12 @@
+---
+# Drop Ansible references, including URI invocation headers; this is not
+# secure erasure of controller or target process memory.
+- name: Clear transient SSH-local OpenBao status authentication results
+  ansible.builtin.set_fact:
+    openbao_status_token: ""
+    openbao_status_token_file: {}
+    openbao_status_token_stat: {}
+    openbao_status_raft_query: {}
+    openbao_status_audit_response: {}
+    cacheable: false
+  no_log: true

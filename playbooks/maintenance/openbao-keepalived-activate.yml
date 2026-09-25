@@ -135,6 +135,7 @@
             - name: Requalify strict direct OpenBao state after VIP activation
               ansible.builtin.include_role:
                 name: openbao_status
+                tasks_from: active.yml
 
             - name: Require unchanged runtime OpenBao cluster after VIP activation
               ansible.builtin.assert:

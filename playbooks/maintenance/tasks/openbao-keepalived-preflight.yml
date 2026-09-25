@@ -45,6 +45,13 @@
 - name: Inspect current OpenBao edge services
   ansible.builtin.service_facts:
 
+- name: Qualify read-only OpenBao edge probe prerequisites
+  ansible.builtin.include_tasks: ../../tasks/openbao-edge-probe.yml
+
+- name: Qualify target-observed SSH management sources for SSH edge probes
+  ansible.builtin.include_tasks: openbao-haproxy-caller-source.yml
+  when: openbao_active_status_via_ssh | default(false)
+
 # service_facts retains raw ActiveState for systemd units absent from list-units.
 - name: Require actual active HAProxy and inactive Keepalived
   ansible.builtin.assert:
@@ -120,6 +127,7 @@
 - name: Qualify strict direct OpenBao runtime state
   ansible.builtin.include_role:
     name: openbao_status
+    tasks_from: active.yml
   run_once: true # noqa run-once[task]
 
 - name: Require runtime OpenBao cluster identity to match active markers
@@ -141,5 +149,9 @@
       vip: "{{ openbao_service_vip }}"
       service_dns: "{{ openbao_service_dns }}"
       client_port: "{{ openbao_client_port }}"
+      probe: "{{ openbao_edge_probe_observation }}"
+      caller_sources: >-
+        {{ (groups['openbao'] | map('extract', hostvars, 'openbao_haproxy_caller_source_observation')
+            | sort(attribute='inventory_host') | list) if openbao_active_status_via_ssh | default(false) else [] }}
   run_once: true # noqa run-once[task]
   no_log: true

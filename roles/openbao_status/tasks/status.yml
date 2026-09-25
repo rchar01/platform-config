@@ -1,4 +1,12 @@
 ---
+- name: Require a fixed guarded OpenBao status route
+  ansible.builtin.assert:
+    that:
+      - _openbao_status_via_ssh is boolean
+      - _openbao_status_ssh_guard | default('bootstrap') in ['bootstrap', 'active']
+      - _openbao_status_via_ssh or _openbao_status_ssh_guard is not defined
+    fail_msg: SSH-local OpenBao status requires a fixed guard and SSH transport.
+
 - name: Assert strict OpenBao status inputs are safe
   ansible.builtin.assert:
     that:
@@ -47,7 +55,15 @@
 
 - name: Guard the fixed SSH-local OpenBao completion status path
   ansible.builtin.include_tasks: bootstrap_complete_ssh_guard.yml
-  when: _openbao_status_via_ssh
+  when:
+    - _openbao_status_via_ssh
+    - _openbao_status_ssh_guard | default('bootstrap') == 'bootstrap'
+
+- name: Guard the fixed SSH-local active OpenBao status path
+  ansible.builtin.include_tasks: active_ssh_guard.yml
+  when:
+    - _openbao_status_via_ssh
+    - _openbao_status_ssh_guard | default('bootstrap') == 'active'
 
 - name: Build expected OpenBao status identities
   ansible.builtin.set_fact:
@@ -92,16 +108,16 @@
       - openbao_status_ca_stat.stat.isreg
     fail_msg: "The controller-side OpenBao status CA certificate is unavailable."
 
-- name: Authenticate the controller-approved OpenBao completion CA
+- name: Authenticate the controller-approved OpenBao status CA
   ansible.builtin.assert:
     that:
       - openbao_status_ca_stat.stat.checksum == openbao_tls_ca_sha256
     fail_msg: >-
-      SSH-local completion requires current controller CA bytes matching the
+      SSH-local status requires current controller CA bytes matching the
       reviewed inventory SHA-256.
   when: _openbao_status_via_ssh
 
-- name: Authenticate installed OpenBao completion CAs before health reads
+- name: Authenticate installed OpenBao status CAs before health reads
   ansible.builtin.include_tasks: authenticate_target_ca.yml
   loop: "{{ openbao_cluster_members }}"
   loop_control:
@@ -164,7 +180,16 @@
 - name: Validate strict direct-node OpenBao health
   ansible.builtin.include_tasks: validate_health.yml
 
-- name: Read the SSH-local completion token only after all strict health checks
+- name: Require active OpenBao health to match the validated lifecycle markers
+  ansible.builtin.assert:
+    that:
+      - openbao_status_health_results.results[0].json.cluster_id == _openbao_status_active_observations[0].cluster_id
+    fail_msg: OpenBao runtime cluster identity does not match active markers.
+  when:
+    - _openbao_status_via_ssh
+    - _openbao_status_ssh_guard | default('bootstrap') == 'active'
+
+- name: Read the SSH-local status token only after all strict health checks
   ansible.builtin.include_tasks: read_token.yml
   when: _openbao_status_via_ssh
 

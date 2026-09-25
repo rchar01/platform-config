@@ -3,8 +3,8 @@
 Performs a strict, read-only status check of the approved three-node OpenBao
 `2.6.1` Integrated Storage cluster. The role runs from one selected OpenBao
 inventory host and, by default, delegates every API and source-file operation to
-the Ansible controller. Bootstrap completion has the explicit SSH-local exception
-below; ordinary status, smoke, edge and rolling consumers stay on the controller path.
+the Ansible controller. Bootstrap completion and active status have the fixed
+SSH-local entries below. The ordinary `main.yml` entry remains controller-local.
 
 The role:
 
@@ -91,3 +91,47 @@ the read-only status path without persistent activation. Certificate helpers,
 readiness receipt sources and target artifacts are not changed by this route.
 Kubernetes-to-frontend client acceptance and HAProxy/VIP activation remain separate;
 their existing controller-side checks are not migrated by this bootstrap option.
+
+## SSH-Local Active Status
+
+The task-only `active.yml` entry validates `openbao_active_status_via_ssh` as a
+strict boolean, default `false`. False selects ordinary `main.yml`; true selects
+the fixed `active_ssh.yml` wrapper. Callers use:
+
+```yaml
+- name: Read active OpenBao cluster status
+  ansible.builtin.include_role:
+    name: openbao_status
+    tasks_from: active.yml
+  run_once: true
+```
+
+Before calling, complete `openbao/tasks/active_preflight.yml` on **all three**
+canonical hosts under linear execution with a full-cohort explicit limit and
+batch. The SSH entry consumes each host's existing `openbao_active_observation`;
+it does not invoke the owning role, convergence or dependencies. All three hosts
+must declare `openbao_active_status_via_ssh: true`, `openbao_enabled: true`,
+`openbao_service_enabled: true` and `openbao_service_state: started`, use native
+SSH, and agree on canonical membership and the inventory CA SHA-256.
+
+The guard requires unique host/node identities, one nonempty marker cluster ID,
+one SHA-256 cluster signature, and each observation's CA checksum matching the
+inventory pin. Shared status authenticates current controller and installed CA
+bytes, then requires all strict health results to match the active marker cluster
+ID **before any token-file read**. The bootstrap entry retains its separate
+approved-pending-signature guard. Both guards populate expected CA checksums anew
+before shared reads; shared SSH status defaults to the bootstrap guard and has
+no unguarded transport mode.
+
+Active SSH status uses the same native SSH/root/sudo pipelining, disabled remote
+file retention, active-node-only transient token delivery, Raft/audit validators
+and unconditional sensitive-fact cleanup as completion, including in check mode.
+Outputs remain `openbao_status_health_results`, `openbao_status_active_member`
+and `openbao_status_raft_observations`; authentication facts are cleared. Internal
+route variables and observation facts are implementation inputs, not an
+authorization boundary against arbitrary Ansible extra variables. Callers must
+use the fixed entries and fresh validated preflight observations.
+
+Focused offline coverage is `tests/python/test_openbao_status.py`, using real
+Ansible guards and task routing with synthetic target I/O. Actual SSH/sudo,
+TLS, target retention and caller/CI integration require separate qualification.

@@ -41,6 +41,9 @@
 - name: Qualify target-observed OpenBao HAProxy caller source
   ansible.builtin.include_tasks: openbao-haproxy-caller-source.yml
 
+- name: Qualify read-only OpenBao edge probe prerequisites
+  ansible.builtin.include_tasks: ../../tasks/openbao-edge-probe.yml
+
 - name: Inspect current OpenBao edge services
   ansible.builtin.service_facts:
 
@@ -101,6 +104,7 @@
 - name: Require strict OpenBao state before HAProxy activation
   ansible.builtin.include_role:
     name: openbao_status
+    tasks_from: active.yml
   run_once: true # noqa run-once[task]
 
 - name: Require marker and runtime OpenBao cluster identity match
@@ -118,5 +122,6 @@
       cluster: "{{ openbao_haproxy_activation_observations }}"
       edge: "{{ openbao_haproxy_activation_edge_observations }}"
       caller_sources: "{{ openbao_haproxy_activation_caller_sources }}"
+      probe: "{{ openbao_edge_probe_observation }}"
   run_once: true # noqa run-once[task]
   no_log: true

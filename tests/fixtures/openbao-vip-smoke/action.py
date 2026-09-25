@@ -83,6 +83,10 @@ class ActionModule(ActionBase):
                 body = {"initialized": True, "sealed": False, "standby": False,
                         "cluster_id": "test-cluster"}
                 status, address = "200", "192.0.2.200"
+                if "--resolve" in argv:
+                    address = argv[argv.index("--resolve") + 1].rsplit(":", 1)[-1]
+                if address != "192.0.2.200":
+                    body.update(variables.get("vip_test_haproxy_body", {}))
                 if target and path == variables.get("vip_test_path", "dns"):
                     body.update(variables.get("vip_test_body", {}))
                     status = variables.get("vip_test_http", status)
@@ -93,6 +97,8 @@ class ActionModule(ActionBase):
                 if target and fault == "body-malformed" and path == "dns":
                     stdout = "not json"
                 stdout += f"\n{status} {address}"
+                if "--interface" in argv:
+                    stdout += " " + variables.get("vip_test_local_ip", argv[argv.index("--interface") + 1])
         else:
             raise AssertionError(f"Unexpected command: {argv}")
         result.update(stdout=stdout, stdout_lines=stdout.splitlines())

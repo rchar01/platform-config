@@ -28,8 +28,10 @@
 - name: Resolve the actual OpenBao service DNS path
   ansible.builtin.command:
     argv: [getent, ahostsv4, "{{ openbao_service_dns }}"]
-  delegate_to: localhost
+  delegate_to: "{{ _openbao_edge_probe_delegate | default('localhost') }}"
   become: false
+  vars:
+    ansible_become: false
   changed_when: false
   check_mode: false
   register: openbao_vip_dns
@@ -50,17 +52,21 @@
       {{ ['curl', '--disable', '--silent', '--show-error', '--noproxy', '*',
           '--connect-timeout', openbao_status_request_timeout | default(5) | string,
           '--max-time', openbao_status_request_timeout | default(5) | string,
-          '--cacert', openbao_tls_ca_src]
+          '--cacert', _openbao_edge_probe_ca | default(openbao_tls_ca_src)]
+         + (_openbao_edge_probe_interface | default([]))
          + item
-         + ['--write-out', '\n%{http_code} %{remote_ip}',
+         + ['--write-out', '\n%{http_code} %{remote_ip}'
+            ~ (' %{local_ip}' if openbao_active_status_via_ssh | default(false) else ''),
             'https://' ~ openbao_service_dns ~ ':' ~ (openbao_client_port | string) ~ '/v1/sys/health'] }}
   loop:
     - [--resolve, "{{ openbao_service_dns }}:{{ openbao_client_port }}:{{ openbao_service_vip }}"]
     - []
   loop_control:
     label: "{{ 'forced-vip' if item | length else 'service-dns' }}"
-  delegate_to: localhost
+  delegate_to: "{{ _openbao_edge_probe_delegate | default('localhost') }}"
   become: false
+  vars:
+    ansible_become: false
   changed_when: false
   check_mode: false
   register: openbao_vip_health
@@ -71,7 +77,9 @@
       - not item.unreachable | default(false)
       - item.rc | default(-1) == 0
       - item.stdout_lines | length >= 2
-      - item.stdout_lines[-1] == '200 ' ~ openbao_service_vip
+      - >-
+        item.stdout_lines[-1] == '200 ' ~ openbao_service_vip
+        ~ (' ' ~ openbao_edge_probe_observation.source if openbao_active_status_via_ssh | default(false) else '')
       - (item.stdout_lines[:-1] | join('\n') | from_json).initialized is sameas true
       - (item.stdout_lines[:-1] | join('\n') | from_json).sealed is sameas false
       - (item.stdout_lines[:-1] | join('\n') | from_json).standby is sameas false

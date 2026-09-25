@@ -37,13 +37,7 @@ def launcher(repo_root: Path, isolated_test_dir: Path, command_runner: CommandRu
     inventory = root / "hosts.yml"
     controller_vars = root / "controller vars.json"
     inventory.write_text("all: {}\n", encoding="utf-8")
-    # These must not choose the lane or substitute an unreviewed plan.
-    controller_vars.write_text(json.dumps({
-        "openbao_activation_mode": "bogus-controller-mode",
-        "openbao_activation_plan_path": "/bogus/controller-plan.json",
-        "openbao_haproxy_activation_ready": False,
-        "openbao_keepalived_activation_ready": False,
-    }), encoding="utf-8")
+    controller_vars.write_text("{}\n", encoding="utf-8")
     controller_vars.chmod(0o600)
     fake_bin = isolated_test_dir / "bin"
     fake_bin.mkdir()
@@ -99,6 +93,13 @@ def _records(path: Path) -> list:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def _snapshot_arg(launcher) -> str:
+    argument = _records(launcher.log)[0][-1]
+    assert argument.startswith("@") and argument.endswith("/controller-vars.json")
+    assert argument != f"@{launcher.controller_vars}"
+    return argument
+
+
 @pytest.mark.parametrize("operation", ROUTES)
 @pytest.mark.parametrize("ci", ["", "true"])
 def test_routes_use_exact_argv_and_summary_phases(
@@ -116,7 +117,7 @@ def test_routes_use_exact_argv_and_summary_phases(
         assert not launcher.log.exists()
         return
     result.assert_success()
-    extra = ["--extra-vars", f"@{launcher.controller_vars}"]
+    extra = ["--extra-vars", _snapshot_arg(launcher)]
     expected = [["ansible-inventory", "-i", str(launcher.inventory), "--list", *extra]]
     if operation in EDGE_ROUTES:
         edge = operation.split("-")[1]
@@ -265,7 +266,7 @@ def test_interactive_activation_preserves_pty_stdin(
         assert command == [
             "ansible-playbook", "-i", str(launcher.inventory),
             str(repo_root / f"playbooks/maintenance/openbao-{edge}-activate.yml"),
-            "--limit", "openbao", "--extra-vars", f"@{launcher.controller_vars}",
+            "--limit", "openbao", "--extra-vars", _snapshot_arg(launcher),
             "--extra-vars", json.dumps({"openbao_activation_mode": "interactive",
                                         "openbao_activation_plan_path": str(launcher.plan)}),
         ]

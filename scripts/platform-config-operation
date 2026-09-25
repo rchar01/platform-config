@@ -235,7 +235,11 @@ require_private_file inventory "$inventory"
 require_owner_private_file controller-vars "$controller_vars"
 openbao_preparation=false
 openbao_initial=false
+openbao_active=false
 case "$operation" in
+  openbao-status | openbao-haproxy-plan | openbao-haproxy-activate | openbao-keepalived-plan | openbao-keepalived-activate | openbao-smoke | openbao-vip-smoke)
+    openbao_active=true
+    ;;
   openbao-pki-* | openbao-bootstrap-*)
     [[ ${CI:-} == true ]] || fail "OpenBao initial deployment routes require the CI lane"
     openbao_initial=true
@@ -251,7 +255,7 @@ if [[ $operation == storage-apply || $operation == openbao-storage-check || $ope
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
 fi
-if [[ $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
+if [[ $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
   "$summary_tool" transport-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" ||
     fail "$operation controller-vars must be transport-only JSON"
@@ -292,7 +296,7 @@ extra_vars=(--extra-vars "@$controller_vars")
 summary_host_args=()
 if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   summary_host_args=(--node "$node")
-elif [[ $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
+elif [[ $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
   summary_host_args=(--controller-vars "$controller_vars")
   [[ $operation != openbao-pki-* ]] || summary_host_args+=(--node "$node")
 fi

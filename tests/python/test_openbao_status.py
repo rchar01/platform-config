@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import re
@@ -144,6 +145,12 @@ def test_invalid_openbao_status_fixture_is_rejected(
 def status_routing(repo_root: Path, isolated_test_dir: Path, command_runner: CommandRunner):
     root = isolated_test_dir
     fixture = repo_root / "tests/fixtures/openbao-status"
+    routing = root / "routing.yml"
+    routing.write_text((fixture / "routing.yml").read_text().replace(
+        "fixture_entry == 'bootstrap_complete_ssh.yml'",
+        "fixture_entry in ['bootstrap_complete_ssh.yml', 'active_ssh.yml'] "
+        "or (fixture_entry == 'active.yml' and openbao_active_status_via_ssh | default(false) is sameas true)",
+    ))
     role = root / "roles/openbao_status"
     shutil.copytree(repo_root / "roles/openbao_status", role)
     # Preserve task keywords, includes and native guards; only replace external I/O.
@@ -173,6 +180,13 @@ def status_routing(repo_root: Path, isolated_test_dir: Path, command_runner: Com
             "openbao_node_name": member["node_id"],
             "openbao_node_dns": member["dns"],
             "openbao_node_address": member["address"],
+            "openbao_active_observation": {
+                "inventory_host": member["name"], "node_id": member["node_id"],
+                "cluster_id": "test-cluster", "cluster_signature": "c" * 64,
+                "ca_checksum": checksum,
+                "image_digest": "sha256:" + "b" * 64,
+                "image_reference": "registry.test.invalid/openbao@sha256:" + "b" * 64,
+            },
             "openbao_bootstrap_pending_observation": {
                 "inventory_host": member["name"], "node_id": member["node_id"],
                 "ca_checksum": checksum,
@@ -191,24 +205,42 @@ def status_routing(repo_root: Path, isolated_test_dir: Path, command_runner: Com
         "openbao_status_token_src": str(token),
         "openbao_bootstrap_status_via_ssh": True,
         "openbao_bootstrap_complete_ready": True,
+        "openbao_active_status_via_ssh": True,
+        "openbao_enabled": True, "openbao_service_enabled": True,
+        "openbao_service_state": "started",
         "openbao_status_retries": 1, "openbao_status_retry_delay": 0,
         "fixture_log": str(root / "events.jsonl"),
         "fixture_entry": "bootstrap_complete_ssh.yml", "fixture_fault": "",
     }
 
-    def run(*, entry="bootstrap_complete_ssh.yml", fault="", keep_files=False, connection="ssh", check_mode=True):
-        variables.update(fixture_entry=entry, fixture_fault=fault)
-        hosts["bao-3"]["ansible_connection"] = connection
+    def run(*, entry="bootstrap_complete_ssh.yml", fault="", keep_files=False, connection="ssh",
+            check_mode=True, active_optin=True, host_overrides=None, extra_vars=None,
+            playbook=None, limit="openbao", serial=None):
+        run_variables = {**variables, "fixture_entry": entry, "fixture_fault": fault}
+        if active_optin is None:
+            run_variables.pop("openbao_active_status_via_ssh")
+        else:
+            run_variables["openbao_active_status_via_ssh"] = active_optin
+        run_hosts = copy.deepcopy(hosts)
+        run_hosts["bao-3"]["ansible_connection"] = connection
+        for name, overrides in (host_overrides or {}).items():
+            run_hosts[name].update(overrides)
+        if serial is not None:
+            plays = yaml.safe_load(routing.read_text())
+            plays[0]["serial"] = serial
+            routing.write_text(yaml.safe_dump(plays, sort_keys=False))
         inventory = root / "inventory.yml"
         inventory.write_text(yaml.safe_dump({"all": {
-            "vars": variables,
+            "vars": run_variables,
             "hosts": {"localhost": {"ansible_connection": "local"}},
-            "children": {"openbao": {"hosts": hosts}},
+            "children": {"openbao": {"hosts": run_hosts}},
         }}))
         result = command_runner.run([
-            "ansible-playbook", "-i", str(inventory), str(fixture / "routing.yml"),
-            "--limit", "openbao",
-        ] + (["--check"] if check_mode else []), environment={
+            "ansible-playbook", "-i", str(inventory), str(playbook or routing),
+            "--limit", limit,
+        ] + (["--check"] if check_mode else []) + (
+            ["--extra-vars", json.dumps(extra_vars)] if extra_vars else []
+        ), environment={
             "ANSIBLE_ROLES_PATH": str(root / "roles"),
             "ANSIBLE_ACTION_PLUGINS": str(fixture / "action_plugins"),
             "ANSIBLE_KEEP_REMOTE_FILES": str(keep_files).lower(),
@@ -227,11 +259,12 @@ def status_routing(repo_root: Path, isolated_test_dir: Path, command_runner: Com
 
 @pytest.mark.parametrize(("entry", "check_mode"), [
     ("bootstrap_complete_ssh.yml", True), ("bootstrap_complete_ssh.yml", False), ("main.yml", True),
+    ("active.yml", True), ("active.yml", False),
 ])
 def test_openbao_status_real_role_routing(status_routing, entry: str, check_mode: bool) -> None:
     result, events = status_routing(entry=entry, check_mode=check_mode)
     result.assert_success()
-    ssh = entry == "bootstrap_complete_ssh.yml"
+    ssh = entry != "main.yml"
     assert re.findall(r"changed=(\d+)", result.stdout) == ["0", "0", "0"]
     health = [event for event in events if event["uri"].endswith("/health")]
     authenticated = [event for event in events if event["has_status_header"]]
@@ -276,9 +309,10 @@ def test_openbao_status_real_role_routing(status_routing, entry: str, check_mode
         )
 
 
+@pytest.mark.parametrize("entry", ["bootstrap_complete_ssh.yml", "active.yml"])
 @pytest.mark.parametrize("fault", ["ca-drift", "bad-health", "audit-failure"])
-def test_openbao_status_ssh_failure_cleanup(status_routing, fault: str) -> None:
-    result, events = status_routing(fault=fault)
+def test_openbao_status_ssh_failure_cleanup(status_routing, fault: str, entry: str) -> None:
+    result, events = status_routing(entry=entry, fault=fault)
     assert_failed_with(result, "Fixture rethrows status failure after cleanup")
     assert "Verified transient SSH status cleanup" in result.stdout
     if fault == "audit-failure":
@@ -308,4 +342,116 @@ def test_openbao_status_ssh_guard_before_io(status_routing, option: str) -> None
             "native SSH connection plugin") in result.stdout
     assert "Check OpenBao status CA source on controller" not in result.stdout
     assert "Read OpenBao status token on controller" not in result.stdout
+    assert events == []
+
+
+@pytest.mark.parametrize("optin", [None, False, "true", 1])
+def test_openbao_active_status_fixed_selection(status_routing, optin) -> None:
+    result, events = status_routing(entry="active.yml", active_optin=optin)
+    if optin is None or optin is False:
+        result.assert_success()
+        assert events and all(event["host"] == "localhost" for event in events)
+        assert all(event["token_read"] for event in events if event["uri"].endswith("/health"))
+    else:
+        assert_failed_with(result, "must be a strict boolean")
+        assert events == []
+        assert "Read OpenBao status token on controller" not in result.stdout
+
+
+def test_openbao_active_status_marker_identity_before_token(status_routing) -> None:
+    result, events = status_routing(entry="active.yml", host_overrides={
+        f"bao-{i}": {"openbao_active_observation": {
+            "inventory_host": f"bao-{i}", "node_id": f"raft-{i}",
+            "cluster_id": "other-marked-cluster", "cluster_signature": "c" * 64,
+            "ca_checksum": "{{ openbao_tls_ca_sha256 }}",
+        }} for i in range(1, 4)
+    })
+    assert_failed_with(result, "runtime cluster identity does not match active markers")
+    assert "Verified transient SSH status cleanup" in result.stdout
+    assert len([event for event in events if event["uri"].endswith("/health")]) == 3
+    assert not any(event["token_read"] or event["token_stat"] or event["has_status_header"] for event in events)
+    assert "Check OpenBao status token source on controller" not in result.stdout
+
+
+@pytest.mark.parametrize("options", [
+    {"keep_files": True}, {"connection": "local"},
+    {"extra_vars": {"_openbao_status_via_ssh": False}},
+    {"extra_vars": {"_openbao_status_ssh_guard": "none"}},
+    {"limit": "bao-1,bao-2"},
+    {"serial": 1},
+])
+def test_openbao_active_status_guard_before_io(status_routing, options) -> None:
+    result, events = status_routing(entry="active.yml", **options)
+    assert_failed_with(result, "Fixture rethrows status failure after cleanup")
+    assert "Verified transient SSH status cleanup" in result.stdout
+    assert events == []
+    assert "Check OpenBao status CA source on controller" not in result.stdout
+    assert "Check OpenBao status token source on controller" not in result.stdout
+
+
+def test_openbao_status_internal_ssh_flag_still_requires_default_guard(status_routing) -> None:
+    result, events = status_routing(
+        entry="main.yml", fault="missing-signature",
+        extra_vars={"_openbao_status_via_ssh": True},
+    )
+    assert_failed_with(result, "Every completion target must retain its approved pending signature")
+    assert events == []
+    assert "Check OpenBao status token source on controller" not in result.stdout
+
+
+def test_openbao_active_status_guard_matrix(status_routing, isolated_test_dir: Path) -> None:
+    # Batch cheap input cases through the shipped guard, without repeating HTTP/token I/O.
+    cases = [
+        ("valid", {}),
+        ("missing-observation", {"openbao_active_observation": {}}),
+        ("wrong-host", {"openbao_active_observation": {"inventory_host": "bao-2"}}),
+        ("duplicate-node", {"openbao_active_observation": {"node_id": "raft-2"}}),
+        ("split-cluster", {"openbao_active_observation": {"cluster_id": "other"}}),
+        ("split-signature", {"openbao_active_observation": {"cluster_signature": "d" * 64}}),
+        ("bad-signature", {"openbao_active_observation": {"cluster_signature": "bad"}}),
+        ("ca-drift", {"openbao_active_observation": {"ca_checksum": "0" * 64}}),
+        ("pin-drift", {"openbao_tls_ca_sha256": "0" * 64}),
+        ("disabled", {"openbao_service_enabled": False}),
+        ("string-enabled", {"openbao_service_enabled": "true"}),
+        ("stopped", {"openbao_service_state": "stopped"}),
+        ("mixed-optin", {"openbao_active_status_via_ssh": False}),
+        ("nonboolean-optin", {"openbao_active_status_via_ssh": "true"}),
+        ("valid", {}),
+    ]
+    tasks = []
+    for name, overrides in cases:
+        # Restore inventory values for each case; mutate only the third host.
+        baseline = {
+            "openbao_active_status_via_ssh": True,
+            "openbao_service_enabled": True, "openbao_service_state": "started",
+            "openbao_tls_ca_sha256": "{{ hostvars['bao-1'].openbao_tls_ca_sha256 }}",
+            "openbao_active_observation": {
+                "inventory_host": "bao-3", "node_id": "raft-3",
+                "cluster_id": "test-cluster", "cluster_signature": "c" * 64,
+                "ca_checksum": "{{ hostvars['bao-1'].openbao_tls_ca_sha256 }}",
+            },
+        }
+        overrides = copy.deepcopy(overrides)
+        observation = overrides.pop("openbao_active_observation", None)
+        if observation is not None:
+            baseline["openbao_active_observation"] = (
+                {**baseline["openbao_active_observation"], **observation} if observation else {}
+            )
+        tasks.extend([
+            {"ansible.builtin.set_fact": {**baseline, **overrides},
+             "when": "inventory_hostname == 'bao-3'"},
+            {"ansible.builtin.set_fact": {"guard_rejected": False}},
+            {"name": f"Exercise {name}",
+             "block": [{"ansible.builtin.include_role": {
+                 "name": "openbao_status", "tasks_from": "active_ssh_guard.yml"}}],
+             "rescue": [{"ansible.builtin.set_fact": {"guard_rejected": True}}]},
+            {"name": f"Verify {name}",
+             "ansible.builtin.assert": {"that": f"guard_rejected == {name != 'valid'}"}},
+        ])
+    playbook = isolated_test_dir / "guard-matrix.yml"
+    playbook.write_text(yaml.safe_dump([{
+        "hosts": "openbao", "gather_facts": False, "strategy": "linear", "tasks": tasks,
+    }], sort_keys=False))
+    result, events = status_routing(playbook=playbook)
+    result.assert_success()
     assert events == []

@@ -1,0 +1,84 @@
+---
+- name: Require full-cohort SSH-local active OpenBao status
+  ansible.builtin.assert:
+    that:
+      - openbao_active_status_via_ssh is boolean
+      - openbao_active_status_via_ssh
+      - groups.get('openbao', []) | length == 3
+      - ansible_limit is defined
+      - ansible_limit | length > 0
+      - query('ansible.builtin.inventory_hostnames', ansible_limit) | sort == groups['openbao'] | sort
+      - ansible_play_hosts_all | sort == groups['openbao'] | sort
+      - ansible_play_batch | sort == groups['openbao'] | sort
+      - lookup('ansible.builtin.config', 'DEFAULT_KEEP_REMOTE_FILES') is boolean
+      - not lookup('ansible.builtin.config', 'DEFAULT_KEEP_REMOTE_FILES')
+      - openbao_tls_ca_sha256 is string
+      - openbao_tls_ca_sha256 is match('^[0-9a-f]{64}$')
+      - openbao_cluster_members | type_debug == 'list'
+      - openbao_cluster_members | length == 3
+      - openbao_cluster_members | map(attribute='name') | sort == groups['openbao'] | sort
+      - openbao_cluster_members | map(attribute='node_id') | unique | length == 3
+      - openbao_cluster_members | map(attribute='dns') | unique | length == 3
+      - openbao_cluster_members | map(attribute='address') | unique | length == 3
+    fail_msg: >-
+      SSH-local active status requires the exact three-host cohort, limit and
+      batch, an explicit boolean opt-in, a pinned CA and module-file retention disabled.
+
+- name: Bind each SSH-local OpenBao target to validated active custody
+  ansible.builtin.assert:
+    that:
+      - hostvars[item.name].openbao_active_status_via_ssh is boolean
+      - hostvars[item.name].openbao_active_status_via_ssh
+      - hostvars[item.name].openbao_enabled is sameas true
+      - hostvars[item.name].openbao_service_enabled is sameas true
+      - hostvars[item.name].openbao_service_state == 'started'
+      - >-
+        hostvars[item.name].ansible_connection
+        | default(lookup('ansible.builtin.config', 'DEFAULT_TRANSPORT'))
+        in ['ssh', 'ansible.builtin.ssh']
+      - hostvars[item.name].openbao_cluster_members | sort(attribute='name') == openbao_cluster_members | sort(attribute='name')
+      - item.name is match('^[A-Za-z0-9_.-]+$')
+      - item.node_id is match('^[A-Za-z0-9_.-]+$')
+      - item.dns is match('^[a-z0-9.-]+$')
+      - item.address is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$')
+      - item.address.split('.') | map('int') | select('gt', 255) | list | length == 0
+      - item.node_id == hostvars[item.name].openbao_node_name
+      - item.dns == hostvars[item.name].openbao_node_dns
+      - item.address == hostvars[item.name].openbao_node_address
+      - hostvars[item.name].openbao_active_observation is mapping
+      - hostvars[item.name].openbao_active_observation.inventory_host == item.name
+      - hostvars[item.name].openbao_active_observation.node_id == item.node_id
+      - hostvars[item.name].openbao_active_observation.cluster_id is string
+      - hostvars[item.name].openbao_active_observation.cluster_id | length > 0
+      - hostvars[item.name].openbao_active_observation.cluster_signature is string
+      - hostvars[item.name].openbao_active_observation.cluster_signature is match('^[0-9a-f]{64}$')
+      - hostvars[item.name].openbao_tls_ca_sha256 == openbao_tls_ca_sha256
+      - hostvars[item.name].openbao_active_observation.ca_checksum == openbao_tls_ca_sha256
+    fail_msg: >-
+      Every active status target must retain active desired state, its validated
+      active observation, pinned CA and canonical identity, and native SSH transport.
+  loop: "{{ openbao_cluster_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Collect validated active OpenBao status observations
+  ansible.builtin.set_fact:
+    _openbao_status_active_observations: >-
+      {{ groups['openbao'] | map('extract', hostvars, 'openbao_active_observation')
+         | sort(attribute='inventory_host') | list }}
+    cacheable: false
+
+- name: Require one exact marked active OpenBao status cluster
+  ansible.builtin.assert:
+    that:
+      - _openbao_status_active_observations | map(attribute='cluster_id') | unique | length == 1
+      - _openbao_status_active_observations | map(attribute='cluster_signature') | unique | length == 1
+      - _openbao_status_active_observations | map(attribute='node_id') | unique | length == 3
+    fail_msg: SSH-local active status requires one exact marked active cluster.
+
+- name: Index validated active OpenBao CA checksums by canonical host
+  ansible.builtin.set_fact:
+    _openbao_status_expected_ca_checksums: >-
+      {{ dict(_openbao_status_active_observations | map(attribute='inventory_host')
+              | zip(_openbao_status_active_observations | map(attribute='ca_checksum'))) }}
+    cacheable: false

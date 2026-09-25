@@ -1289,7 +1289,7 @@ def test_operation_launcher_uses_fixed_commands(
     extra_vars = isolated_test_dir / "connection.yml"
     log = isolated_test_dir / "commands.jsonl"
     inventory.write_text("all: {}\n", encoding="utf-8")
-    extra_vars.write_text("---\n{}\n", encoding="utf-8")
+    extra_vars.write_text("{}\n", encoding="utf-8")
     extra_vars.chmod(0o600)
 
     fake_bin = isolated_test_dir / "bin"
@@ -1320,9 +1320,14 @@ def test_operation_launcher_uses_fixed_commands(
     assert not list((isolated_test_dir / "tmp").glob("platform-config-operation.*"))
 
     observed = [json.loads(line) for line in log.read_text().splitlines()]
+    expected_vars = str(extra_vars)
+    if operation == "openbao-status":
+        expected_vars = observed[0][-1][1:]
+        assert expected_vars != str(extra_vars)
+        assert expected_vars.endswith("/controller-vars.json")
     expected = [
         [
-            value.format(inventory=inventory, vars=extra_vars, repo=repo_root)
+            value.format(inventory=inventory, vars=expected_vars, repo=repo_root)
             if any(token in value for token in ("{inventory}", "{vars}", "{repo}"))
             else value
             for value in command
@@ -1420,7 +1425,7 @@ def test_openbao_launcher_enforces_preliminary_status_drift_policy(
     inventory.write_text("all: {}\n", encoding="utf-8")
     controller_mode = not expected_modes[0]
     extra_vars.write_text(
-        json.dumps({OPENBAO_STATUS_DRIFT_VARIABLE: controller_mode}),
+        json.dumps({} if operation == "openbao-status" else {OPENBAO_STATUS_DRIFT_VARIABLE: controller_mode}),
         encoding="utf-8",
     )
     extra_vars.chmod(0o600)
@@ -1458,7 +1463,10 @@ def test_openbao_launcher_enforces_preliminary_status_drift_policy(
         if any(value.endswith("/playbooks/maintenance/openbao-status.yml") for value in command)
     ]
     assert [json.loads(command[-1])[OPENBAO_STATUS_DRIFT_VARIABLE] for command in status_commands] == expected_modes
-    assert all(command[-3] == f"@{extra_vars}" for command in status_commands)
+    if operation == "openbao-status":
+        assert all(command[-3] == commands[0][-1] != f"@{extra_vars}" for command in status_commands)
+    else:
+        assert all(command[-3] == f"@{extra_vars}" for command in status_commands)
     assert all(command[-2] == "--extra-vars" for command in status_commands)
 
 

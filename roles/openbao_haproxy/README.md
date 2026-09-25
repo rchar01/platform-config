@@ -96,7 +96,7 @@ latch, then checks the exact inactive/disabled state and command results.
 A failed, unreachable, or incomplete reset never authorizes guard release.
 Failure reports include every affected member, not only the last loop item.
 
-The activation caller also reads each target's `SSH_CONNECTION` without become
+By default, the activation caller reads each target's `SSH_CONNECTION` without become
 and requires that IPv4 peer to belong to `openbao_haproxy_client_allowed_sources`.
 Missing observations and local transports fail before planning or guard
 acquisition. Stable peer/destination observations are bound into the plan and
@@ -105,6 +105,42 @@ activation jobs need stable egress. This is an early check for direct SSH, not
 proof of HTTPS source identity through ProxyJump or different routes. Confirm
 the actual job's target-facing HTTPS source when defining private client policy.
 HAProxy enforces its source ACL even with firewalld stopped.
+
+## SSH Worker Probes
+
+For the fixed active status, edge activation and smoke routes, private inventory
+may set `openbao_active_status_via_ssh: true` on all three OpenBao hosts. Direct
+status then uses the guarded `openbao_status/tasks/active.yml` SSH entry. Edge
+activation and smoke additionally require these identical private declarations:
+
+- `openbao_edge_probe_host` (default empty): one literal inventory worker in both
+  `rke2_agents` and `rke2_cluster`, outside `rke2_servers` and `openbao`.
+- `openbao_edge_probe_ca_path` (default empty): an existing worker-local CA file,
+  root-owned, single-link, regular and nonsymlink, at most 1 MiB, with mode
+  `0400`, `0440`, `0444`, `0600`, `0640` or `0644`, readable by the SSH account.
+  Its bytes must match `openbao_tls_ca_sha256` and the current controller CA.
+- `openbao_edge_management_allowed_sources` (default `[]`): reviewed IPv4 CIDRs
+  permitting the target-observed SSH peer on the worker and OpenBao hosts.
+  In this mode the management policy replaces the caller's client-ACL check;
+  the worker's actual local `rke2_node_ip` must independently belong to the
+  unchanged HAProxy client ACL.
+
+The worker needs native SSH, Python 3, `ip`, `getent` and HTTPS-capable `curl`.
+Read-only prerequisites precede approval and are repeated in final preflight;
+stable worker identity, source, CA metadata/pin, tools and topology are bound into
+the existing plan comparison. No CA, tool or trust installation is performed.
+Exclude concurrent changes to these reviewed inputs. Endpoint HTTPS qualification
+occurs after startup: directed frontends, forced VIP and ordinary service-name
+resolution use the same worker, CA and `--interface` source, with strict TLS,
+no proxies or redirects, HTTP 200, exact local/remote IPs and typed active health
+matching the marked cluster. Failure retains the existing all-host rollback.
+Normal status alone needs no worker. Rolling restart/convergence and active-check
+still require controller HTTPS: this opt-in affects a launcher's separate normal
+status phases, but does not migrate those maintenance playbooks. Shared smoke
+rejects this opt-in in failover mode. These are host-origin probes, not Kubernetes
+API or Pod checks; future workload acceptance remains separate.
+
+## Staged Artifact and Activation Checks
 
 Activation selects `activation_enable.yml`, not ordinary role convergence. It
 does not install packages, render configuration, change SELinux policy, or

@@ -5,15 +5,7 @@
       ansible.builtin.include_tasks: status.yml
       vars:
         _openbao_status_via_ssh: true
+        _openbao_status_ssh_guard: bootstrap
   always:
-    # Drop Ansible references, including URI invocation headers; this is not
-    # secure erasure of controller or target process memory.
     - name: Clear transient SSH-local OpenBao status authentication results
-      ansible.builtin.set_fact:
-        openbao_status_token: ""
-        openbao_status_token_file: {}
-        openbao_status_token_stat: {}
-        openbao_status_raft_query: {}
-        openbao_status_audit_response: {}
-        cacheable: false
-      no_log: true
+      ansible.builtin.include_tasks: clear_authentication.yml

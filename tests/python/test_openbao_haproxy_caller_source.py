@@ -163,6 +163,31 @@ def test_probe_disables_inherited_become_overrides(
     assert json.loads(probes[0])["rc"] == 0
 
 
+@pytest.mark.parametrize('ssh,management,client,success', [
+    (True, POLICY, ['192.0.2.40/32'], True),
+    (True, [], POLICY, False),
+    (False, POLICY, ['192.0.2.40/32'], False),
+    (False, [], POLICY, True),
+])
+def test_management_policy_is_separate_only_in_ssh_mode(
+    repo_root, tmp_path, command_runner, ssh, management, client, success,
+):
+    tasks, plugins = tmp_path / 'tasks', tmp_path / 'action_plugins'
+    tasks.mkdir()
+    plugins.mkdir()
+    stage_caller_source(repo_root, tasks, plugins)
+    playbook = tmp_path / 'policy.yml'
+    playbook.write_text(yaml.safe_dump([dict(hosts='localhost', gather_facts=False, vars={
+        'fixture_root': str(tmp_path), 'openbao_active_status_via_ssh': ssh,
+        'openbao_edge_management_allowed_sources': management,
+        'openbao_haproxy_client_allowed_sources': client,
+    }, tasks=[{'ansible.builtin.include_tasks': str(tasks / 'openbao-haproxy-caller-source.yml')}])]))
+    result = command_runner.run(['ansible-playbook', '-i', 'localhost,', '-c', 'local', playbook],
+                                environment={'ANSIBLE_ACTION_PLUGINS': str(plugins)})
+    (result.assert_success if success else result.assert_failure)()
+    assert json.loads((tmp_path / 'localhost-caller-probes.jsonl').read_text())['rc'] == (0 if success else 1)
+
+
 @pytest.mark.parametrize("case", [
     "excluded", "missing", "missing-policy", "invalid", "local", "plan", "stable", "postguard-drift",
 ])

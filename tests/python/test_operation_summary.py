@@ -909,13 +909,13 @@ def test_launcher_fails_closed_once_when_callback_evidence_is_missing(
     controller_vars = isolated_test_dir / "controller-vars.yml"
     fake_bin = isolated_test_dir / "bin"
     inventory.write_text("all: {}\n", encoding="utf-8")
-    controller_vars.write_text("---\n{}\n", encoding="utf-8")
+    controller_vars.write_text("{}\n", encoding="utf-8")
     controller_vars.chmod(0o600)
     fake_bin.mkdir()
     inventory_script = """#!/usr/bin/env python3
 import json
 
-print(json.dumps({"openbao": {"hosts": ["openbao-a"]}}))
+print(json.dumps({"openbao": {"hosts": ["openbao-a", "openbao-b", "openbao-c"]}}))
 """
     (fake_bin / "ansible-inventory").write_text(inventory_script, encoding="utf-8")
     (fake_bin / "ansible-inventory").chmod(0o755)

@@ -172,6 +172,12 @@ automatic unlock, consumed-record deletion, or consumed-plan retry is permitted.
 Use a fresh plan after recovery. See
 [Guard Recovery](../../docs/operator-runbook.md#openbao-edge-guard-recovery).
 
+OpenBao's opted-in SSH edge mode uses the same reviewed RKE2 worker for forced-VIP
+and service-DNS HTTPS checks. Its read-only source/tool/CA prerequisites are plan
+evidence; the VIP need not exist before approval. See the
+[SSH probe inputs](../openbao_haproxy/README.md) for the private inventory contract.
+VIP ownership checks and all-host rollback remain on the three OpenBao hosts.
+
 The owning activation playbook must run this read-only entry point on every
 candidate before approval and again immediately after approval, without normal
 role convergence between those observations:

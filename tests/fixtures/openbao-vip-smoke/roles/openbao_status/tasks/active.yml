@@ -1,0 +1,3 @@
+---
+- name: Run offline active status double
+  ansible.builtin.import_tasks: main.yml

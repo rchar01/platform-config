@@ -253,6 +253,10 @@ def shadow_edge_tasks(repo_root, root, operation):
     maintenance = root / 'playbooks/maintenance'
     tasks = maintenance / 'tasks'
     tasks.mkdir(parents=True, exist_ok=True)
+    shared = root / 'playbooks/tasks'
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / 'openbao-edge-probe.yml').write_text(
+        (repo_root / 'playbooks/tasks/openbao-edge-probe.yml').read_text())
     plugin_dir = root / 'action_plugins'
     plugin_dir.mkdir(exist_ok=True)
     for name in ('edge_plan', 'edge_guard'):

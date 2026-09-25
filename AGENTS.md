@@ -362,6 +362,21 @@
   hostname/target maps in transport JSON; preserve legacy hostname-only callers.
   Test delegated identity through the SSH plugin with real extra-var precedence.
 
+- Active OpenBao status has a separate false-by-default `openbao_active_status_via_ssh`
+  entry, requiring all three validated active observations and matching CA/cluster
+  identity before token access. Preserve the completion-only pending guard and
+  ordinary controller entry. Edge activation/smoke delegates token-free strict TLS
+  to one private `openbao_edge_probe_host` RKE2 worker outside the activation limit;
+  its pre-existing protected CA must match the current controller/inventory pin.
+  Bind worker identity, local source, CA metadata and tools into plan evidence and
+  repeat read-only prerequisites before mutation. Keep management SSH CIDRs separate
+  from the API client ACL; never install probe prerequisites during planning.
+  The seven status/edge/smoke routes snapshot transport-only JSON before inventory
+  and validate exact three-host plus optional-worker destination/key maps. Rolling
+  maintenance remains controller-dependent; failover rejects this SSH probe mode.
+  No Pod-path or live activation qualification follows from offline tests. See
+  `roles/openbao_status/README.md` and `roles/openbao_haproxy/README.md`.
+
 - The four CI-only `openbao-host-plan/apply` and `openbao-stage-plan/apply`
   routes select the exact canonical three-host Rocky cohort, disjoint from
   `openbao_storage` and other service groups; `container_hosts` membership is not

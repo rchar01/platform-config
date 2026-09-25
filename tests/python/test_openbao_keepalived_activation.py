@@ -30,7 +30,7 @@ def activation(repo_root, isolated_test_dir, monkeypatch):
         shutil.copyfile(fixture / "action.py", plugins / f"{name}.py")
     playbook = shadow_edge_tasks(repo_root, root, 'keepalived')
     tasks = root / "playbooks/tasks"
-    tasks.mkdir()
+    tasks.mkdir(exist_ok=True)
     shutil.copyfile(fixture / "openbao-vip-status.yml", tasks / "openbao-vip-status.yml")
     inventory = root / "inventory.yml"
     shutil.copyfile(fixture / "inventory.yml", inventory)

@@ -14,6 +14,9 @@
       OpenBao hosts and no other inventory hosts.
   run_once: true # noqa run-once[task]
 
+- name: Qualify read-only OpenBao edge smoke probe prerequisites
+  ansible.builtin.include_tasks: openbao-edge-probe.yml
+
 - name: Inspect exact active OpenBao lifecycle
   ansible.builtin.include_role:
     name: openbao
@@ -59,6 +62,7 @@
 - name: Require strict direct OpenBao and Raft status
   ansible.builtin.include_role:
     name: openbao_status
+    tasks_from: active.yml
   run_once: true # noqa run-once[task]
 
 - name: Require marked and runtime OpenBao smoke cluster identity match
@@ -70,27 +74,22 @@
 
 - name: Query every OpenBao HAProxy client path
   ansible.builtin.command:
-    argv:
-      - curl
-      - --silent
-      - --show-error
-      - --noproxy
-      - "*"
-      - --connect-timeout
-      - "{{ openbao_status_request_timeout | default(5) | string }}"
-      - --max-time
-      - "{{ openbao_status_request_timeout | default(5) | string }}"
-      - --cacert
-      - "{{ openbao_tls_ca_src }}"
-      - --resolve
-      - "{{ openbao_service_dns }}:{{ openbao_client_port }}:{{ item.address }}"
-      - --output
-      - /dev/null
-      - --write-out
-      - "%{http_code}"
-      - "https://{{ openbao_service_dns }}:{{ openbao_client_port }}/v1/sys/health"
-  delegate_to: localhost
+    argv: >-
+      {{ ['curl'] + (['--disable'] if openbao_active_status_via_ssh | default(false) else [])
+         + ['--silent', '--show-error', '--noproxy', '*',
+            '--connect-timeout', openbao_status_request_timeout | default(5) | string,
+            '--max-time', openbao_status_request_timeout | default(5) | string,
+            '--cacert', _openbao_edge_probe_ca,
+            '--resolve', openbao_service_dns ~ ':' ~ (openbao_client_port | string) ~ ':' ~ item.address]
+         + _openbao_edge_probe_interface
+         + (['--write-out', '\n%{http_code} %{remote_ip} %{local_ip}']
+            if openbao_active_status_via_ssh | default(false)
+            else ['--output', '/dev/null', '--write-out', '%{http_code}'])
+         + ['https://' ~ openbao_service_dns ~ ':' ~ (openbao_client_port | string) ~ '/v1/sys/health'] }}
+  delegate_to: "{{ _openbao_edge_probe_delegate }}"
   become: false
+  vars:
+    ansible_become: false
   changed_when: false
   register: openbao_smoke_haproxy_health
   loop: "{{ openbao_cluster_members }}"
@@ -101,9 +100,25 @@
 - name: Require every OpenBao HAProxy path routes to active OpenBao
   ansible.builtin.assert:
     that:
-      - item.stdout == '200'
+      - item.rc | default(-1) == 0
+      - not item.unreachable | default(false)
+      - >-
+        (item.stdout_lines[-1] == '200 ' ~ item.item.address ~ ' ' ~ openbao_edge_probe_observation.source)
+        if openbao_active_status_via_ssh | default(false) else item.stdout == '200'
     fail_msg: "OpenBao HAProxy on {{ item.item.name }} failed smoke status."
   loop: "{{ openbao_smoke_haproxy_health.results }}"
   loop_control:
     label: "{{ item.item.name }}"
+  run_once: true # noqa run-once[task]
+
+- name: Require typed worker HAProxy health and marked cluster identity
+  ansible.builtin.assert:
+    that:
+      - (item.stdout_lines[:-1] | join('\n') | from_json).initialized is sameas true
+      - (item.stdout_lines[:-1] | join('\n') | from_json).sealed is sameas false
+      - (item.stdout_lines[:-1] | join('\n') | from_json).standby is sameas false
+      - (item.stdout_lines[:-1] | join('\n') | from_json).cluster_id == openbao_smoke_active_observations[0].cluster_id
+    fail_msg: Worker HAProxy health must be active, unsealed and match the marked cluster.
+  loop: "{{ openbao_smoke_haproxy_health.results }}"
+  when: openbao_active_status_via_ssh | default(false)
   run_once: true # noqa run-once[task]

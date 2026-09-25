@@ -39,7 +39,8 @@ class ActionModule(ActionBase):
         state = json.loads(state_file.read_text())
         case = task_vars.get('fixture_case', 'reset-ok')
         argv = args.get('argv', [])
-        event = dict(args=args, become=self._play_context.become, register=self._task.register)
+        event = dict(args=args, become=self._play_context.become, register=self._task.register,
+                     delegate=self._task.delegate_to)
         with (root / (host + '.events')).open('a') as stream:
             stream.write(json.dumps(event) + '\\n')
         if 'state' in args:
@@ -78,8 +79,11 @@ class ActionModule(ActionBase):
                 attempt_file = root / (host + '.attempts')
                 attempt = int(attempt_file.read_text()) if attempt_file.exists() else 0
                 attempt_file.write_text(str(attempt + 1))
-                return dict(sequence[min(attempt, len(sequence) - 1)])
-            return dict(rc=0, stdout='503' if host in task_vars.get('fixture_path_failure_hosts', []) else '200')
+                result = dict(sequence[min(attempt, len(sequence) - 1)])
+            else:
+                result = dict(rc=0, stdout='503' if host in task_vars.get('fixture_path_failure_hosts', []) else '200')
+            result.setdefault('stdout_lines', result.get('stdout', '').splitlines())
+            return result
         assert argv[0] == 'systemctl' and argv[2:] == ['haproxy.service'], argv
         assert self._play_context.become is True
         if argv[1] == 'reset-failed':
@@ -264,7 +268,7 @@ def replace_target_io(tasks):
     for task in tasks:
         if "ansible.builtin.command" in task:
             task["fixture_io"] = task.pop("ansible.builtin.command")
-            if task["fixture_io"].get("argv", [None])[0] == "curl" and "until" in task:
+            if task.get('register') == 'openbao_haproxy_activation_health' and "until" in task:
                 # Keep production retries and until; only remove the wait in offline tests.
                 task["delay"] = 0
         for section in ("block", "rescue", "always"):
@@ -360,6 +364,7 @@ def test_invalid_initial_inspection_retains_only_affected_guards(
     pytest.param([{"rc": 0, "stdout": "503"}] * 10 + [{"rc": 0, "stdout": "200"}],
                  10, True, id="healthy-too-late"),
     pytest.param([{"rc": 7, "stdout": "200"}], 10, True, id="nonzero-rc-with-200"),
+    pytest.param([{"rc": 0, "stdout": "unexpected\n200"}], 10, True, id="legacy-extra-output"),
 ])
 def test_path_retry_bound_and_all_host_rollback(
     sequence, attempts, failed, rollback_target, repo_root, tmp_path, command_runner,
@@ -393,3 +398,40 @@ def test_path_retry_bound_and_all_host_rollback(
                 "host": HOSTS[0], "curl_rc": response["rc"],
                 "http_status": response["stdout"], "attempt_limit": 10,
             }
+
+
+@pytest.mark.parametrize('fault', ['', 'typed-health', 'unreachable'])
+def test_worker_path_qualification_preserves_all_host_rollback(
+    fault, rollback_target, repo_root, tmp_path, command_runner,
+):
+    rollback_target.update({
+        'openbao_active_status_via_ssh': True,
+        'openbao_edge_management_allowed_sources': ['198.51.100.0/24'],
+        '_openbao_edge_probe_delegate': 'worker-a',
+        '_openbao_edge_probe_ca': '/fixture/worker-ca.crt',
+        '_openbao_edge_probe_interface': ['--interface', '192.0.2.40'],
+        'openbao_edge_probe_observation': {'source': '192.0.2.40'},
+        'openbao_active_observation': {'cluster_id': 'test-cluster'},
+    })
+    sequences = {}
+    for index, host in enumerate(HOSTS, 1):
+        body: dict[str, object] = dict(initialized=True, sealed=False, standby=False, cluster_id='test-cluster')
+        if fault == 'typed-health' and host == HOSTS[0]:
+            body['initialized'] = 1
+        response = dict(rc=0, stdout=json.dumps(body) + f'\n200 192.0.2.{index} 192.0.2.40')
+        if fault == 'unreachable' and host == HOSTS[0]:
+            response = dict(unreachable=True, msg='fixture worker unreachable')
+        sequences[host] = [response]
+    rollback_target['fixture_curl_sequences'] = sequences
+    run_activation_and_check_report('path', HOSTS[:1] if fault else [], [],
+                                    rollback_target, repo_root, tmp_path, command_runner)
+    for host in HOSTS:
+        events = [json.loads(line) for line in (tmp_path / f'{host}.events').read_text().splitlines()]
+        queries = [event for event in events if event['args'].get('argv', [None])[0] == 'curl']
+        assert queries
+        for event in queries:
+            assert event['delegate'] == 'worker-a'
+            argv = event['args']['argv']
+            assert argv[:2] == ['curl', '--disable']
+            assert argv[argv.index('--interface') + 1] == '192.0.2.40'
+            assert argv[argv.index('--cacert') + 1] == '/fixture/worker-ca.crt'

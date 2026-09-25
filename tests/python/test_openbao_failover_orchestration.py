@@ -188,7 +188,7 @@ def orchestration(repo_root, isolated_test_dir, test_environment):
         (root / 'playbooks/maintenance/tasks' / source.name).write_text(text)
     text = (repo_root / PLAYBOOK).read_text().replace('ansible.builtin.setup:', 'ansible.legacy.setup:')
     (root / PLAYBOOK).write_text(text)
-    for name in ('openbao-smoke.yml', 'openbao-vip-status.yml', 'openbao-vip-sample.yml'):
+    for name in ('openbao-smoke.yml', 'openbao-vip-status.yml', 'openbao-vip-sample.yml', 'openbao-edge-probe.yml'):
         text = (repo_root / 'playbooks/tasks' / name).read_text()
         for action in ('command', 'pause'):
             text = text.replace(f'ansible.builtin.{action}:', f'ansible.legacy.{action}:')

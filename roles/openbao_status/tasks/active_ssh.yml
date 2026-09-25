@@ -1,0 +1,11 @@
+---
+- name: Read guarded SSH-local active OpenBao status
+  block:
+    - name: Run the fixed SSH-local active status checks
+      ansible.builtin.include_tasks: status.yml
+      vars:
+        _openbao_status_via_ssh: true
+        _openbao_status_ssh_guard: active
+  always:
+    - name: Clear transient SSH-local active OpenBao authentication results
+      ansible.builtin.include_tasks: clear_authentication.yml

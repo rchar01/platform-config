@@ -391,6 +391,15 @@ from the selected source checkout and does not take `--source`. CI can invoke
 it directly without adding the facade to its image. Neither boundary accepts
 arbitrary playbooks, limits, approval overrides, or generic command passthrough.
 
+These six routes and `openbao-status` require transport-only **JSON** for
+`--controller-vars`, using the [storage transport schema](storage-check.md#storage-apply).
+They validate and snapshot it before inventory execution; YAML and operation or
+approval overrides in that file are rejected. Keep policy and readiness in
+reviewed private inventory. Destination-key maps must cover exactly the three
+OpenBao hosts plus the optional inventory-selected
+[SSH probe worker](../roles/openbao_haproxy/README.md#ssh-worker-probes), each bound
+to its own SSH destination and port. The worker is not an activation target.
+
 The action plugin and shared module utility own schema `1` plans with a fixed
 1800-second TTL. Plans bind clean committed configuration and private inventory
 Git identities, inventory path, environment, exact hosts and evidence, and lane.

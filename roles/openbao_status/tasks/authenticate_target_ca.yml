@@ -5,9 +5,9 @@
       - _openbao_status_via_ssh
       - _openbao_status_ca_member in openbao_cluster_members
       - _openbao_status_ca_member.name in _openbao_status_expected_ca_checksums
-    fail_msg: OpenBao completion CA inspection requires a canonical approved host.
+    fail_msg: OpenBao status CA inspection requires a canonical approved host.
 
-- name: Inspect the fixed installed OpenBao completion CA
+- name: Inspect the fixed installed OpenBao status CA
   ansible.builtin.stat:
     path: /etc/openbao/tls/ca.crt
     follow: false
@@ -37,6 +37,6 @@
       - _openbao_status_target_ca_stat.stat.checksum == openbao_tls_ca_sha256
       - _openbao_status_target_ca_stat.stat.checksum == _openbao_status_expected_ca_checksums[_openbao_status_ca_member.name]
     fail_msg: >-
-      SSH-local completion requires the fixed root-owned single-link regular
+      SSH-local status requires the fixed root-owned single-link regular
       0644 CA to match the current approved controller CA and this host's
-      approved pending observation; status never repairs trust.
+      validated lifecycle observation; status never repairs trust.

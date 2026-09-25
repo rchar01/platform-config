@@ -1,0 +1,9 @@
+---
+- name: Validate active OpenBao status transport opt-in
+  ansible.builtin.assert:
+    that:
+      - openbao_active_status_via_ssh is boolean
+    fail_msg: Active OpenBao SSH status opt-in must be a strict boolean.
+
+- name: Read active OpenBao status through the fixed entry
+  ansible.builtin.include_tasks: "{{ 'active_ssh.yml' if openbao_active_status_via_ssh else 'main.yml' }}"

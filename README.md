@@ -179,6 +179,11 @@ maintenance and acceptance procedures.
   approval or a matching same-pipeline protected manual CI job. Activation
   verifies staged configuration, CA, SELinux, and firewall state without repair.
   Operator plans stay outside Git in owner-only storage; CI uses restricted artifacts.
+- An optional [active SSH status entry](roles/openbao_status/README.md#ssh-local-active-status)
+  supports SSH-only controllers. Edge activation and smoke use a
+  [fixed RKE2 worker probe](roles/openbao_haproxy/README.md#ssh-worker-probes)
+  for token-free frontend/VIP HTTPS, with pre-existing pinned CA trust and separate
+  management-source policy. These host-network checks do not qualify Pod access.
 - Preserve the reviewed [firewall lifecycle and policy](docs/firewalld.md#haproxy-and-keepalived-lifecycle).
   Disabled firewalld still requires permanent-rule validation but provides no
   host-firewall enforcement; it is not equivalent security. Enabling enforcement
