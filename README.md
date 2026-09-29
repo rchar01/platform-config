@@ -184,6 +184,10 @@ maintenance and acceptance procedures.
   [fixed RKE2 worker probe](roles/openbao_haproxy/README.md#ssh-worker-probes)
   for token-free frontend/VIP HTTPS, with pre-existing pinned CA trust and separate
   management-source policy. These host-network checks do not qualify Pod access.
+- **Worker CA preparation:** fixed CI `openbao-probe-ca-plan/apply` routes
+  [install and verify the public chain](roles/openbao_haproxy/README.md#worker-ca-preparation)
+  on that worker before edge planning, using the existing reviewed-CA action and
+  a zero-change post-check. No manual certificate copying is required.
 - Preserve the reviewed [firewall lifecycle and policy](docs/firewalld.md#haproxy-and-keepalived-lifecycle).
   Disabled firewalld still requires permanent-rule validation but provides no
   host-firewall enforcement; it is not equivalent security. Enabling enforcement

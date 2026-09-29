@@ -1,0 +1,157 @@
+---
+- name: Prepare the public OpenBao CA on exactly one probe worker
+  hosts: rke2_agents
+  gather_facts: false
+  become: true
+  strategy: linear
+  any_errors_fatal: true
+  vars:
+    _openbao_probe_config: "{{ hostvars[(groups['openbao'] | sort | first)] }}"
+    openbao_active_status_via_ssh: "{{ _openbao_probe_config.openbao_active_status_via_ssh }}"
+    openbao_edge_probe_host: "{{ _openbao_probe_config.openbao_edge_probe_host }}"
+    openbao_edge_probe_ca_path: "{{ _openbao_probe_config.openbao_edge_probe_ca_path }}"
+    openbao_edge_management_allowed_sources: "{{ _openbao_probe_config.openbao_edge_management_allowed_sources }}"
+    openbao_tls_ca_src: "{{ _openbao_probe_config.openbao_tls_ca_src }}"
+    openbao_tls_ca_sha256: "{{ _openbao_probe_config.openbao_tls_ca_sha256 }}"
+    openbao_haproxy_client_allowed_sources: "{{ _openbao_probe_config.openbao_haproxy_client_allowed_sources }}"
+    openbao_cluster_members: "{{ _openbao_probe_config.openbao_cluster_members }}"
+    openbao_service_dns: "{{ _openbao_probe_config.openbao_service_dns }}"
+    openbao_service_vip: "{{ _openbao_probe_config.openbao_service_vip }}"
+    openbao_client_port: "{{ _openbao_probe_config.openbao_client_port | default(_openbao_probe_defaults.openbao_client_port) }}"
+  tasks:
+    - name: Resolve optional OpenBao defaults without role convergence
+      ansible.builtin.include_vars:
+        file: ../roles/openbao/defaults/main.yml
+        name: _openbao_probe_defaults
+
+    - name: Require one literal worker and the complete OpenBao declaration cohort
+      ansible.builtin.assert:
+        that:
+          - groups.get('openbao', []) | length == 3
+          - ansible_play_hosts_all == [inventory_hostname]
+          - ansible_limit | default('') == inventory_hostname
+          - inventory_hostname == openbao_edge_probe_host
+          - inventory_hostname in groups.get('rke2_cluster', [])
+          - inventory_hostname not in groups.get('rke2_servers', [])
+          - inventory_hostname not in groups['openbao']
+          - ansible_connection | default('ssh') in ['ssh', 'ansible.builtin.ssh']
+          - openbao_active_status_via_ssh is sameas true
+          - openbao_cluster_members | map(attribute='name') | sort == groups['openbao'] | sort
+          - openbao_edge_probe_ca_path == '/etc/platform-config/openbao-validation-ca.crt'
+          - openbao_tls_ca_sha256 is string
+          - openbao_tls_ca_sha256 is match('^[0-9a-f]{64}$')
+          - lookup('ansible.builtin.env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR') | length > 0
+          - >-
+            openbao_tls_ca_src ==
+            (lookup('ansible.builtin.env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR') | dirname)
+            ~ '/pki/export/ansible/ca/root-ca.crt'
+        fail_msg: Probe CA preparation requires one inventory-selected worker and the fixed reviewed CA inputs.
+
+    - name: Require identical reviewed probe inputs throughout the OpenBao cohort
+      ansible.builtin.assert:
+        that:
+          - hostvars[item].openbao_active_status_via_ssh is sameas true
+          - hostvars[item].openbao_edge_probe_host == openbao_edge_probe_host
+          - hostvars[item].openbao_edge_probe_ca_path == openbao_edge_probe_ca_path
+          - hostvars[item].openbao_tls_ca_src == openbao_tls_ca_src
+          - hostvars[item].openbao_tls_ca_sha256 == openbao_tls_ca_sha256
+          - hostvars[item].openbao_edge_management_allowed_sources == openbao_edge_management_allowed_sources
+          - hostvars[item].openbao_haproxy_client_allowed_sources == openbao_haproxy_client_allowed_sources
+          - hostvars[item].openbao_cluster_members == openbao_cluster_members
+          - hostvars[item].openbao_service_dns == openbao_service_dns
+          - hostvars[item].openbao_service_vip == openbao_service_vip
+          - hostvars[item].openbao_client_port | default(_openbao_probe_defaults.openbao_client_port) == openbao_client_port
+      loop: "{{ groups['openbao'] }}"
+
+    - name: Inspect the worker Python interpreter without convergence
+      ansible.builtin.setup:
+        gather_subset: ['!all', '!min', python]
+      become: false
+      vars:
+        ansible_become: false
+
+    - name: Authenticate the worker management SSH source before writes
+      ansible.builtin.include_tasks: maintenance/tasks/openbao-haproxy-caller-source.yml
+
+    - name: Reject unsafe or conflicting probe CA paths before writes
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import hashlib, json, os, stat, sys
+            def require(condition):
+                if not condition:
+                    raise ValueError('unsafe path')
+
+            try:
+                for directory in ('/etc', '/etc/platform-config'):
+                    try:
+                        info = os.lstat(directory)
+                    except FileNotFoundError:
+                        if directory == '/etc':
+                            raise
+                        continue
+                    require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0)
+                    require(stat.S_IMODE(info.st_mode) == 0o755)
+                path = '/etc/platform-config/openbao-validation-ca.crt'
+                exists = os.path.lexists(path)
+                if exists:
+                    info = os.lstat(path)
+                    require(stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0)
+                    require(info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o644)
+                    require(0 < info.st_size <= 1048576)
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, 'rb') as stream:
+                        require(os.fstat(stream.fileno()) == info)
+                        content = stream.read(1048577)
+                        after = os.fstat(stream.fileno())
+                    # Reading may change atime; compare the security-relevant identity.
+                    fields = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid', 'st_nlink',
+                              'st_size', 'st_mtime_ns', 'st_ctime_ns')
+                    for observed in (after, os.lstat(path)):
+                        require(all(getattr(observed, key) == getattr(info, key) for key in fields))
+                    require(len(content) == info.st_size)
+                    require(hashlib.sha256(content).hexdigest() == sys.argv[1])
+                print(json.dumps({'exists': exists}))
+            except (OSError, ValueError):
+                sys.exit('Probe CA path is unsafe or conflicts with the reviewed input; no repair is permitted.')
+          - "{{ openbao_tls_ca_sha256 }}"
+      become: false
+      vars:
+        ansible_become: false
+      changed_when: false
+      check_mode: false
+      register: _openbao_probe_ca_target
+
+    # The existing action authenticates the protected controller descriptor even
+    # when the target directory is absent. Do this before creating that directory.
+    - name: Authenticate the reviewed CA source without writing
+      platform_pki_reviewed_ca:
+        source: "{{ openbao_tls_ca_src }}"
+        sha256: "{{ openbao_tls_ca_sha256 }}"
+        dest: /etc/platform-config/openbao-validation-ca.crt
+        mode: '0644'
+      check_mode: true
+      changed_when: false
+
+    - name: Create only the dedicated probe CA directory
+      ansible.builtin.file:
+        path: /etc/platform-config
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install only the exact public probe CA chain
+      platform_pki_reviewed_ca:
+        source: "{{ openbao_tls_ca_src }}"
+        sha256: "{{ openbao_tls_ca_sha256 }}"
+        dest: /etc/platform-config/openbao-validation-ca.crt
+        mode: '0644'
+
+    - name: Verify installed CA and native worker prerequisites through the shared read-only chain
+      ansible.builtin.include_tasks: tasks/openbao-edge-probe.yml
+      # A fresh plan predicts installation; it cannot authenticate an absent CA.
+      # Normal apply and every installed replay/post-check run the real verifier.
+      when: not ansible_check_mode or (_openbao_probe_ca_target.stdout | from_json).exists

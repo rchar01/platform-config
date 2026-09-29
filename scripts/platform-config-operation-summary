@@ -15,6 +15,11 @@ from typing import Any
 
 
 OPERATIONS = {
+    "openbao-probe-ca-plan": ("inventory", "connectivity", "openbao-probe-ca-check"),
+    "openbao-probe-ca-apply": (
+        "inventory", "connectivity", "openbao-probe-ca-check",
+        "openbao-probe-ca-apply", "openbao-probe-ca-post-check",
+    ),
     "openbao-pki-prepare-plan": ("inventory", "connectivity", "openbao-initial-preflight"),
     "openbao-pki-prepare": (
         "inventory", "connectivity", "openbao-initial-preflight", "openbao-pki-prepare",
@@ -196,6 +201,7 @@ OPERATIONS = {
 }
 COUNTERS = ("ok", "changed", "failures", "unreachable", "skipped", "rescued", "ignored")
 OPENBAO_STORAGE_OPERATIONS = frozenset({"openbao-storage-check", "openbao-storage-apply"})
+OPENBAO_PROBE_CA_OPERATIONS = frozenset({"openbao-probe-ca-plan", "openbao-probe-ca-apply"})
 OPENBAO_OPERATIONS = frozenset(
     name for name in OPERATIONS if name.startswith("openbao-") and name not in OPENBAO_STORAGE_OPERATIONS
 )
@@ -217,12 +223,13 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
     {
         "openbao-initial-preflight",
+        "openbao-probe-ca-post-check",
         "openbao-pki-prepare-idempotence",
         "openbao-pki-prepare-post-check",
         "openbao-pki-install-idempotence",
@@ -508,7 +515,7 @@ def validate_target_keys(values: dict[str, Any], hostvars: dict[str, Any], selec
 
 
 def validate_openbao_active_transport(inventory: dict[str, Any], selected: set[str], path: Path) -> None:
-    # The worker is a delegation destination outside --limit, never a summary VM.
+    # Active routes delegate to the worker; probe CA preparation targets it directly.
     if len(selected) != 3:
         raise SummaryError
     metadata = inventory.get("_meta", {})
@@ -557,6 +564,34 @@ def validate_openbao_active_transport(inventory: dict[str, Any], selected: set[s
         if len({(hostvars[host].get("ansible_host", host), hostvars[host].get("ansible_port", 22))
                 for host in scope}) != len(scope):
             raise SummaryError
+
+
+def openbao_probe_ca_host(inventory: dict[str, Any], path: Path) -> str:
+    selected = group_hosts(inventory, "openbao")
+    validate_openbao_active_transport(inventory, selected, path)
+    hostvars = inventory["_meta"]["hostvars"]
+    canonical = hostvars[sorted(selected)[0]]
+    probe = canonical.get("openbao_edge_probe_host", "")
+    if not probe or probe in group_hosts(inventory, "rke2_servers"):
+        raise SummaryError
+    for host in selected:
+        values = hostvars[host]
+        members = values.get("openbao_cluster_members")
+        if (values.get("openbao_active_status_via_ssh") is not True
+                or not isinstance(members, list) or len(members) != 3
+                or any(not isinstance(member, dict) or not isinstance(member.get("name"), str)
+                       for member in members)
+                or sorted(member["name"] for member in members) != sorted(selected)
+                or members != canonical.get("openbao_cluster_members")
+                or values.get("openbao_edge_probe_ca_path") != "/etc/platform-config/openbao-validation-ca.crt"
+                or not isinstance(values.get("openbao_tls_ca_sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", values["openbao_tls_ca_sha256"]) is None
+                or values["openbao_tls_ca_sha256"] != canonical.get("openbao_tls_ca_sha256")
+                or not isinstance(values.get("openbao_tls_ca_src"), str)
+                or not values["openbao_tls_ca_src"].strip()
+                or values["openbao_tls_ca_src"] != canonical.get("openbao_tls_ca_src")):
+            raise SummaryError
+    return probe
 
 
 def command_hosts(args: argparse.Namespace) -> None:
@@ -633,6 +668,11 @@ def command_hosts(args: argparse.Namespace) -> None:
                         "role": "server" if node in servers else "agent"})
     elif node is not None and operation not in OPENBAO_PKI_OPERATIONS:
         raise SummaryError
+    elif operation in OPENBAO_PROBE_CA_OPERATIONS:
+        if getattr(args, "controller_vars", None) is None:
+            raise SummaryError
+        probe = openbao_probe_ca_host(inventory, args.controller_vars)
+        records.append({"schema": 1, "kind": "host", "host": probe, "role": "openbao-probe"})
     elif operation in REGISTRY_OPERATIONS:
         registry = group_hosts(inventory, "registry")
         clients = group_hosts(inventory, "registry_clients")
@@ -819,6 +859,8 @@ def parse_records(path: Path) -> tuple[str, tuple[str, ...], dict[str, str], lis
         allowed_roles = {"openbao-storage"} if operation in OPENBAO_STORAGE_OPERATIONS else {"server", "agent", "openbao", "N/A"}
         if operation in REGISTRY_OPERATIONS:
             allowed_roles = {"registry", "registry-client"}
+        if operation in OPENBAO_PROBE_CA_OPERATIONS:
+            allowed_roles = {"openbao-probe"}
         if role not in allowed_roles or host in hosts:
             raise SummaryError
         hosts[host] = role
@@ -832,6 +874,14 @@ def command_registry_limit(args: argparse.Namespace) -> None:
     # The launcher calls this only after successful inventory evidence gating.
     # In particular, PKI receives the canonical hostname, never a group alias.
     print(",".join(sorted(hosts)))
+
+
+def command_openbao_probe_limit(args: argparse.Namespace) -> None:
+    operation, _, hosts, _ = parse_records(args.input)
+    if operation not in OPENBAO_PROBE_CA_OPERATIONS or len(hosts) != 1:
+        raise SummaryError
+    # Inventory evidence has already authenticated this literal worker.
+    print(next(iter(hosts)))
 
 
 def applicable(role: str, phase: str) -> bool:
@@ -982,7 +1032,7 @@ def command_render(args: argparse.Namespace) -> int:
                     if (
                         recap["failures"] > 0
                         or recap["unreachable"] > 0
-                        or (operation in ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS and recap["ok"] == 0)
+                        or (operation in ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)
@@ -1025,7 +1075,7 @@ def command_render(args: argparse.Namespace) -> int:
         bool(hosts)
         and not invalid
         and args.status == 0
-        and (operation not in OPENBAO_OPERATIONS or len(hosts) == (1 if operation in OPENBAO_PKI_OPERATIONS else 3))
+        and (operation not in OPENBAO_OPERATIONS or len(hosts) == (1 if operation in OPENBAO_PKI_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS else 3))
         and (operation != "storage-apply" or len(hosts) == 1)
         and (operation not in OPENBAO_STORAGE_OPERATIONS or len(hosts) == 1)
         and (not any(phase.startswith("rke2-deployment-runners-") for phase in phases)
@@ -1106,6 +1156,8 @@ def parser() -> argparse.ArgumentParser:
     transport.add_argument("--output", required=True, type=Path)
     registry_limit = subparsers.add_parser("registry-limit", add_help=False)
     registry_limit.add_argument("--input", required=True, type=Path)
+    probe_limit = subparsers.add_parser("openbao-probe-limit", add_help=False)
+    probe_limit.add_argument("--input", required=True, type=Path)
     phase = subparsers.add_parser("phase", add_help=False)
     phase.add_argument("--output", required=True, type=Path)
     phase.add_argument("--phase", required=True)
@@ -1131,6 +1183,8 @@ def main() -> int:
             command_transport_controller_vars(args)
         elif args.command == "registry-limit":
             command_registry_limit(args)
+        elif args.command == "openbao-probe-limit":
+            command_openbao_probe_limit(args)
         elif args.command == "phase":
             command_phase(args)
         elif args.command == "render":

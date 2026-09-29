@@ -140,6 +140,41 @@ status phases, but does not migrate those maintenance playbooks. Shared smoke
 rejects this opt-in in failover mode. These are host-origin probes, not Kubernetes
 API or Pod checks; future workload acceptance remains separate.
 
+### Worker CA Preparation
+
+The separate CI-only `openbao-probe-ca-plan` / `openbao-probe-ca-apply` routes
+prepare the application CA before edge planning. Set
+`openbao_edge_probe_ca_path: /etc/platform-config/openbao-validation-ca.crt`
+on the complete OpenBao cohort. The launcher derives one literal worker from
+`openbao_edge_probe_host`, validates the cohort and transport before connecting,
+and reports only that worker as the operation target. No node/path CLI overrides
+are accepted.
+
+The `platform-ci` `openbao-probe-ca` selector reuses `openbao-operations`: an
+automatic plan followed by a blocking manual apply under the shared writer lock.
+Use a separate GitLab environment with SSH bundle/known hosts,
+`PLATFORM_CI_CONFIG_SOURCE_CA` and `PLATFORM_CI_OPENBAO_VALIDATION_CA` Files;
+do not deliver a status token to that environment. Source trust remains separate
+from service trust. The existing protected controller CA path and inventory
+`openbao_tls_ca_sha256` authenticate exact bytes through `platform_pki_reviewed_ca`.
+
+Preparation permits only an absent destination or exact root-owned `0644`
+single-link regular file, and an absent or exact root-owned `0755` parent.
+Unsafe paths, metadata or different retained bytes fail without repair.
+Source authentication and the worker's management SSH-source guard precede
+directory/file creation. Apply repeats the fresh check, installs only the public
+chain and verifies it through the existing read-only worker probe; a final
+check must report zero changes with complete worker evidence. A fresh plan can
+predict installation but cannot validate the absent worker CA. Installed replay
+and post-check run the full worker CA/tool/interface/source verifier.
+
+No CA key, status token, system trust refresh, package installation, service
+action or endpoint request is involved. A failed final prerequisite check may
+leave the installed public CA; exact replay is supported, conflicting state is
+not repaired. Exclude concurrent preparation, edge operations and out-of-band
+edits to these paths. Later activation/smoke independently qualify strict endpoint
+TLS; preparation alone is not endpoint or Kubernetes Pod acceptance.
+
 ## Staged Artifact and Activation Checks
 
 Activation selects `activation_enable.yml`, not ordinary role convergence. It

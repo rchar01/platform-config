@@ -377,6 +377,18 @@
   No Pod-path or live activation qualification follows from offline tests. See
   `roles/openbao_status/README.md` and `roles/openbao_haproxy/README.md`.
 
+- `openbao-probe-ca-plan/apply` are separate CI-only worker preparation routes.
+  Derive one literal disjoint RKE2 worker from the complete OpenBao declarations;
+  snapshot transport JSON before inventory and gate every worker-only phase on
+  complete evidence. Reuse `platform_pki_reviewed_ca` for the fixed root-owned
+  `0644` `/etc/platform-config/openbao-validation-ca.crt` and protected controller
+  source/SHA; reject unsafe or conflicting existing state before writes. Apply
+  requires fresh check, install, shared read-only worker verification and a
+  zero-change post-check. No status token, global trust update, packages or service
+  actions. Keep edge planning/activation/smoke read-only with respect to probe
+  preparation; exclude concurrent operations and out-of-band path changes. See
+  `roles/openbao_haproxy/README.md#worker-ca-preparation`.
+
 - The four CI-only `openbao-host-plan/apply` and `openbao-stage-plan/apply`
   routes select the exact canonical three-host Rocky cohort, disjoint from
   `openbao_storage` and other service groups; `container_hosts` membership is not

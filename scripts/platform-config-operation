@@ -6,6 +6,7 @@ usage() {
     'Usage: platform-config-operation OPERATION --inventory PATH --controller-vars PATH [--plan PATH] [--node HOST (storage or OpenBao PKI routes only)]' \
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
+    'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
     'CI-only initial OpenBao deployment: openbao-pki-prepare-plan, openbao-pki-prepare, openbao-pki-request-plan, openbao-pki-request, openbao-pki-install-plan, openbao-pki-install, openbao-pki-test-plan, openbao-pki-test, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
     'Fixed operations: storage-check, storage-apply, openbao-storage-check, openbao-storage-apply, rke2-host-aliases-plan, rke2-host-aliases-apply, rke2-bootstrap-plan, rke2-converge-plan, rke2-bootstrap, rke2-deploy, rke2-deployment-runners-smoke, openbao-status, openbao-restart-plan, openbao-restart, openbao-converge-plan, openbao-deploy, openbao-haproxy-plan, openbao-haproxy-activate, openbao-keepalived-plan, openbao-keepalived-activate, openbao-smoke, openbao-vip-smoke, openbao-haproxy-failover-plan, openbao-haproxy-failover, openbao-haproxy-failover-recover' >&2
 }
@@ -86,6 +87,7 @@ shift
 case "$operation" in
   openbao-pki-prepare-plan | openbao-pki-prepare | openbao-pki-request-plan | openbao-pki-request | openbao-pki-activate-plan | openbao-pki-activate | openbao-pki-install-plan | openbao-pki-install | openbao-pki-test-plan | openbao-pki-test | openbao-bootstrap-start | openbao-bootstrap-complete-plan | openbao-bootstrap-complete) ;;
   openbao-host-plan | openbao-host-apply | openbao-stage-plan | openbao-stage-apply) ;;
+  openbao-probe-ca-plan | openbao-probe-ca-apply) ;;
   registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
   rke2-host-aliases-plan | rke2-host-aliases-apply) ;;
@@ -237,6 +239,10 @@ openbao_preparation=false
 openbao_initial=false
 openbao_active=false
 case "$operation" in
+  openbao-probe-ca-plan | openbao-probe-ca-apply)
+    [[ ${CI:-} == true ]] || fail "OpenBao probe CA routes require the CI lane"
+    openbao_active=true
+    ;;
   openbao-status | openbao-haproxy-plan | openbao-haproxy-activate | openbao-keepalived-plan | openbao-keepalived-activate | openbao-smoke | openbao-vip-smoke)
     openbao_active=true
     ;;
@@ -463,6 +469,20 @@ case "$operation" in
 esac
 
 case "$operation" in
+  openbao-probe-ca-plan | openbao-probe-ca-apply)
+    require_phase_evidence inventory
+    probe_limit=$("$summary_tool" openbao-probe-limit --input "$summary_events")
+    ping_group connectivity "$probe_limit"
+    require_phase_evidence connectivity
+    run_playbook openbao-probe-ca-check playbooks/openbao-probe-ca.yml "$probe_limit" --check --diff
+    require_phase_evidence openbao-probe-ca-check
+    if [[ $operation == openbao-probe-ca-apply ]]; then
+      run_playbook openbao-probe-ca-apply playbooks/openbao-probe-ca.yml "$probe_limit"
+      require_phase_evidence openbao-probe-ca-apply
+      run_playbook openbao-probe-ca-post-check playbooks/openbao-probe-ca.yml "$probe_limit" --check --diff
+      require_phase_evidence openbao-probe-ca-post-check
+    fi
+    ;;
   openbao-pki-* | openbao-bootstrap-*)
     require_phase_evidence inventory
     openbao_limit=${node:-openbao}
