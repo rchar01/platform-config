@@ -23,6 +23,9 @@ class ActionModule(ActionBase):
         assert self._play_context.connection == 'ansible.builtin.ssh'
         assert not self._play_context.become
         fault = task_vars.get('edge_test_fault', '')
+        if fault == 'execution':
+            return dict(changed=False, rc=1, stdout='PRIVATE-STDOUT-MARKER',
+                        stderr='PRIVATE-STDERR-MARKER', failed=True)
         prelude = r"""
 import json, os, shutil, subprocess, sys, types
 fault = FAULT
@@ -53,6 +56,8 @@ sys.addaudithook(readonly)
         environment = dict(os.environ, SSH_CONNECTION='198.51.100.65 45678 192.0.2.41 2222')
         if fault == 'peer':
             environment['SSH_CONNECTION'] = '203.0.113.1 45678 192.0.2.41 2222'
+        elif fault == 'ssh-context':
+            environment.pop('SSH_CONNECTION', None)
         result = subprocess.run([sys.executable, '-c', prelude + self._task.args['argv'][2]],
                                 input=self._task.args['stdin'], text=True, capture_output=True,
                                 timeout=10, env=environment)
@@ -160,6 +165,31 @@ def test_rolling_and_active_check_keep_the_controller_status_entry(repo_root):
     assert len(main) == 1
     assert main[0]['ansible.builtin.include_tasks'] == 'status.yml'
     assert main[0]['vars']['_openbao_status_via_ssh'] is False
+
+
+@pytest.mark.parametrize(('fault', 'reason'), [
+    ('ssh-context', 'ssh-context'), ('tool', 'tools'), ('execution', 'execution'),
+])
+def test_probe_failure_reports_only_allowlisted_reason(repo_root, tmp_path, command_runner, fault, reason):
+    stage_probe(repo_root, tmp_path)
+    variables = dict(probe_vars(tmp_path), edge_test_fault=fault, ansible_connection='local')
+    data = {'all': {'children': {'openbao': {'vars': variables, 'hosts': dict.fromkeys(HOSTS, {})}}}}
+    worker_inventory(data)
+    inventory = tmp_path / 'inventory.yml'
+    inventory.write_text(yaml.safe_dump(data))
+    playbook = tmp_path / 'failure.yml'
+    playbook.write_text(yaml.safe_dump([dict(hosts='bao-1', gather_facts=False, tasks=[
+        {'ansible.builtin.include_tasks': str(tmp_path / TASKS)},
+        {'ansible.builtin.fail': {'msg': 'UNREACHABLE-SUCCESS-MARKER'}},
+    ])]))
+    result = command_runner.run(['ansible-playbook', '-i', inventory, playbook, '--check'], environment={
+        'ANSIBLE_ACTION_PLUGINS': str(tmp_path / 'action_plugins'),
+    })
+    result.assert_failure()
+    assert f'reason: {reason}' in result.stdout, result.diagnostics()
+    for hidden in ('PRIVATE-STDOUT-MARKER', 'PRIVATE-STDERR-MARKER',
+                   'UNREACHABLE-SUCCESS-MARKER', '198.51.100.65', 'ca_metadata'):
+        assert hidden not in result.stdout
 
 
 @pytest.mark.parametrize('check', [False, True])

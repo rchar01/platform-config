@@ -175,6 +175,13 @@ not repaired. Exclude concurrent preparation, edge operations and out-of-band
 edits to these paths. Later activation/smoke independently qualify strict endpoint
 TLS; preparation alone is not endpoint or Kubernetes Pod acceptance.
 
+Native worker prerequisite failures expose only a fixed reason category:
+`input`, `source-policy`, `ssh-context`, `management-source`, `tools`,
+`interface`, or `ca-integrity`. Unexpected command failures report `execution`.
+The command result and successful observations remain protected by `no_log`;
+raw remote output is never included in the public failure message. These reasons
+identify a failed check, not a diagnosis or authorization to bypass it.
+
 ## Staged Artifact and Activation Checks
 
 Activation selects `activation_enable.yml`, not ordinary role convergence. It

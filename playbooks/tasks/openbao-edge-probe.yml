@@ -139,28 +139,35 @@
                     networks.append(ipaddress.IPv4Network(value))
                 require(any(address in network for network in networks))
 
+            reason = "input"
             try:
                 data = json.load(sys.stdin)
                 require(isinstance(data["source"], str))
                 source = ipaddress.IPv4Address(data["source"])
                 require(not (source.is_loopback or source.is_multicast or source.is_unspecified))
+                reason = "source-policy"
                 allowed(source, data["client_sources"])
+                reason = "ssh-context"
                 peer, peer_port, destination, port = os.environ["SSH_CONNECTION"].split()
                 peer, destination = ipaddress.IPv4Address(peer), ipaddress.IPv4Address(destination)
                 for value in (peer_port, port):
                     require(value.isascii() and value.isdecimal() and 1 <= int(value) <= 65535)
                 require(int(port) == int(data["ssh_port"]))
+                reason = "management-source"
                 allowed(peer, data["management_sources"])
+                reason = "tools"
                 tools = {name: shutil.which(name) for name in ("curl", "ip", "getent")}
                 require(all(tools.values()))
                 version = subprocess.run([tools["curl"], "--disable", "--version"],
                                          check=True, capture_output=True, text=True, timeout=5).stdout
                 require("https" in version.split() and "SSL" in version.split())
+                reason = "interface"
                 addresses = json.loads(subprocess.run([tools["ip"], "-j", "-4", "address", "show"],
                                        check=True, capture_output=True, text=True, timeout=5).stdout)
                 interfaces = sorted({entry["ifname"] for entry in addresses for addr in entry["addr_info"]
                                      if addr.get("family") == "inet" and addr.get("local") == str(source)})
                 require(len(interfaces) == 1)
+                reason = "ca-integrity"
                 path = data["ca_path"]
                 require(os.path.realpath(path) == path)
                 fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -182,7 +189,7 @@
                                       ssh_peer=str(peer), ssh_destination=str(destination), ssh_port=int(port),
                                       ca_metadata=metadata, tools=tools, curl_version=version), sort_keys=True))
             except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-                sys.exit("OpenBao worker probe prerequisites could not be qualified.")
+                sys.exit(reason)
         stdin: "{{ _openbao_edge_probe_input | to_json }}"
       delegate_to: "{{ openbao_edge_probe_host | default('localhost', true) }}"
       become: false
@@ -193,8 +200,23 @@
         ansible_ssh_pipelining: true
       changed_when: false
       check_mode: false
+      failed_when: false
       register: _openbao_edge_worker_probe
       no_log: true
+
+    - name: Require qualified OpenBao worker probe prerequisites
+      ansible.builtin.assert:
+        that:
+          - not (_openbao_edge_worker_probe.skipped | default(false))
+          - _openbao_edge_worker_probe.rc | default(-1) == 0
+        quiet: true
+        # Never interpolate arbitrary remote stderr or the protected observations.
+        fail_msg: >-
+          OpenBao worker probe prerequisites failed (reason:
+          {{ _probe_reason if _probe_reason in ['input', 'source-policy', 'ssh-context',
+             'management-source', 'tools', 'interface', 'ca-integrity'] else 'execution' }}).
+      vars:
+        _probe_reason: "{{ _openbao_edge_worker_probe.stderr | default('') | trim }}"
 
     - name: Select authenticated fixed worker probe inputs
       ansible.builtin.set_fact:
