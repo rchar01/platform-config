@@ -40,7 +40,7 @@ def virtual_realpath(path, *a, **kw):
     result = realpath(mapped(path), *a, **kw)
     return result[len(root):] if result.startswith(root + '/etc') else result
 os.path.realpath = virtual_realpath
-shutil.which = lambda name: '/usr/bin/' + name
+shutil.which = lambda name, path=None: '/usr/bin/' + name
 def native(argv, **kwargs):
     if argv == ['/usr/bin/curl', '--disable', '--version']:
         output = 'curl fixture\nProtocols: http https\nFeatures: SSL\n'

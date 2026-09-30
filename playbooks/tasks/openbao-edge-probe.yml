@@ -156,10 +156,14 @@
                 reason = "management-source"
                 allowed(peer, data["management_sources"])
                 reason = "tools"
-                tools = {name: shutil.which(name) for name in ("curl", "ip", "getent")}
+                # Native SSH may omit sbin; resolve only standard system tools.
+                tools = {name: shutil.which(name, path="/usr/bin:/usr/sbin:/bin:/sbin")
+                         for name in ("curl", "ip", "getent")}
                 require(all(tools.values()))
+                reason = "curl-execution"
                 version = subprocess.run([tools["curl"], "--disable", "--version"],
                                          check=True, capture_output=True, text=True, timeout=5).stdout
+                reason = "curl-capability"
                 require("https" in version.split() and "SSL" in version.split())
                 reason = "interface"
                 addresses = json.loads(subprocess.run([tools["ip"], "-j", "-4", "address", "show"],
@@ -214,7 +218,8 @@
         fail_msg: >-
           OpenBao worker probe prerequisites failed (reason:
           {{ _probe_reason if _probe_reason in ['input', 'source-policy', 'ssh-context',
-             'management-source', 'tools', 'interface', 'ca-integrity'] else 'execution' }}).
+             'management-source', 'tools', 'curl-execution', 'curl-capability',
+             'interface', 'ca-integrity'] else 'execution' }}).
       vars:
         _probe_reason: "{{ _openbao_edge_worker_probe.stderr | default('') | trim }}"
 

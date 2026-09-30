@@ -29,6 +29,7 @@ class ActionModule(ActionBase):
         prelude = r"""
 import json, os, shutil, subprocess, sys, types
 fault = FAULT
+system_root = SYSTEM_ROOT
 fstat, lstat = os.fstat, os.lstat
 def owned(info):
     values = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
@@ -36,11 +37,21 @@ def owned(info):
     return types.SimpleNamespace(**values)
 os.fstat = lambda fd: owned(fstat(fd))
 os.lstat = lambda path: owned(lstat(path))
-shutil.which = lambda name: None if fault == 'tool' and name == 'curl' else '/usr/bin/' + name
+native_which = shutil.which
+def which(name, path=None):
+    if fault == 'short-path':
+        # Translate only system directories; use real executable discovery.
+        search = path if path is not None else os.environ['PATH']
+        return native_which(name, path=':'.join(system_root + part for part in search.split(':')))
+    return None if fault == 'tool' and name == 'curl' else '/usr/bin/' + name
+shutil.which = which
 def native(argv, **kwargs):
-    if argv == ['/usr/bin/curl', '--disable', '--version']:
-        output = 'curl fixture\nProtocols: http https\nFeatures: SSL\n'
-    elif argv == ['/usr/bin/ip', '-j', '-4', 'address', 'show']:
+    if os.path.basename(argv[0]) == 'curl' and argv[1:] == ['--disable', '--version']:
+        if fault == 'curl-execution':
+            raise subprocess.CalledProcessError(1, argv, stderr='PRIVATE-STDERR-MARKER')
+        output = ('curl fixture\nProtocols: http\nFeatures: SSL\n' if fault == 'curl-capability'
+                  else 'curl fixture\nProtocols: http https\nFeatures: SSL\n')
+    elif os.path.basename(argv[0]) == 'ip' and argv[1:] == ['-j', '-4', 'address', 'show']:
         output = json.dumps([{'ifname': 'eth0', 'addr_info': [
             {'family': 'inet', 'local': '192.0.2.90' if fault == 'address' else '192.0.2.40'}]}])
     else:
@@ -52,12 +63,14 @@ def readonly(event, args):
         assert not args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC), args
     assert event not in ('os.chmod', 'os.chown', 'os.remove', 'os.rename', 'os.mkdir'), event
 sys.addaudithook(readonly)
-""".replace('FAULT', repr(fault))
+""".replace('FAULT', repr(fault)).replace('SYSTEM_ROOT', repr(task_vars.get('edge_test_system_root', '')))
         environment = dict(os.environ, SSH_CONNECTION='198.51.100.65 45678 192.0.2.41 2222')
         if fault == 'peer':
             environment['SSH_CONNECTION'] = '203.0.113.1 45678 192.0.2.41 2222'
         elif fault == 'ssh-context':
             environment.pop('SSH_CONNECTION', None)
+        elif fault == 'short-path':
+            environment['PATH'] = '/usr/bin:/bin'
         result = subprocess.run([sys.executable, '-c', prelude + self._task.args['argv'][2]],
                                 input=self._task.args['stdin'], text=True, capture_output=True,
                                 timeout=10, env=environment)
@@ -102,6 +115,13 @@ def worker_inventory(data):
 def test_probe_facts_reach_every_host_and_survive_the_next_play(repo_root, tmp_path, command_runner):
     stage_probe(repo_root, tmp_path)
     variables = probe_vars(tmp_path)
+    system = tmp_path / 'system'
+    for tool, directory in (('curl', 'usr/bin'), ('getent', 'usr/bin'), ('ip', 'usr/sbin')):
+        path = system / directory / tool
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!/bin/sh\nexit 0\n')
+        path.chmod(0o755)
+    variables.update(edge_test_fault='short-path', edge_test_system_root=str(system))
     data = {'all': {'vars': {'ansible_connection': 'local'}, 'children': {
         'openbao': {'vars': variables, 'hosts': dict.fromkeys(HOSTS, {})},
     }}}
@@ -123,6 +143,7 @@ def test_probe_facts_reach_every_host_and_survive_the_next_play(repo_root, tmp_p
             'openbao_edge_probe_observation.ssh_port == 2222',
             'openbao_edge_probe_observation.ca_sha256 == openbao_tls_ca_sha256',
             'openbao_edge_probe_observation.ca_metadata.st_uid == 0',
+            "openbao_edge_probe_observation.tools.ip == edge_test_system_root ~ '/usr/sbin/ip'",
             'openbao_edge_probe_observation.topology.members == openbao_cluster_members',
             'openbao_edge_probe_observation == hostvars[groups["openbao"][0]].openbao_edge_probe_observation',
         ]}},
@@ -169,6 +190,7 @@ def test_rolling_and_active_check_keep_the_controller_status_entry(repo_root):
 
 @pytest.mark.parametrize(('fault', 'reason'), [
     ('ssh-context', 'ssh-context'), ('tool', 'tools'), ('execution', 'execution'),
+    ('curl-execution', 'curl-execution'), ('curl-capability', 'curl-capability'),
 ])
 def test_probe_failure_reports_only_allowlisted_reason(repo_root, tmp_path, command_runner, fault, reason):
     stage_probe(repo_root, tmp_path)

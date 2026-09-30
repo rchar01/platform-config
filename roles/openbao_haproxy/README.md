@@ -177,7 +177,11 @@ TLS; preparation alone is not endpoint or Kubernetes Pod acceptance.
 
 Native worker prerequisite failures expose only a fixed reason category:
 `input`, `source-policy`, `ssh-context`, `management-source`, `tools`,
-`interface`, or `ca-integrity`. Unexpected command failures report `execution`.
+`curl-execution`, `curl-capability`, `interface`, or `ca-integrity`.
+Tool discovery uses only `/usr/bin:/usr/sbin:/bin:/sbin`, independently of the
+non-interactive SSH `PATH`, and invokes resolved absolute paths. `tools` means
+a required executable was not found; curl invocation and HTTPS/SSL capability
+checks have their own categories. Unexpected command failures report `execution`.
 The command result and successful observations remain protected by `no_log`;
 raw remote output is never included in the public failure message. These reasons
 identify a failed check, not a diagnosis or authorization to bypass it.
