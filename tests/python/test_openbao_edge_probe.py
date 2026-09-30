@@ -47,11 +47,15 @@ def which(name, path=None):
 shutil.which = which
 def native(argv, **kwargs):
     if os.path.basename(argv[0]) == 'curl' and argv[1:] == ['--disable', '--version']:
+        assert kwargs['timeout'] == 60
+        if fault == 'curl-timeout':
+            raise subprocess.TimeoutExpired(argv, 60, output='PRIVATE-STDOUT-MARKER', stderr='PRIVATE-STDERR-MARKER')
         if fault == 'curl-execution':
             raise subprocess.CalledProcessError(1, argv, stderr='PRIVATE-STDERR-MARKER')
         output = ('curl fixture\nProtocols: http\nFeatures: SSL\n' if fault == 'curl-capability'
                   else 'curl fixture\nProtocols: http https\nFeatures: SSL\n')
     elif os.path.basename(argv[0]) == 'ip' and argv[1:] == ['-j', '-4', 'address', 'show']:
+        assert kwargs['timeout'] == 5
         output = json.dumps([{'ifname': 'eth0', 'addr_info': [
             {'family': 'inet', 'local': '192.0.2.90' if fault == 'address' else '192.0.2.40'}]}])
     else:
@@ -191,6 +195,7 @@ def test_rolling_and_active_check_keep_the_controller_status_entry(repo_root):
 @pytest.mark.parametrize(('fault', 'reason'), [
     ('ssh-context', 'ssh-context'), ('tool', 'tools'), ('execution', 'execution'),
     ('curl-execution', 'curl-execution'), ('curl-capability', 'curl-capability'),
+    ('curl-timeout', 'curl-timeout'),
 ])
 def test_probe_failure_reports_only_allowlisted_reason(repo_root, tmp_path, command_runner, fault, reason):
     stage_probe(repo_root, tmp_path)
