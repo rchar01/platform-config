@@ -45,6 +45,7 @@
         url_username: "{{ zot_registry_smoke_username | default(omit) }}"
         url_password: "{{ zot_registry_smoke_password | default(omit) }}"
         force_basic_auth: "{{ zot_registry_smoke_username is defined }}"
+        follow_redirects: none
         status_code: "{{ zot_registry_smoke_effective_status_codes }}"
       register: zot_registry_smoke_api
 
@@ -130,6 +131,7 @@
         url_username: "{{ zot_registry_smoke_username | default(omit) }}"
         url_password: "{{ zot_registry_smoke_password | default(omit) }}"
         force_basic_auth: "{{ zot_registry_smoke_username is defined }}"
+        follow_redirects: none
         status_code: 200
       when: zot_registry_ui_enabled | default(false) | bool
 
@@ -178,16 +180,37 @@
         url_username: "{{ zot_registry_smoke_username | default(omit) }}"
         url_password: "{{ zot_registry_smoke_password | default(omit) }}"
         force_basic_auth: "{{ zot_registry_smoke_username is defined }}"
+        follow_redirects: none
         status_code: 202
       register: zot_registry_smoke_config_upload
+
+    - name: Require same-origin HTTPS OCI upload location
+      ansible.builtin.assert:
+        that:
+          - zot_registry_smoke_config_upload.location is defined
+          - zot_registry_smoke_config_upload.location is string
+          - zot_registry_smoke_config_upload.location is not search('[\\x00-\\x1f\\x7f\\\\]')
+          - zot_registry_smoke_config_upload.location | urlsplit('fragment') == ''
+          - >-
+            (zot_registry_smoke_config_upload.location.startswith('/')
+             and not zot_registry_smoke_config_upload.location.startswith('//'))
+            or
+            (zot_registry_smoke_config_upload.location | urlsplit('scheme') == 'https'
+             and zot_registry_smoke_config_upload.location | urlsplit('username') | default('', true) == ''
+             and zot_registry_smoke_config_upload.location | urlsplit('password') | default('', true) == ''
+             and zot_registry_smoke_config_upload.location | urlsplit('hostname') | lower
+                 == zot_registry_smoke_base_url | urlsplit('hostname') | lower
+             and (zot_registry_smoke_config_upload.location | urlsplit('port') | default(443, true) | int)
+                 == (zot_registry_smoke_base_url | urlsplit('port') | default(443, true) | int))
+        fail_msg: Zot returned an unsafe OCI upload location.
 
     - name: Build OCI config blob upload URL
       ansible.builtin.set_fact:
         zot_registry_smoke_config_upload_url: >-
           {{
-            zot_registry_smoke_config_upload.location
-            if zot_registry_smoke_config_upload.location is match('^https?://')
-            else zot_registry_smoke_base_url ~ zot_registry_smoke_config_upload.location
+            zot_registry_smoke_base_url ~ zot_registry_smoke_config_upload.location
+            if zot_registry_smoke_config_upload.location.startswith('/')
+            else zot_registry_smoke_config_upload.location
           }}
 
     - name: Push OCI config blob
@@ -199,6 +222,7 @@
         url_username: "{{ zot_registry_smoke_username | default(omit) }}"
         url_password: "{{ zot_registry_smoke_password | default(omit) }}"
         force_basic_auth: "{{ zot_registry_smoke_username is defined }}"
+        follow_redirects: none
         status_code: 201
 
     - name: Push OCI smoke manifest
@@ -212,6 +236,7 @@
         url_username: "{{ zot_registry_smoke_username | default(omit) }}"
         url_password: "{{ zot_registry_smoke_password | default(omit) }}"
         force_basic_auth: "{{ zot_registry_smoke_username is defined }}"
+        follow_redirects: none
         status_code: 201
 
     - name: Pull OCI smoke manifest
@@ -224,6 +249,7 @@
         url_username: "{{ zot_registry_smoke_username | default(omit) }}"
         url_password: "{{ zot_registry_smoke_password | default(omit) }}"
         force_basic_auth: "{{ zot_registry_smoke_username is defined }}"
+        follow_redirects: none
         status_code: 200
       register: zot_registry_smoke_pulled_manifest
 
@@ -274,206 +300,253 @@
         fail_msg: "Set both zot_registry_smoke_username and zot_registry_smoke_password, or neither. Authenticated registries require both for tool smoke checks."
       when: zot_registry_smoke_image_enabled | default(false) | bool or zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Check Podman client command
-      ansible.builtin.command:
-        argv:
-          - podman
-          - --version
-      register: zot_registry_smoke_podman_version
-      changed_when: false
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+    - name: Run registry client tools with temporary authentication state
+      block:
+        - name: Create temporary Podman authentication directory
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: zot-podman-auth-
+          register: zot_registry_smoke_podman_auth
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Pull source hello-world image
-      ansible.builtin.command:
-        argv:
-          - podman
-          - pull
-          - "{{ zot_registry_smoke_image_source }}"
-      changed_when: false
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+        - name: Initialize temporary Podman authentication file
+          ansible.builtin.copy:
+            dest: "{{ zot_registry_smoke_podman_auth.path }}/auth.json"
+            content: |
+              {"auths": {}}
+            mode: "0600"
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Tag hello-world image for Zot
-      ansible.builtin.command:
-        argv:
-          - podman
-          - tag
-          - "{{ zot_registry_smoke_image_source }}"
-          - "{{ zot_registry_smoke_image_ref }}"
-      changed_when: false
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+        - name: Create temporary Helm smoke workspace
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: zot-helm-smoke-
+          register: zot_registry_smoke_helm_tmp
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Log in to Zot with Podman
-      ansible.builtin.command:
-        argv: "{{ ['podman', 'login'] + zot_registry_smoke_tool_tls_args + ['--username', zot_registry_smoke_username, '--password-stdin', zot_registry_smoke_tool_registry] }}"
-        stdin: "{{ zot_registry_smoke_password }}"
-      no_log: true
-      changed_when: false
-      when:
-        - zot_registry_smoke_image_enabled | default(false) | bool
-        - zot_registry_smoke_username is defined
+        - name: Check Podman client command
+          ansible.builtin.command:
+            argv: [podman, --version]
+          register: zot_registry_smoke_podman_version
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Push hello-world image to Zot
-      ansible.builtin.command:
-        argv: "{{ ['podman', 'push'] + zot_registry_smoke_tool_tls_args + [zot_registry_smoke_image_ref] }}"
-      changed_when: false
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+        - name: Pull source hello-world image
+          ansible.builtin.command:
+            argv:
+              - podman
+              - pull
+              - --authfile
+              - "{{ zot_registry_smoke_podman_auth.path }}/auth.json"
+              - "{{ zot_registry_smoke_image_source }}"
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Remove local hello-world Zot image before pull
-      ansible.builtin.command:
-        argv:
-          - podman
-          - image
-          - rm
-          - --force
-          - "{{ zot_registry_smoke_image_ref }}"
-      changed_when: false
-      failed_when: false
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+        - name: Tag hello-world image for Zot
+          ansible.builtin.command:
+            argv: [podman, tag, "{{ zot_registry_smoke_image_source }}", "{{ zot_registry_smoke_image_ref }}"]
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Pull hello-world image back from Zot
-      ansible.builtin.command:
-        argv: "{{ ['podman', 'pull'] + zot_registry_smoke_tool_tls_args + [zot_registry_smoke_image_ref] }}"
-      changed_when: false
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+        - name: Log in to Zot with Podman
+          ansible.builtin.command:
+            argv: >-
+              {{ ['podman', 'login'] + zot_registry_smoke_tool_tls_args
+                 + ['--authfile', zot_registry_smoke_podman_auth.path ~ '/auth.json',
+                    '--username', zot_registry_smoke_username, '--password-stdin',
+                    zot_registry_smoke_tool_registry] }}
+            stdin: "{{ zot_registry_smoke_password }}"
+          no_log: true
+          changed_when: false
+          when:
+            - zot_registry_smoke_image_enabled | default(false) | bool
+            - zot_registry_smoke_username is defined
 
-    - name: Run hello-world image from Zot
-      ansible.builtin.command:
-        argv:
-          - podman
-          - run
-          - --rm
-          - "{{ zot_registry_smoke_image_ref }}"
-      register: zot_registry_smoke_hello_world_run
-      changed_when: false
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+        - name: Push hello-world image to Zot
+          ansible.builtin.command:
+            argv: >-
+              {{ ['podman', 'push'] + zot_registry_smoke_tool_tls_args
+                 + ['--authfile', zot_registry_smoke_podman_auth.path ~ '/auth.json',
+                    zot_registry_smoke_image_ref] }}
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Assert hello-world image ran successfully
-      ansible.builtin.assert:
-        that:
-          - "'Hello from Docker!' in zot_registry_smoke_hello_world_run.stdout"
-        fail_msg: "hello-world image did not run successfully after Zot push/pull."
-      when: zot_registry_smoke_image_enabled | default(false) | bool
+        - name: Remove local hello-world Zot image before pull
+          ansible.builtin.command:
+            argv: [podman, image, rm, --force, "{{ zot_registry_smoke_image_ref }}"]
+          changed_when: false
+          failed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Check Helm client command
-      ansible.builtin.command:
-        argv:
-          - "{{ zot_registry_smoke_helm_bin }}"
-          - version
-          - --short
-      register: zot_registry_smoke_helm_version
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Pull hello-world image back from Zot
+          ansible.builtin.command:
+            argv: >-
+              {{ ['podman', 'pull'] + zot_registry_smoke_tool_tls_args
+                 + ['--authfile', zot_registry_smoke_podman_auth.path ~ '/auth.json',
+                    zot_registry_smoke_image_ref] }}
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Create temporary Helm smoke workspace
-      ansible.builtin.tempfile:
-        state: directory
-        prefix: zot-helm-smoke-
-      register: zot_registry_smoke_helm_tmp
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Run hello-world image from Zot
+          ansible.builtin.command:
+            argv: [podman, run, --rm, "{{ zot_registry_smoke_image_ref }}"]
+          register: zot_registry_smoke_hello_world_run
+          changed_when: false
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Create temporary Helm smoke chart directory
-      ansible.builtin.file:
-        path: "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}/templates"
-        state: directory
-        mode: "0755"
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Assert hello-world image ran successfully
+          ansible.builtin.assert:
+            that:
+              - "'Hello from Docker!' in zot_registry_smoke_hello_world_run.stdout"
+            fail_msg: hello-world image did not run successfully after Zot push/pull.
+          when: zot_registry_smoke_image_enabled | default(false) | bool
 
-    - name: Write temporary Helm smoke chart metadata
-      ansible.builtin.copy:
-        dest: "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}/Chart.yaml"
-        mode: "0644"
-        content: |
-          apiVersion: v2
-          name: {{ zot_registry_smoke_helm_chart_name }}
-          description: Zot registry Helm OCI smoke chart
-          type: application
-          version: {{ zot_registry_smoke_helm_chart_version }}
-          appVersion: "1.0.0"
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Check Helm client command
+          ansible.builtin.command:
+            argv: ["{{ zot_registry_smoke_helm_bin }}", version, --short]
+          environment:
+            HELM_CACHE_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/cache"
+            HELM_CONFIG_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/config"
+            HELM_DATA_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/data"
+            HELM_REGISTRY_CONFIG: "{{ zot_registry_smoke_helm_tmp.path }}/registry.json"
+          register: zot_registry_smoke_helm_version
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Write temporary Helm smoke chart template
-      ansible.builtin.copy:
-        dest: "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}/templates/configmap.yaml"
-        mode: "0644"
-        content: |
-          apiVersion: v1
-          kind: ConfigMap
-          metadata:
-            name: {{ zot_registry_smoke_helm_chart_name }}
-          data:
-            message: hello
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Create temporary Helm smoke chart directory
+          ansible.builtin.file:
+            path: "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}/templates"
+            state: directory
+            mode: "0755"
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Package temporary Helm smoke chart
-      ansible.builtin.command:
-        argv:
-          - "{{ zot_registry_smoke_helm_bin }}"
-          - package
-          - "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}"
-          - --destination
-          - "{{ zot_registry_smoke_helm_tmp.path }}"
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Write temporary Helm smoke chart metadata
+          ansible.builtin.copy:
+            dest: "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}/Chart.yaml"
+            mode: "0644"
+            content: |
+              apiVersion: v2
+              name: {{ zot_registry_smoke_helm_chart_name }}
+              description: Zot registry Helm OCI smoke chart
+              type: application
+              version: {{ zot_registry_smoke_helm_chart_version }}
+              appVersion: "1.0.0"
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Log in to Zot with Helm
-      ansible.builtin.command:
-        argv: >-
-          {{ [zot_registry_smoke_helm_bin, 'registry', 'login', zot_registry_smoke_tool_registry,
-              '--username', zot_registry_smoke_username, '--password-stdin'] + zot_registry_smoke_helm_login_tls_args }}
-        stdin: "{{ zot_registry_smoke_password }}"
-      no_log: true
-      changed_when: false
-      when:
-        - zot_registry_smoke_helm_enabled | default(false) | bool
-        - zot_registry_smoke_username is defined
+        - name: Write temporary Helm smoke chart template
+          ansible.builtin.copy:
+            dest: "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}/templates/configmap.yaml"
+            mode: "0644"
+            content: |
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: {{ zot_registry_smoke_helm_chart_name }}
+              data:
+                message: hello
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Push temporary Helm smoke chart to Zot
-      ansible.builtin.command:
-        argv: >-
-          {{ [zot_registry_smoke_helm_bin, 'push', zot_registry_smoke_helm_package_path,
-              zot_registry_smoke_helm_oci_repository_ref] + zot_registry_smoke_helm_tls_args }}
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Package temporary Helm smoke chart
+          ansible.builtin.command:
+            argv:
+              - "{{ zot_registry_smoke_helm_bin }}"
+              - package
+              - "{{ zot_registry_smoke_helm_tmp.path }}/{{ zot_registry_smoke_helm_chart_name }}"
+              - --destination
+              - "{{ zot_registry_smoke_helm_tmp.path }}"
+          environment:
+            HELM_CACHE_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/cache"
+            HELM_CONFIG_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/config"
+            HELM_DATA_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/data"
+            HELM_REGISTRY_CONFIG: "{{ zot_registry_smoke_helm_tmp.path }}/registry.json"
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Create temporary Helm pull destination
-      ansible.builtin.file:
-        path: "{{ zot_registry_smoke_helm_tmp.path }}/pulled"
-        state: directory
-        mode: "0755"
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Log in to Zot with Helm
+          ansible.builtin.command:
+            argv: >-
+              {{ [zot_registry_smoke_helm_bin, 'registry', 'login', zot_registry_smoke_tool_registry,
+                  '--username', zot_registry_smoke_username, '--password-stdin'] + zot_registry_smoke_helm_login_tls_args }}
+            stdin: "{{ zot_registry_smoke_password }}"
+          environment:
+            HELM_CACHE_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/cache"
+            HELM_CONFIG_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/config"
+            HELM_DATA_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/data"
+            HELM_REGISTRY_CONFIG: "{{ zot_registry_smoke_helm_tmp.path }}/registry.json"
+          no_log: true
+          changed_when: false
+          when:
+            - zot_registry_smoke_helm_enabled | default(false) | bool
+            - zot_registry_smoke_username is defined
 
-    - name: Pull temporary Helm smoke chart from Zot
-      ansible.builtin.command:
-        argv: >-
-          {{ [zot_registry_smoke_helm_bin, 'pull', zot_registry_smoke_helm_oci_chart_ref,
-              '--version', zot_registry_smoke_helm_chart_version, '--destination',
-              zot_registry_smoke_helm_tmp.path ~ '/pulled'] + zot_registry_smoke_helm_tls_args }}
-      changed_when: false
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Push temporary Helm smoke chart to Zot
+          ansible.builtin.command:
+            argv: >-
+              {{ [zot_registry_smoke_helm_bin, 'push', zot_registry_smoke_helm_package_path,
+                  zot_registry_smoke_helm_oci_repository_ref] + zot_registry_smoke_helm_tls_args }}
+          environment:
+            HELM_CACHE_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/cache"
+            HELM_CONFIG_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/config"
+            HELM_DATA_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/data"
+            HELM_REGISTRY_CONFIG: "{{ zot_registry_smoke_helm_tmp.path }}/registry.json"
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Check pulled temporary Helm smoke chart
-      ansible.builtin.stat:
-        path: "{{ zot_registry_smoke_helm_tmp.path }}/pulled/{{ zot_registry_smoke_helm_chart_name }}-{{ zot_registry_smoke_helm_chart_version }}.tgz"
-      register: zot_registry_smoke_helm_pulled_chart
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Create temporary Helm pull destination
+          ansible.builtin.file:
+            path: "{{ zot_registry_smoke_helm_tmp.path }}/pulled"
+            state: directory
+            mode: "0755"
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Assert temporary Helm smoke chart was pulled
-      ansible.builtin.assert:
-        that:
-          - zot_registry_smoke_helm_pulled_chart.stat.exists
-        fail_msg: "Helm chart was not pulled from Zot after push."
-      when: zot_registry_smoke_helm_enabled | default(false) | bool
+        - name: Pull temporary Helm smoke chart from Zot
+          ansible.builtin.command:
+            argv: >-
+              {{ [zot_registry_smoke_helm_bin, 'pull', zot_registry_smoke_helm_oci_chart_ref,
+                  '--version', zot_registry_smoke_helm_chart_version, '--destination',
+                  zot_registry_smoke_helm_tmp.path ~ '/pulled'] + zot_registry_smoke_helm_tls_args }}
+          environment:
+            HELM_CACHE_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/cache"
+            HELM_CONFIG_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/config"
+            HELM_DATA_HOME: "{{ zot_registry_smoke_helm_tmp.path }}/data"
+            HELM_REGISTRY_CONFIG: "{{ zot_registry_smoke_helm_tmp.path }}/registry.json"
+          changed_when: false
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
 
-    - name: Remove temporary Helm smoke workspace
-      ansible.builtin.file:
-        path: "{{ zot_registry_smoke_helm_tmp.path }}"
-        state: absent
-      changed_when: false
-      when:
-        - zot_registry_smoke_helm_enabled | default(false) | bool
-        - zot_registry_smoke_helm_tmp.path is defined
+        - name: Check pulled temporary Helm smoke chart
+          ansible.builtin.stat:
+            path: "{{ zot_registry_smoke_helm_tmp.path }}/pulled/{{ zot_registry_smoke_helm_chart_name }}-{{ zot_registry_smoke_helm_chart_version }}.tgz"
+          register: zot_registry_smoke_helm_pulled_chart
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
+
+        - name: Assert temporary Helm smoke chart was pulled
+          ansible.builtin.assert:
+            that:
+              - zot_registry_smoke_helm_pulled_chart.stat.exists
+            fail_msg: Helm chart was not pulled from Zot after push.
+          when: zot_registry_smoke_helm_enabled | default(false) | bool
+      always:
+        - name: Remove temporary Podman authentication directory
+          ansible.builtin.file:
+            path: "{{ (zot_registry_smoke_podman_auth | default({})).get('path', '') }}"
+            state: absent
+          changed_when: false
+          when: >-
+            zot_registry_smoke_podman_auth is defined
+            and zot_registry_smoke_podman_auth.path is defined
+
+        - name: Remove temporary Helm smoke workspace
+          ansible.builtin.file:
+            path: "{{ (zot_registry_smoke_helm_tmp | default({})).get('path', '') }}"
+            state: absent
+          changed_when: false
+          when: >-
+            zot_registry_smoke_helm_tmp is defined
+            and zot_registry_smoke_helm_tmp.path is defined

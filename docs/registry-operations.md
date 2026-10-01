@@ -24,6 +24,7 @@ VM creation remains in `platform-infra`.
 - Review storage disk identity and initialization intent before any apply. Exactly
   one declared mounted volume must contain `zot_registry_data_dir`; unrelated or
   overlapping data mounts fail. Stage also verifies the actual mounted storage
+  and requires the effective volume/layout `initialize` value to be boolean false
   before reaching Zot tasks. Keep registry images and the operational controller
   image independently available.
 
@@ -86,8 +87,10 @@ only selected SSH identities and the public files needed by the selected phase, 
 an immutable config revision, and invokes the fixed routes. See that component's
 `docs/registry-operations.md` for its exact File-variable contract.
 
-Host/storage need only source-fetch CA trust. Stage/clients/smoke also need the
-registry validation CA. Both PKI phases additionally need the four reviewed
+Host/storage need only source-fetch CA trust. Stage/clients/smoke require the
+registry validation CA source and exact digest. Smoke additionally requires one
+canonical HTTPS registry origin and strict certificate validation on every host.
+Both PKI phases additionally need the four reviewed
 signer/policy trust sources. Request planning and execution share the same
 read-only filesystem path checks; execution repeats them before writing.
 
@@ -103,14 +106,18 @@ read-only filesystem path checks; execution repeats them before writing.
 4. Select `registry-pki-request`. Retrieve only `tls.csr`, `request` and
    `request.sig` from the pre-provisioned host exchange. Carry the authenticated
    request ID through the separately authorized offline approval/signing process.
-   Choose inventory TTL to accommodate the signer policy and actual turnaround.
+   Choose an inventory-effective integer TTL from 1 through 604800 seconds to
+   accommodate the signer policy and actual turnaround; omission defaults to 3600.
 5. Upload exactly `artifact`, `tls.crt`, `ca-chain.crt`, `fullchain.crt`, `response`
    and `response.sig` with the required ownership/modes to the host response
    directory. Select `registry-pki-activate` and separately approve its action.
 6. Select `registry-smoke`. This is a mutating acceptance test: it writes retained
    OCI/image/chart artifacts. Its plan checks inputs and trust, not future
-   push/pull success. Complete strict TLS and zero-change post-checks before
-   recording acceptance; qualify reboot persistence separately.
+   push/pull success. Raw OCI upload redirects are disabled and upload locations
+   must remain on the selected HTTPS origin. Podman and Helm use separate temporary
+   authentication homes removed on success or failure. Complete strict TLS and
+   zero-change post-checks before recording acceptance; qualify reboot persistence
+   separately.
 
 CI never receives the exchange payloads, leaf keys or offline signer keys, and
 publishes no PKI artifacts. Source-fetch TLS trust is independent of registry CA

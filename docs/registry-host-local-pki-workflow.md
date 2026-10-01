@@ -35,11 +35,12 @@ make registry-pki-request-publish ENV=dev LIMIT=<one-host> [REQUEST_TTL_SECONDS=
 ```
 
 Square brackets denote the optional TTL assignment and are not literal shell
-syntax. The default request lifetime is 3600 seconds. The route validates and
-installs the schema-3 trust snapshot, creates or revalidates the target-local key
-and schema-2 request. GitLab mode publishes directly from the target; filesystem
-mode exports to the fixed request directory owned by the pre-provisioned transfer
-UID. The request payload is exactly `tls.csr`, `request`, and `request.sig`.
+syntax. The inventory-effective request lifetime must be an integer from 1 through
+604800 seconds and defaults to 3600 when omitted. The route validates and installs
+the schema-3 trust snapshot, creates or revalidates the target-local key and
+schema-2 request. GitLab mode publishes directly from the target; filesystem mode
+exports to the fixed request directory owned by the pre-provisioned transfer UID.
+The request payload is exactly `tls.csr`, `request`, and `request.sig`.
 Only GitLab adds `stage-manifest` transport metadata.
 
 On success, the route reports only the authenticated 32-hex `request_id` outside

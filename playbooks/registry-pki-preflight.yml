@@ -4,6 +4,11 @@
   become: true
   gather_facts: false
   any_errors_fatal: true
+  vars:
+    pki_host_local_certificate_request_ttl_seconds: >-
+      {{ registry_pki_request_ttl_seconds | default(3600)
+         if registry_pki_preflight_action | default('request') == 'request'
+         else 3600 }}
   tasks:
     - name: Require the literal singleton registry PKI scope
       ansible.builtin.assert:

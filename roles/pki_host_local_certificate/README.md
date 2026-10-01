@@ -117,7 +117,8 @@ make openbao-pki-response-activate ENV=dev LIMIT=<one-openbao-host>
 Square brackets denote the optional TTL assignment and are not literal shell
 syntax. Each `LIMIT` must literally name exactly one canonical host in the
 adapter's inventory group. It cannot be omitted, name a pattern, or also resolve
-to an unrelated host. The request lifetime defaults to 3600 seconds. Zot accepts
+to an unrelated host. The inventory-effective request lifetime must be an integer
+from 1 through 604800 seconds and defaults to 3600 when omitted. Zot accepts
 `issue` and `renew`; pristine OpenBao accepts `issue` only.
 
 The request route installs and validates the schema-3 trust snapshot, creates or

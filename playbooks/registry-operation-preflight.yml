@@ -59,10 +59,9 @@
         that:
           - registry_ca_trust_source | default('') is string
           - registry_ca_trust_sha256 | default('') is string
-          - >-
-            (registry_ca_trust_source | default('') == '' and registry_ca_trust_sha256 | default('') == '')
-            or (registry_ca_trust_source | default('') is match('^/')
-                and registry_ca_trust_sha256 | default('') is match('^[0-9a-f]{64}$'))
+          - registry_ca_trust_source | default('') is match('^/[A-Za-z0-9_@%+=:,.-]+(/[A-Za-z0-9_@%+=:,.-]+)*$')
+          - registry_ca_trust_sha256 | default('') is match('^[0-9a-f]{64}$')
+        fail_msg: Stage, client, and smoke operations require a reviewed registry CA source and digest.
       when: registry_operation_action in ['stage', 'clients', 'smoke']
 
     - name: Inspect reviewed registry trust source without installing it
@@ -73,9 +72,40 @@
         mode: "0644"
       check_mode: true
       changed_when: false
+      when: registry_operation_action in ['stage', 'clients', 'smoke']
+
+    - name: Require canonical strict TLS registry smoke endpoints
+      ansible.builtin.assert:
+        that:
+          - zot_registry_smoke_validate_certs | default(none) is boolean
+          - zot_registry_smoke_validate_certs
+          - >-
+            (zot_registry_smoke_url | urlsplit('hostname')
+             if inventory_hostname in registry_operation_registry
+             else zot_registry_smoke_base_url | urlsplit('hostname'))
+            is match('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$')
+          - >-
+            (inventory_hostname in registry_operation_registry
+             and zot_registry_smoke_url | default('') is match('^https://[a-z0-9][a-z0-9.-]*(:[1-9][0-9]{0,4})?/v2/$')
+             and ':443/' not in zot_registry_smoke_url
+             and (zot_registry_smoke_url | urlsplit('port') | default(443, true) | int) <= 65535)
+            or
+            (inventory_hostname in registry_operation_clients
+             and zot_registry_smoke_base_url | default('') is match('^https://[a-z0-9][a-z0-9.-]*(:[1-9][0-9]{0,4})?$')
+             and not zot_registry_smoke_base_url.endswith(':443')
+             and (zot_registry_smoke_base_url | urlsplit('port') | default(443, true) | int) <= 65535)
+        fail_msg: Registry smoke requires canonical HTTPS endpoints with certificate validation enabled.
+      when: registry_operation_action == 'smoke'
+
+    - name: Require registry clients to use the selected registry endpoint and CA
+      ansible.builtin.assert:
+        that:
+          - zot_registry_smoke_base_url ~ '/v2/' == hostvars[registry_operation_registry[0]].zot_registry_smoke_url
+          - registry_ca_trust_sha256 == hostvars[registry_operation_registry[0]].registry_ca_trust_sha256
+        fail_msg: Registry smoke clients must use the selected registry HTTPS origin and reviewed CA.
       when:
-        - registry_operation_action in ['stage', 'clients', 'smoke']
-        - registry_ca_trust_source | default('') | length > 0
+        - registry_operation_action == 'smoke'
+        - inventory_hostname in registry_operation_clients
 
 - name: Verify mounted registry storage before staging
   ansible.builtin.import_playbook: maintenance/storage-volumes-verify.yml
