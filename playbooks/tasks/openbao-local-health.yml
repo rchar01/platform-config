@@ -1,0 +1,140 @@
+---
+- name: Reset local OpenBao HAProxy health qualification
+  ansible.builtin.set_fact:
+    openbao_local_health_qualified: false
+
+- name: Reauthenticate safe local prerequisites immediately before OpenBao health
+  ansible.builtin.include_tasks: openbao-local-probe.yml
+
+- name: Require the actual HAProxy unit to own the IPv4 loopback client listener
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json, os, re, subprocess, sys
+
+        def require(condition):
+            if not condition:
+                raise ValueError("listener rejected")
+
+        def run(argv):
+            return subprocess.run(argv, check=True, capture_output=True, text=True, timeout=5).stdout
+
+        try:
+            require(os.geteuid() == 0)
+            tools = json.load(sys.stdin)
+            command = [tools["systemctl"], "show", "haproxy.service", "--no-pager",
+                       "--property=Id,LoadState,ActiveState,SubState,MainPID,ControlGroup"]
+            before = run(command)
+            state = dict(line.split("=", 1) for line in before.splitlines())
+            require(state["Id"] == "haproxy.service" and state["LoadState"] == "loaded")
+            require(state["ActiveState"] == "active" and state["SubState"] == "running")
+            main = int(state["MainPID"])
+            require(main > 0 and state["ControlGroup"].startswith("/"))
+            require(state["ControlGroup"].endswith("/haproxy.service"))
+
+            def owned(pid):
+                with open("/proc/%d/cgroup" % pid) as stream:
+                    groups = [line.strip().split(":", 2) for line in stream]
+                require(any(controller in ("", "name=systemd") and group == state["ControlGroup"]
+                            for _, controller, group in groups))
+                require(os.path.samefile("/proc/%d/exe" % pid, "/usr/sbin/haproxy"))
+
+            owned(main)
+            listeners = run([tools["ss"], "-H", "-ltnp4", "sport = :8200"]).splitlines()
+            require(bool(listeners))
+            loopback = False
+            for line in listeners:
+                columns = line.split()
+                require(len(columns) >= 6 and columns[0] == "LISTEN")
+                # All port owners must belong to this unit, including master/worker
+                # inherited sockets. A backend or unrelated listener never qualifies.
+                pids = re.findall(r'\("haproxy",pid=([0-9]+),fd=[0-9]+\)', line)
+                require(bool(pids) and len(pids) == len(re.findall(r"pid=", line)))
+                for pid in pids:
+                    owned(int(pid))
+                loopback |= columns[3] in ("127.0.0.1:8200", "0.0.0.0:8200", "*:8200")
+            require(loopback and run(command) == before)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            sys.exit("Local OpenBao client listener is not owned by the active HAProxy unit.")
+    stdin: "{{ openbao_local_probe_observation.tools | to_json }}"
+  become: true
+  become_user: root
+  vars:
+    ansible_become: true
+    ansible_become_user: root
+    ansible_connection: ansible.builtin.ssh
+    ansible_pipelining: true
+    ansible_ssh_pipelining: true
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  ignore_unreachable: true
+  register: _openbao_local_listener
+  no_log: true
+
+- name: Require verified local HAProxy listener ownership before any request
+  ansible.builtin.assert:
+    that:
+      - _openbao_local_listener is not unreachable
+      - _openbao_local_listener is not skipped
+      - _openbao_local_listener.rc | default(-1) == 0
+    fail_msg: Local OpenBao client listener is not owned by the active HAProxy unit.
+
+- name: Wait for strict caller-origin loopback OpenBao HAProxy health
+  ansible.builtin.command:
+    argv:
+      - "{{ openbao_local_probe_observation.tools.curl }}"
+      - --disable
+      - --silent
+      - --show-error
+      - --noproxy
+      - '*'
+      - --connect-timeout
+      - "{{ openbao_status_request_timeout | default(5) | string }}"
+      - --max-time
+      - "{{ openbao_status_request_timeout | default(5) | string }}"
+      - --cacert
+      - /etc/haproxy/openbao-ca.crt
+      - --interface
+      - 127.0.0.1
+      - --resolve
+      - "{{ openbao_service_dns }}:8200:127.0.0.1"
+      - --write-out
+      - '\n%{http_code} %{remote_ip} %{local_ip}'
+      - "https://{{ openbao_service_dns }}:8200/v1/sys/health"
+  become: false
+  vars:
+    ansible_become: false
+    ansible_connection: ansible.builtin.ssh
+    ansible_pipelining: true
+    ansible_ssh_pipelining: true
+  changed_when: false
+  check_mode: false
+  ignore_unreachable: true
+  register: _openbao_local_health
+  no_log: true
+  retries: 9
+  delay: 1
+  until:
+    - _openbao_local_health.rc | default(-1) == 0
+    - (_openbao_local_health.stdout_lines | default([]) | last | default('')) == '200 127.0.0.1 127.0.0.1'
+
+- name: Require typed active local HAProxy health and marked OpenBao identity
+  ansible.builtin.assert:
+    that:
+      - _openbao_local_health is not unreachable
+      - _openbao_local_health is not skipped
+      - _openbao_local_health.rc | default(-1) == 0
+      - _openbao_local_health.stdout_lines | length >= 2
+      - _openbao_local_health.stdout_lines[-1] == '200 127.0.0.1 127.0.0.1'
+      - (_openbao_local_health.stdout_lines[:-1] | join('\n') | from_json).initialized is sameas true
+      - (_openbao_local_health.stdout_lines[:-1] | join('\n') | from_json).sealed is sameas false
+      - (_openbao_local_health.stdout_lines[:-1] | join('\n') | from_json).standby is sameas false
+      - (_openbao_local_health.stdout_lines[:-1] | join('\n') | from_json).cluster_id == openbao_active_observation.cluster_id
+    fail_msg: Local HAProxy health must be strict-TLS verified, active, unsealed and match the marked OpenBao cluster.
+
+- name: Record qualified local OpenBao HAProxy health
+  ansible.builtin.set_fact:
+    openbao_local_health_qualified: true

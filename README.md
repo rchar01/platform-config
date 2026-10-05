@@ -188,6 +188,11 @@ maintenance and acceptance procedures.
   [install and verify the public chain](roles/openbao_haproxy/README.md#worker-ca-preparation)
   on that worker before edge planning, using the existing reviewed-CA action and
   a zero-change post-check. No manual certificate copying is required.
+- **VIP-only client networks:** the explicit
+  [`openbao_edge_vip_only` mode](roles/openbao_haproxy/README.md#vip-only-client-networks)
+  checks each HAProxy locally, then qualifies external access through Keepalived's
+  VIP. A separate stopped-only preparation pipeline adds the reviewed loopback ACL;
+  activation plans never repair configuration.
 - Preserve the reviewed [firewall lifecycle and policy](docs/firewalld.md#haproxy-and-keepalived-lifecycle).
   Disabled firewalld still requires permanent-rule validation but provides no
   host-firewall enforcement; it is not equivalent security. Enabling enforcement

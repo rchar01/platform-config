@@ -15,6 +15,14 @@ from typing import Any
 
 
 OPERATIONS = {
+    "openbao-haproxy-local-prepare-plan": (
+        "inventory", "connectivity", "openbao-haproxy-local-prepare-check",
+    ),
+    "openbao-haproxy-local-prepare": (
+        "inventory", "connectivity", "openbao-haproxy-local-prepare-check",
+        "openbao-haproxy-local-prepare", "openbao-haproxy-local-prepare-idempotence",
+        "openbao-haproxy-local-prepare-post-check",
+    ),
     "openbao-probe-ca-plan": ("inventory", "connectivity", "openbao-probe-ca-check"),
     "openbao-probe-ca-apply": (
         "inventory", "connectivity", "openbao-probe-ca-check",
@@ -202,6 +210,9 @@ OPERATIONS = {
 COUNTERS = ("ok", "changed", "failures", "unreachable", "skipped", "rescued", "ignored")
 OPENBAO_STORAGE_OPERATIONS = frozenset({"openbao-storage-check", "openbao-storage-apply"})
 OPENBAO_PROBE_CA_OPERATIONS = frozenset({"openbao-probe-ca-plan", "openbao-probe-ca-apply"})
+OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS = frozenset({
+    "openbao-haproxy-local-prepare-plan", "openbao-haproxy-local-prepare",
+})
 OPENBAO_OPERATIONS = frozenset(
     name for name in OPERATIONS if name.startswith("openbao-") and name not in OPENBAO_STORAGE_OPERATIONS
 )
@@ -223,13 +234,15 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
     {
         "openbao-initial-preflight",
         "openbao-probe-ca-post-check",
+        "openbao-haproxy-local-prepare-idempotence",
+        "openbao-haproxy-local-prepare-post-check",
         "openbao-pki-prepare-idempotence",
         "openbao-pki-prepare-post-check",
         "openbao-pki-install-idempotence",
@@ -718,11 +731,11 @@ def command_hosts(args: argparse.Namespace) -> None:
                             "role": "registry" if host in registry else "registry-client"})
     elif operation in OPENBAO_OPERATIONS:
         selected = group_hosts(inventory, "openbao")
-        if operation in OPENBAO_ACTIVE_OPERATIONS:
+        if operation in OPENBAO_ACTIVE_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS:
             if getattr(args, "controller_vars", None) is None:
                 raise SummaryError
             validate_openbao_active_transport(inventory, selected, args.controller_vars)
-        if operation in OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS:
+        if operation in OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS:
             excluded = set().union(*(group_hosts(inventory, group) for group in (
                 "rke2_cluster", "rke2_servers", "rke2_agents", "registry", "registry_clients",
                 "gitlab", "gitlab_runners", "monitoring", "bastion", "k8s_bastion",
@@ -733,7 +746,7 @@ def command_hosts(args: argparse.Namespace) -> None:
             if any(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}", host) is None
                    or host in inventory or re.fullmatch(r"[0-9.]+", host) for host in selected):
                 raise SummaryError
-            if operation in OPENBAO_INITIAL_OPERATIONS:
+            if operation in OPENBAO_INITIAL_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS:
                 metadata = inventory.get("_meta", {})
                 hostvars = metadata.get("hostvars", {}) if isinstance(metadata, dict) else {}
                 if not isinstance(hostvars, dict):
@@ -1032,7 +1045,7 @@ def command_render(args: argparse.Namespace) -> int:
                     if (
                         recap["failures"] > 0
                         or recap["unreachable"] > 0
-                        or (operation in ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS and recap["ok"] == 0)
+                        or (operation in ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)

@@ -377,6 +377,26 @@
   No Pod-path or live activation qualification follows from offline tests. See
   `roles/openbao_status/README.md` and `roles/openbao_haproxy/README.md`.
 
+- `openbao_edge_vip_only` is a strict false-by-default, cohort-equal opt-in
+  requiring SSH active status. Qualify each HAProxy locally on fixed loopback
+  port 8200 with service-hostname TLS, pinned public CA, non-root native SSH and
+  verified unit/listener ownership. Bind local observations into both edge plans;
+  preserve all-host HAProxy rollback and Keepalived-only rollback. Keepalived and
+  VIP smoke still require external worker VIP/DNS checks. Shared pre-VIP smoke
+  means local frontend readiness in this mode, not external endpoint acceptance.
+  Failover/rolling migration remains separate.
+- `openbao-haproxy-local-prepare-plan` / `openbao-haproxy-local-prepare` are
+  tokenless CI-only stopped-artifact preparation. Require active OpenBao custody,
+  a complete disjoint Rocky cohort, stopped/disabled edge and firewalld state,
+  false readiness, absent VIP/active guards and exact protected predecessor or
+  completed-successor artifacts across all hosts. Add only literal loopback
+  client ACL/rule, validate the configuration natively and publish the existing
+  manifest last. All-host guards precede writes; require a real zero-change second
+  apply and post-check. Retain partial/mixed/foreign state for reviewed recovery;
+  no generic repair, PKI/service/SELinux changes or automatic rollback. Exclude
+  concurrent lifecycle and out-of-band mutations. See
+  `roles/openbao_haproxy/README.md#stopped-haproxy-local-preparation`.
+
 - `openbao-probe-ca-plan/apply` are separate CI-only worker preparation routes.
   Derive one literal disjoint RKE2 worker from the complete OpenBao declarations;
   snapshot transport JSON before inventory and gate every worker-only phase on

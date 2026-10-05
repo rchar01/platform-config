@@ -1,0 +1,103 @@
+---
+- name: Authenticate local preparation source and active custody
+  ansible.builtin.include_tasks: local_prepare_source.yml
+
+- name: Snapshot reviewed successor and predecessor client ACLs
+  ansible.builtin.set_fact:
+    _openbao_haproxy_local_current_sources: "{{ openbao_haproxy_client_allowed_sources }}"
+    _openbao_haproxy_local_previous_sources: "{{ openbao_haproxy_client_allowed_sources | reject('equalto', '127.0.0.1/32') | list }}"
+    _openbao_haproxy_local_current_config: "{{ lookup('ansible.builtin.template', 'haproxy.cfg.j2') }}"
+
+- name: Build successor rules with the owning read-only rule builder
+  ansible.builtin.include_tasks: firewall_rules.yml
+
+- name: Snapshot successor HAProxy firewall rules
+  ansible.builtin.set_fact:
+    _openbao_haproxy_local_current_rules: "{{ openbao_haproxy_current_firewalld_rules | unique | sort }}"
+
+- name: Render the exact predecessor under its isolated ACL scope
+  ansible.builtin.include_tasks: local_prepare_predecessor.yml
+  vars:
+    openbao_haproxy_client_allowed_sources: "{{ _openbao_haproxy_local_previous_sources }}"
+
+- name: Require exactly the single additive loopback client transition
+  ansible.builtin.assert:
+    that:
+      - _openbao_haproxy_local_previous_config != _openbao_haproxy_local_current_config
+      - _openbao_haproxy_local_previous_rules | difference(_openbao_haproxy_local_current_rules) | length == 0
+      - _openbao_haproxy_local_current_rules | difference(_openbao_haproxy_local_previous_rules) | length == 1
+
+- name: Select the single added loopback rule
+  ansible.builtin.set_fact:
+    _openbao_haproxy_local_added_rule: "{{ _openbao_haproxy_local_current_rules | difference(_openbao_haproxy_local_previous_rules) | first }}"
+
+- name: Authenticate stopped target state and protected bounded artifacts
+  ansible.builtin.include_tasks: local_prepare_target.yml
+
+- name: Authenticate the protected controller CA descriptor without installing it
+  platform_pki_reviewed_ca:
+    source: "{{ openbao_tls_ca_src }}"
+    sha256: "{{ openbao_tls_ca_sha256 }}"
+    dest: "{{ openbao_haproxy_backend_ca_path }}"
+    mode: '0644'
+  check_mode: true
+  register: _openbao_haproxy_local_reviewed_ca
+
+- name: Require the existing reviewed HAProxy CA and an exact whole artifact pair
+  ansible.builtin.assert:
+    that:
+      - _openbao_haproxy_local_reviewed_ca is not changed
+      - >-
+        (_openbao_haproxy_local_target.stdout | from_json).config
+        == _openbao_haproxy_local_current_config | hash('sha256')
+        and (_openbao_haproxy_local_target.stdout | from_json).manifest
+        == {'rich_rules': _openbao_haproxy_local_current_rules} | to_nice_yaml | hash('sha256')
+        or
+        (_openbao_haproxy_local_target.stdout | from_json).config
+        == _openbao_haproxy_local_previous_config | hash('sha256')
+        and (_openbao_haproxy_local_target.stdout | from_json).manifest
+        == {'rich_rules': _openbao_haproxy_local_previous_rules} | to_nice_yaml | hash('sha256')
+    fail_msg: Partial or foreign HAProxy preparation state is retained; operator review is required.
+
+- name: Classify the exact local preparation artifact pair
+  ansible.builtin.set_fact:
+    _openbao_haproxy_local_phase: >-
+      {{ 'successor' if (_openbao_haproxy_local_target.stdout | from_json).config
+         == _openbao_haproxy_local_current_config | hash('sha256') else 'predecessor' }}
+
+- name: Reuse complete staged guards under the observed ACL scope
+  ansible.builtin.include_tasks:
+    file: activation_preflight.yml
+    apply:
+      check_mode: false
+  vars:
+    openbao_haproxy_client_allowed_sources: >-
+      {{ _openbao_haproxy_local_previous_sources if _openbao_haproxy_local_phase == 'predecessor'
+         else _openbao_haproxy_local_current_sources }}
+
+- name: Require absent new rule for a predecessor and present new rule for a successor
+  ansible.builtin.command:
+    argv: [firewall-offline-cmd, "--query-rich-rule={{ _openbao_haproxy_local_added_rule }}"]
+  register: _openbao_haproxy_local_rule
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    _openbao_haproxy_local_rule.rc != (1 if _openbao_haproxy_local_phase == 'predecessor' else 0)
+    or _openbao_haproxy_local_rule.stdout != ('no' if _openbao_haproxy_local_phase == 'predecessor' else 'yes')
+
+# Every host must reach this barrier before any host may publish even one file.
+- name: Require complete homogeneous three-host preparation evidence
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts | sort == groups['openbao'] | sort
+      - groups['openbao'] | map('extract', hostvars, '_openbao_haproxy_local_phase') | unique | length == 1
+      - _openbao_haproxy_local_cluster | map(attribute='inventory_host') | sort == groups['openbao'] | sort
+      - _openbao_haproxy_local_cluster | map(attribute='node_id') | unique | length == 3
+      - _openbao_haproxy_local_cluster | map(attribute='cluster_id') | unique | length == 1
+      - _openbao_haproxy_local_cluster | map(attribute='cluster_signature') | unique | length == 1
+      - _openbao_haproxy_local_cluster | map(attribute='image_digest') | unique | length == 1
+      - _openbao_haproxy_local_cluster | map(attribute='image_reference') | unique | length == 1
+      - _openbao_haproxy_local_cluster | map(attribute='ca_checksum') | unique | list == [openbao_tls_ca_sha256]
+    fail_msg: Mixed, partial or inconsistent OpenBao preparation cohorts require operator review before any write.
+  vars:
+    _openbao_haproxy_local_cluster: "{{ groups['openbao'] | map('extract', hostvars, 'openbao_active_observation') | list }}"

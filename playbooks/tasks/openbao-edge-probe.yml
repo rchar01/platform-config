@@ -6,8 +6,14 @@
       - openbao_active_status_via_ssh | default(false) is boolean
       - hostvars[item].openbao_active_status_via_ssh | default(false) is boolean
       - hostvars[item].openbao_active_status_via_ssh | default(false) == openbao_active_status_via_ssh | default(false)
+      - openbao_edge_vip_only | default(false) is boolean
+      - hostvars[item].openbao_edge_vip_only | default(false) is boolean
+      - hostvars[item].openbao_edge_vip_only | default(false) == openbao_edge_vip_only | default(false)
+      - not (openbao_edge_vip_only | default(false)) or openbao_active_status_via_ssh | default(false) is sameas true
       - not (openbao_active_status_via_ssh | default(false)) or openbao_failover_mode is not defined
-    fail_msg: SSH edge probes support fixed activation and smoke routes, not failover.
+    fail_msg: >-
+      Edge probe flags must be cohort-equal booleans; VIP-only requires SSH active status.
+      SSH edge probes support fixed activation and smoke routes, not failover.
   run_once: true # noqa run-once[task]
   loop: "{{ groups['openbao'] }}"
 

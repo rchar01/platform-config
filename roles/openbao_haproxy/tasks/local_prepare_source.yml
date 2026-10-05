@@ -1,0 +1,90 @@
+---
+- name: Require the fixed stopped VIP-only preparation contract
+  ansible.builtin.assert:
+    that:
+      - groups.get('openbao', []) | length == 3
+      - ansible_play_hosts_all | sort == groups.get('openbao', []) | sort
+      - ansible_limit | default('') | length > 0
+      - query('ansible.builtin.inventory_hostnames', ansible_limit) | sort == groups['openbao'] | sort
+      - openbao_edge_vip_only | default(false) is sameas true
+      - openbao_active_status_via_ssh | default(false) is sameas true
+      - openbao_enabled | default(false) is sameas true
+      - openbao_service_enabled | default(false) is sameas true
+      - openbao_service_state | default('') == 'started'
+      - openbao_haproxy_enabled is sameas true
+      - keepalived_vip_enabled | default(false) is sameas true
+      - openbao_haproxy_service_enabled is sameas false
+      - openbao_haproxy_service_state == 'stopped'
+      - keepalived_vip_service_enabled | default(false) is sameas false
+      - keepalived_vip_service_state | default('stopped') == 'stopped'
+      - keepalived_vip_service_name | default('keepalived.service') == 'keepalived.service'
+      - openbao_haproxy_activation_ready is sameas false
+      - openbao_keepalived_activation_ready | default(false) is sameas false
+      - openbao_haproxy_firewalld_manage is sameas true
+      - firewalld_service_enabled is sameas false
+      - firewalld_service_state == 'stopped'
+      - openbao_haproxy_state_dir == '/var/lib/platform-config'
+      - openbao_haproxy_firewalld_manifest_path == '/var/lib/platform-config/openbao-haproxy-firewalld.yml'
+      - openbao_haproxy_client_allowed_sources | type_debug == 'list'
+      - openbao_haproxy_client_port is integer
+      - openbao_haproxy_client_port == 8200
+      - openbao_haproxy_client_allowed_sources | length > 1
+      - openbao_haproxy_client_allowed_sources | select('equalto', '127.0.0.1/32') | length == 1
+      - openbao_active_preflight_allow_desired_config_drift | default(false) is sameas false
+      - openbao_tls_ca_sha256 is match('^[a-f0-9]{64}$')
+      - lookup('ansible.builtin.env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR') is match('^/.+')
+      - >-
+        openbao_tls_ca_src == (lookup('ansible.builtin.env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR') | dirname)
+        ~ '/pki/export/ansible/ca/root-ca.crt'
+    fail_msg: >-
+      Local HAProxy preparation requires the complete active OpenBao cohort,
+      stopped/disabled edge services and firewalld, false activation readiness,
+      fixed existing paths and exactly one reviewed literal loopback client CIDR.
+
+- name: Validate current HAProxy inputs with the owning validator
+  ansible.builtin.include_tasks: validate.yml
+
+# These task-only OpenBao entries have no role dependencies. Public role defaults
+# retain inventory precedence and supply the source templates below.
+- name: Validate canonical active OpenBao source inputs
+  ansible.builtin.include_role:
+    name: openbao
+    tasks_from: validate.yml
+    public: true
+
+- name: Require identical canonical preparation declarations
+  ansible.builtin.assert:
+    that:
+      - openbao_cluster_members | map(attribute='name') | sort == groups['openbao'] | sort
+      - openbao_cluster_members == hostvars[item].openbao_cluster_members
+      - openbao_service_dns == hostvars[item].openbao_service_dns
+      - openbao_service_vip == hostvars[item].openbao_service_vip
+      - openbao_tls_ca_src == hostvars[item].openbao_tls_ca_src
+      - openbao_tls_ca_sha256 == hostvars[item].openbao_tls_ca_sha256
+      - openbao_haproxy_client_allowed_sources == hostvars[item].openbao_haproxy_client_allowed_sources
+      - openbao_haproxy_client_port == openbao_client_port
+      - openbao_haproxy_backend_port == openbao_backend_port
+      - openbao_haproxy_cluster_port == openbao_cluster_port
+      - openbao_haproxy_backend_ca_src == openbao_tls_ca_path
+      - openbao_service_name == 'openbao.service'
+    quiet: true
+  loop: "{{ groups['openbao'] }}"
+
+- name: Authenticate existing active OpenBao custody without endpoint access
+  ansible.builtin.include_role:
+    name: openbao
+    tasks_from: active_preflight.yml
+    apply:
+      check_mode: false
+
+- name: Require exact current active OpenBao source and CA pin
+  ansible.builtin.assert:
+    that:
+      - >-
+        openbao_active_lifecycle_stats.results[1].stat.checksum
+        == lookup('ansible.builtin.template', role_path ~ '/../openbao/templates/openbao.container.j2') | hash('sha256')
+      - >-
+        openbao_active_lifecycle_stats.results[3].stat.checksum
+        == lookup('ansible.builtin.template', role_path ~ '/../openbao/templates/openbao.hcl.j2') | hash('sha256')
+      - openbao_active_observation.ca_checksum == openbao_tls_ca_sha256
+    fail_msg: Active OpenBao source or marker-bound CA differs from current reviewed inventory.

@@ -1,0 +1,54 @@
+---
+# The owning play is linear and fatal across all three hosts. Exclude concurrent
+# edge/lifecycle operations and out-of-band edits. A partial write is retained
+# for operator review; neither mixed cohorts nor partial artifacts are repaired.
+- name: Authenticate every source and target before local HAProxy preparation
+  ansible.builtin.include_tasks: local_prepare_preflight.yml
+
+- name: Publish the validated loopback HAProxy configuration
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: "{{ openbao_haproxy_config_path }}"
+    owner: root
+    group: root
+    mode: '0640'
+    validate: "{{ openbao_haproxy_config_validate_command }}"
+  when: _openbao_haproxy_local_phase == 'predecessor'
+
+- name: Add only the loopback client rule to the stopped permanent firewall
+  ansible.posix.firewalld:
+    rich_rule: "{{ _openbao_haproxy_local_added_rule }}"
+    permanent: true
+    immediate: false
+    offline: true
+    state: enabled
+  when: _openbao_haproxy_local_phase == 'predecessor'
+
+- name: Verify the published loopback client rule before the manifest
+  ansible.builtin.command:
+    argv: [firewall-offline-cmd, "--query-rich-rule={{ _openbao_haproxy_local_added_rule }}"]
+  register: _openbao_haproxy_local_published_rule
+  changed_when: false
+  failed_when: _openbao_haproxy_local_published_rule.rc != 0 or _openbao_haproxy_local_published_rule.stdout != 'yes'
+  when:
+    - not ansible_check_mode
+    - _openbao_haproxy_local_phase == 'predecessor'
+
+- name: Publish the completed HAProxy firewall manifest last
+  ansible.builtin.copy:
+    dest: "{{ openbao_haproxy_firewalld_manifest_path }}"
+    owner: root
+    group: root
+    mode: '0644'
+    content: "{{ {'rich_rules': _openbao_haproxy_local_current_rules} | to_nice_yaml }}"
+  when: _openbao_haproxy_local_phase == 'predecessor'
+
+- name: Reauthenticate the completed stopped preparation on normal apply
+  ansible.builtin.include_tasks: local_prepare_preflight.yml
+  when: not ansible_check_mode
+
+- name: Require completed successor evidence after normal apply
+  ansible.builtin.assert:
+    that: _openbao_haproxy_local_phase == 'successor'
+    fail_msg: Partial HAProxy preparation is retained and requires operator review.
+  when: not ansible_check_mode

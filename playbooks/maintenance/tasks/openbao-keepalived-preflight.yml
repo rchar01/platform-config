@@ -155,3 +155,18 @@
             | sort(attribute='inventory_host') | list) if openbao_active_status_via_ssh | default(false) else [] }}
   run_once: true # noqa run-once[task]
   no_log: true
+
+- name: Qualify each local HAProxy path before VIP-only Keepalived approval
+  ansible.builtin.include_tasks: ../../tasks/openbao-local-health.yml
+  when: openbao_edge_vip_only | default(false)
+
+- name: Bind VIP-only contract and all local probes into Keepalived approval
+  ansible.builtin.set_fact:
+    openbao_keepalived_activation_evidence: >-
+      {{ openbao_keepalived_activation_evidence | combine({
+           'vip_only': true,
+           'local_probes': groups['openbao'] | map('extract', hostvars, 'openbao_local_probe_observation')
+             | sort(attribute='inventory_host') | list}) }}
+  when: openbao_edge_vip_only | default(false)
+  run_once: true # noqa run-once[task]
+  no_log: true

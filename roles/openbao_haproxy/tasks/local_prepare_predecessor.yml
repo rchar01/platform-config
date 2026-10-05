@@ -1,0 +1,13 @@
+---
+# The caller snapshots inventory into a different, eagerly evaluated fact before
+# scoping the old ACL. Never define the ACL in terms of itself under include vars.
+- name: Render only the exact predecessor HAProxy configuration
+  ansible.builtin.set_fact:
+    _openbao_haproxy_local_previous_config: "{{ lookup('ansible.builtin.template', 'haproxy.cfg.j2') }}"
+
+- name: Build predecessor rules with the owning read-only rule builder
+  ansible.builtin.include_tasks: firewall_rules.yml
+
+- name: Snapshot predecessor HAProxy firewall rules
+  ansible.builtin.set_fact:
+    _openbao_haproxy_local_previous_rules: "{{ openbao_haproxy_current_firewalld_rules | unique | sort }}"

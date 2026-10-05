@@ -129,7 +129,7 @@ The worker needs native SSH, Python 3, `ip`, `getent` and HTTPS-capable `curl`.
 Read-only prerequisites precede approval and are repeated in final preflight;
 stable worker identity, source, CA metadata/pin, tools and topology are bound into
 the existing plan comparison. No CA, tool or trust installation is performed.
-Exclude concurrent changes to these reviewed inputs. Endpoint HTTPS qualification
+Exclude concurrent changes to these reviewed inputs. By default, endpoint HTTPS qualification
 occurs after startup: directed frontends, forced VIP and ordinary service-name
 resolution use the same worker, CA and `--interface` source, with strict TLS,
 no proxies or redirects, HTTP 200, exact local/remote IPs and typed active health
@@ -139,6 +139,78 @@ still require controller HTTPS: this opt-in affects a launcher's separate normal
 status phases, but does not migrate those maintenance playbooks. Shared smoke
 rejects this opt-in in failover mode. These are host-origin probes, not Kubernetes
 API or Pod checks; future workload acceptance remains separate.
+
+### VIP-Only Client Networks
+
+Where clients may reach only the VIP, set the strict boolean
+`openbao_edge_vip_only: true` on all three OpenBao hosts, together with
+`openbao_active_status_via_ssh: true`. The public default is `false` and retains
+external per-node frontend checks. This is a fixed activation/smoke contract,
+not an arbitrary probe-origin selector; failover and rolling maintenance are
+not migrated by it.
+
+| Phase | Required qualification |
+| --- | --- |
+| HAProxy plan | Existing active-cluster/staged-artifact guards, worker prerequisites, and protected local caller/CA/tool observations on all three hosts |
+| HAProxy activation | Each actual HAProxy unit owns port 8200; a non-root native SSH caller on each VM reaches its own `127.0.0.1:8200` frontend with strict TLS and typed active-cluster health |
+| Pre-VIP smoke | Existing direct OpenBao/Raft/audit checks plus all three local HAProxy paths; external VIP reachability is not yet qualified |
+| Keepalived plan/activation | Fresh local HAProxy health before approval; existing backup-first start, repeated unique VIP ownership, and external worker strict-TLS health through both forced VIP and normal service-name resolution |
+| VIP smoke | The complete shared local-cluster/frontend checks followed by external worker VIP/DNS qualification |
+
+Local curl uses the unchanged service DNS identity and exact protected
+`/etc/haproxy/openbao-ca.crt`, bound source and destination `127.0.0.1`, and
+fixed port 8200. No loopback SAN, TLS bypass or additional listener is required.
+The client ACL must include exactly the reviewed literal `127.0.0.1/32` for
+preparation. This permits local processes, not only the probe. It does not grant
+external clients access to individual VM addresses. Keep the external worker's
+client source and the management SSH policy separate.
+
+Both activation plans bind the VIP-only contract and all three local caller,
+CA, source, destination and tool observations. The listener-owner inspection is
+read-only root work; TLS requests run as the existing non-root SSH user. It
+does not replace the daemon SELinux and prospective CA-access guards. Local
+HAProxy failure still rolls back HAProxy on all hosts. VIP failure rolls back
+Keepalived and withdraws the VIP while leaving the previously qualified HAProxy
+phase running. Neither phase automatically commits private desired state.
+
+#### Stopped HAProxy Local Preparation
+
+For an already active OpenBao cluster with stopped edge services, the CI-only
+`openbao-haproxy-local-prepare-plan` and `openbao-haproxy-local-prepare` routes
+perform exactly one reviewed transition: the existing client ACL without the
+literal `127.0.0.1/32` to the current ACL containing it. The latter route is the
+apply; there is no `-apply` alias or free-form repair input.
+
+Declare VIP-only mode, SSH active status, port 8200 and the loopback ACL entry;
+keep both activation readiness flags false and both edge services desired
+disabled/stopped for this preparation pipeline. The complete disjoint three-host
+Rocky cohort must have matching active OpenBao custody, protected exact CA bytes,
+no active edge guard, no retained HAProxy/Keepalived process/listener and no VIP.
+Firewalld must be explicitly and actually disabled/stopped with managed exact
+permanent policy. No service or firewall lifecycle change is performed.
+
+Read-only source/target guards and a linear all-host barrier accept only all-three
+exact predecessors or all-three completed successors. They reject mixed cohorts,
+partial configuration/manifest/rule state, foreign bytes and unsafe paths without
+repair. Apply writes only the natively validated HAProxy configuration, the one
+offline loopback client rich rule, and the existing-format firewall manifest last.
+It then reauthenticates the result. The launcher requires a fresh check, normal
+apply, a real zero-change second apply and a zero-change post-check, each with
+complete three-host evidence.
+
+Use the `platform-ci` `openbao-haproxy-local-prepare` selector with separate
+tokenless GitLab environment scope, the SSH bundle/known hosts and the two existing
+CA File inputs. It reuses the operations component and shared mutation lock.
+Exclude concurrent lifecycle, preparation and out-of-band path changes. A partial
+write or interruption remains failed and requires reviewed recovery; it is not
+automatically rolled back or repaired. Packages, certificates, keys, global trust,
+SELinux policy and services are not changed by this route.
+
+After preparation succeeds, commit HAProxy readiness true **before starting**
+the fresh HAProxy activation pipeline. Plan and manual activation use that same
+revision. Record the successful HAProxy handoff before the separately authorized
+Keepalived pipeline. VIP-only support does not itself qualify an owner-failover
+exercise, Kubernetes Pod access or broader endpoint-release acceptance.
 
 ### Worker CA Preparation
 

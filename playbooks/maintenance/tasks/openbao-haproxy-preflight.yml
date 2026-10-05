@@ -44,6 +44,10 @@
 - name: Qualify read-only OpenBao edge probe prerequisites
   ansible.builtin.include_tasks: ../../tasks/openbao-edge-probe.yml
 
+- name: Qualify each stopped-host OpenBao local probe before approval
+  ansible.builtin.include_tasks: ../../tasks/openbao-local-probe.yml
+  when: openbao_edge_vip_only | default(false)
+
 - name: Inspect current OpenBao edge services
   ansible.builtin.service_facts:
 
@@ -123,5 +127,16 @@
       edge: "{{ openbao_haproxy_activation_edge_observations }}"
       caller_sources: "{{ openbao_haproxy_activation_caller_sources }}"
       probe: "{{ openbao_edge_probe_observation }}"
+  run_once: true # noqa run-once[task]
+  no_log: true
+
+- name: Bind VIP-only contract and all local probes into HAProxy approval
+  ansible.builtin.set_fact:
+    openbao_haproxy_activation_evidence: >-
+      {{ openbao_haproxy_activation_evidence | combine({
+           'vip_only': true,
+           'local_probes': groups['openbao'] | map('extract', hostvars, 'openbao_local_probe_observation')
+             | sort(attribute='inventory_host') | list}) }}
+  when: openbao_edge_vip_only | default(false)
   run_once: true # noqa run-once[task]
   no_log: true

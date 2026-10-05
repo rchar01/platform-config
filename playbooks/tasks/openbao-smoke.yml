@@ -96,6 +96,7 @@
   loop_control:
     label: "{{ item.name }}"
   run_once: true # noqa run-once[task]
+  when: not openbao_edge_vip_only | default(false)
 
 - name: Require every OpenBao HAProxy path routes to active OpenBao
   ansible.builtin.assert:
@@ -110,6 +111,7 @@
   loop_control:
     label: "{{ item.item.name }}"
   run_once: true # noqa run-once[task]
+  when: not openbao_edge_vip_only | default(false)
 
 - name: Require typed worker HAProxy health and marked cluster identity
   ansible.builtin.assert:
@@ -120,5 +122,19 @@
       - (item.stdout_lines[:-1] | join('\n') | from_json).cluster_id == openbao_smoke_active_observations[0].cluster_id
     fail_msg: Worker HAProxy health must be active, unsealed and match the marked cluster.
   loop: "{{ openbao_smoke_haproxy_health.results }}"
-  when: openbao_active_status_via_ssh | default(false)
+  when:
+    - openbao_active_status_via_ssh | default(false)
+    - not openbao_edge_vip_only | default(false)
+  run_once: true # noqa run-once[task]
+
+- name: Qualify every local OpenBao HAProxy path for VIP-only smoke
+  ansible.builtin.include_tasks: openbao-local-health.yml
+  when: openbao_edge_vip_only | default(false)
+
+- name: Report the scope of VIP-only pre-VIP smoke
+  ansible.builtin.debug:
+    msg: >-
+      All three local HAProxy loopback paths passed; external VIP and service-DNS
+      qualification requires the separate VIP checks after Keepalived activation.
+  when: openbao_edge_vip_only | default(false)
   run_once: true # noqa run-once[task]

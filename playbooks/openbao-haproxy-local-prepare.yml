@@ -1,0 +1,31 @@
+---
+- name: Prepare only the stopped OpenBao HAProxy loopback client ACL
+  hosts: "{{ ansible_limit | default('openbao') }}"
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require the explicit complete OpenBao preparation selection
+      ansible.builtin.assert:
+        that:
+          - groups.get('openbao', []) | length == 3
+          - ansible_limit | default('') | length > 0
+          - ansible_play_hosts_all | sort == groups.get('openbao', []) | sort
+          - query('ansible.builtin.inventory_hostnames', ansible_limit) | sort == groups['openbao'] | sort
+          - groups['openbao'] | difference(groups.get('rocky', [])) | length == 0
+          - >-
+            groups['openbao'] | intersect(groups | dict2items
+              | selectattr('key', 'in', ['rke2_cluster', 'rke2_servers', 'rke2_agents',
+                  'registry', 'registry_clients', 'gitlab', 'gitlab_runners', 'monitoring',
+                  'bastion', 'k8s_bastion', 'load_balancers', 'haproxy', 'openbao_storage'])
+              | map(attribute='value') | flatten) | length == 0
+        fail_msg: Local HAProxy preparation requires an explicit limit selecting exactly all three OpenBao hosts.
+
+    - name: Inspect preparation host facts without convergence
+      ansible.builtin.setup:
+
+    - name: Run the task-only stopped HAProxy preparation
+      ansible.builtin.include_role:
+        name: openbao_haproxy
+        tasks_from: local_prepare.yml

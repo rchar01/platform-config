@@ -73,6 +73,23 @@
             quiet: true
             fail_msg: OpenBao HAProxy caller source changed after approval; prepare a fresh plan after review.
 
+        - name: Recheck local OpenBao probe prerequisites immediately before enablement
+          ansible.builtin.include_tasks: ../tasks/openbao-local-probe.yml
+          when: openbao_edge_vip_only | default(false)
+
+        - name: Require unchanged approved local OpenBao probe observations
+          ansible.builtin.assert:
+            that:
+              - openbao_edge_prepared.plan.evidence.vip_only is sameas true
+              - >-
+                openbao_edge_prepared.plan.evidence.local_probes
+                | selectattr('inventory_host', 'equalto', inventory_hostname) | list
+                == [openbao_local_probe_observation]
+            quiet: true
+            fail_msg: Local OpenBao probe prerequisites changed after approval; prepare a fresh plan after review.
+          when: openbao_edge_vip_only | default(false)
+          no_log: true
+
         - name: Enable verified staged local OpenBao HAProxy
           ansible.builtin.include_role:
             name: openbao_haproxy
@@ -192,6 +209,10 @@
 
     - name: Query local OpenBao HAProxy client path
       block:
+        - name: Qualify the fixed local HAProxy path for VIP-only activation
+          ansible.builtin.include_tasks: ../tasks/openbao-local-health.yml
+          when: openbao_edge_vip_only | default(false)
+
         - name: Wait for the strict OpenBao HAProxy health check
           ansible.builtin.command:
             argv: >-
@@ -218,6 +239,7 @@
           # One initial attempt plus nine retries lets backend checks settle.
           retries: 9
           delay: 1
+          when: not openbao_edge_vip_only | default(false)
           until:
             - openbao_haproxy_activation_health.rc | default(-1) == 0
             - >-
@@ -235,7 +257,9 @@
               - >-
                 (openbao_haproxy_activation_health.stdout_lines[:-1] | join('\n') | from_json).cluster_id
                 == openbao_active_observation.cluster_id
-          when: openbao_active_status_via_ssh | default(false)
+          when:
+            - openbao_active_status_via_ssh | default(false)
+            - not openbao_edge_vip_only | default(false)
           register: openbao_haproxy_activation_typed_health
       rescue:
         - name: Report failed OpenBao HAProxy health check
@@ -250,6 +274,7 @@
       ansible.builtin.set_fact:
         openbao_haproxy_path_qualified: >-
           {{
+            (openbao_local_health_qualified | default(false)) if openbao_edge_vip_only | default(false) else (
             openbao_haproxy_activation_health is succeeded
             and openbao_haproxy_activation_health is not unreachable
             and openbao_haproxy_activation_health is not skipped
@@ -260,6 +285,7 @@
                  else openbao_haproxy_activation_health.stdout | default('') == '200')
             and (not openbao_active_status_via_ssh | default(false)
                  or (openbao_haproxy_activation_typed_health | default({})) is succeeded)
+            )
           }}
 
     - name: Roll back OpenBao HAProxy after failed path qualification

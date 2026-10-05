@@ -1,0 +1,161 @@
+---
+# Read-only and endpoint-free: also runs while HAProxy is stopped, before approval.
+- name: Require the fixed canonical OpenBao local probe contract
+  ansible.builtin.assert:
+    that:
+      - openbao_edge_vip_only | default(false) is sameas true
+      - openbao_active_status_via_ssh | default(false) is sameas true
+      - openbao_failover_mode is not defined
+      - groups.get('openbao', []) | length == 3
+      - ansible_play_hosts_all | sort == groups['openbao'] | sort
+      - openbao_cluster_members | map(attribute='name') | sort == groups['openbao'] | sort
+      - inventory_hostname in groups['openbao']
+      - >-
+        hostvars[inventory_hostname].ansible_connection
+        | default(lookup('ansible.builtin.config', 'DEFAULT_TRANSPORT')) in ['ssh', 'ansible.builtin.ssh']
+      - not lookup('ansible.builtin.config', 'DEFAULT_KEEP_REMOTE_FILES')
+      - openbao_client_port is integer
+      - openbao_client_port == 8200
+      - openbao_haproxy_client_port | default(openbao_client_port) is integer
+      - openbao_haproxy_client_port | default(openbao_client_port) == openbao_client_port
+      - openbao_haproxy_service_name | default('haproxy.service') == 'haproxy.service'
+      - openbao_haproxy_backend_ca_path | default('/etc/haproxy/openbao-ca.crt') == '/etc/haproxy/openbao-ca.crt'
+      - openbao_tls_ca_sha256 is string
+      - openbao_tls_ca_sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: VIP-only local qualification requires the canonical cohort, native SSH and fixed HAProxy port, unit and CA.
+
+- name: Inspect native caller and protected local OpenBao probe prerequisites
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import hashlib, ipaddress, json, os, pwd, re, shutil, stat, subprocess, sys
+
+        def require(condition):
+            if not condition:
+                raise ValueError("prerequisite rejected")
+
+        def metadata(info, fields):
+            return {key: getattr(info, key) for key in fields}
+
+        reason = "input"
+        try:
+            data = json.load(sys.stdin)
+            dns = data["dns"]
+            require(isinstance(dns, str) and 0 < len(dns) <= 253 and "." in dns)
+            require(all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+                        for part in dns.split(".")))
+            require(type(data["port"]) is int and data["port"] == 8200)
+            reason = "caller"
+            uid, gid = os.geteuid(), os.getegid()
+            require(uid == os.getuid() > 0 and gid == os.getgid() > 0)
+            user = pwd.getpwuid(uid).pw_name
+            require(not data["ssh_user"] or data["ssh_user"] == user)
+            reason = "source-policy"
+            sources = data["client_sources"]
+            require(isinstance(sources, list) and "127.0.0.1/32" in sources)
+            for value in sources:
+                require(isinstance(value, str) and "/" in value)
+                ipaddress.IPv4Network(value)
+            reason = "ssh-context"
+            peer, peer_port, destination, port = os.environ["SSH_CONNECTION"].split()
+            peer, destination = ipaddress.IPv4Address(peer), ipaddress.IPv4Address(destination)
+            require(not (peer.is_loopback or peer.is_unspecified or peer.is_multicast))
+            require(not (destination.is_loopback or destination.is_unspecified or destination.is_multicast))
+            for value in (peer_port, port):
+                require(value.isascii() and value.isdecimal() and 1 <= int(value) <= 65535)
+            require(int(port) == int(data["ssh_port"]))
+            reason = "management-source"
+            values = data["management_sources"]
+            require(isinstance(values, list) and bool(values))
+            networks = []
+            for value in values:
+                require(isinstance(value, str) and "/" in value)
+                networks.append(ipaddress.IPv4Network(value))
+            require(any(peer in network for network in networks))
+            reason = "tools"
+            tools = {name: shutil.which(name, path="/usr/bin:/usr/sbin:/bin:/sbin")
+                     for name in ("curl", "systemctl", "ss")}
+            require(all(tools.values()))
+            reason = "curl-execution"
+            try:
+                version = subprocess.run([tools["curl"], "--disable", "--version"],
+                                         check=True, capture_output=True, text=True, timeout=60).stdout
+            except subprocess.TimeoutExpired:
+                sys.exit("curl-timeout")
+            reason = "curl-capability"
+            require("https" in version.split() and "SSL" in version.split())
+            reason = "ca-integrity"
+            parents = {}
+            parent_fields = ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode")
+            for directory in ("/", "/etc", "/etc/haproxy"):
+                info = os.lstat(directory)
+                require(stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0)
+                require(not stat.S_IMODE(info.st_mode) & 0o022)
+                parents[directory] = metadata(info, parent_fields)
+            path = "/etc/haproxy/openbao-ca.crt"
+            require(os.path.realpath(path) == path)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                before = os.fstat(stream.fileno())
+                require(stat.S_ISREG(before.st_mode) and before.st_uid == before.st_gid == 0)
+                require(before.st_nlink == 1 and stat.S_IMODE(before.st_mode) == 0o644)
+                require(0 < before.st_size <= 1048576)
+                content = stream.read(1048577)
+                after = os.fstat(stream.fileno())
+            fields = parent_fields + ("st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")
+            ca_metadata = metadata(before, fields)
+            require(ca_metadata == metadata(after, fields) == metadata(os.lstat(path), fields))
+            require(all(parents[parent] == metadata(os.lstat(parent), parent_fields) for parent in parents))
+            require(len(content) == before.st_size)
+            require(hashlib.sha256(content).hexdigest() == data["ca_sha256"])
+            print(json.dumps(dict(data, transport="ssh-local", uid=uid, gid=gid, user=user,
+                                  source="127.0.0.1", destination="127.0.0.1", ca_path=path,
+                                  ssh_peer=str(peer), ssh_destination=str(destination), ssh_port=int(port),
+                                  ca_metadata=ca_metadata, ca_parents=parents, tools=tools,
+                                  curl_version=version), sort_keys=True))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            sys.exit(reason)
+    stdin: >-
+      {{ {'inventory_host': inventory_hostname,
+          'ssh_host': ansible_host | default(inventory_hostname),
+          'ssh_port': ansible_port | default(22),
+          'ssh_user': ansible_user | default(ansible_ssh_user | default(
+            lookup('ansible.builtin.config', 'DEFAULT_REMOTE_USER') | default('', true))),
+          'ca_sha256': openbao_tls_ca_sha256,
+          'client_sources': openbao_haproxy_client_allowed_sources,
+          'management_sources': openbao_edge_management_allowed_sources | default([]),
+          'dns': openbao_service_dns, 'port': openbao_client_port} | to_json }}
+  become: false
+  vars:
+    ansible_become: false
+    ansible_connection: ansible.builtin.ssh
+    ansible_pipelining: true
+    ansible_ssh_pipelining: true
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  ignore_unreachable: true
+  register: _openbao_local_probe
+  no_log: true
+
+- name: Require authenticated local OpenBao probe prerequisites
+  ansible.builtin.assert:
+    that:
+      - _openbao_local_probe is not unreachable
+      - _openbao_local_probe is not skipped
+      - _openbao_local_probe.rc | default(-1) == 0
+    quiet: true
+    fail_msg: >-
+      OpenBao local probe prerequisites failed (reason:
+      {{ _probe_reason if _probe_reason in ['input', 'caller', 'source-policy', 'ssh-context',
+         'management-source', 'tools', 'curl-execution', 'curl-timeout', 'curl-capability',
+         'ca-integrity'] else 'execution' }}).
+  vars:
+    _probe_reason: "{{ _openbao_local_probe.stderr | default('') | trim }}"
+
+- name: Record stable original-host OpenBao local probe observations
+  ansible.builtin.set_fact:
+    openbao_local_probe_observation: "{{ _openbao_local_probe.stdout | from_json }}"
+  no_log: true

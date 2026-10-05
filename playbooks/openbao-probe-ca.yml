@@ -8,6 +8,7 @@
   vars:
     _openbao_probe_config: "{{ hostvars[(groups['openbao'] | sort | first)] }}"
     openbao_active_status_via_ssh: "{{ _openbao_probe_config.openbao_active_status_via_ssh }}"
+    openbao_edge_vip_only: "{{ _openbao_probe_config.openbao_edge_vip_only | default(false) }}"
     openbao_edge_probe_host: "{{ _openbao_probe_config.openbao_edge_probe_host }}"
     openbao_edge_probe_ca_path: "{{ _openbao_probe_config.openbao_edge_probe_ca_path }}"
     openbao_edge_management_allowed_sources: "{{ _openbao_probe_config.openbao_edge_management_allowed_sources }}"

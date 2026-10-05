@@ -1480,6 +1480,13 @@ all three node-local HAProxy paths with:
 make smoke-openbao ENV=dev LIMIT=openbao
 ```
 
+For a network that allows only the VIP, explicitly select
+[`openbao_edge_vip_only`](../roles/openbao_haproxy/README.md#vip-only-client-networks)
+and complete its stopped-HAProxy loopback ACL preparation first. In that mode,
+HAProxy activation and shared smoke qualify all three local frontends; external
+access remains unqualified until Keepalived's worker-to-VIP checks succeed.
+Keep the two activation pipelines and their rollback boundaries separate.
+
 This pre-VIP smoke deliberately does not check Keepalived or VIP ownership. After
 VIP activation, use `smoke-openbao-vip`, which imports these existing checks and
 adds the VIP contract described below.
