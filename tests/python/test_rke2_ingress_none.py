@@ -199,6 +199,48 @@ def test_native_process_titles_and_original_argv(evidence, style):
     assert preflight(evidence)["status"] == "ready"
 
 
+@pytest.fixture
+def embedded_evidence(evidence, monkeypatch):
+    # Synthetic payloads replace only the authenticated archive digests. Both
+    # source files and live objects still pass the complete migration validator.
+    archives = {"rke2-traefik": b"f", "rke2-traefik-crd": b"crd"}
+    monkeypatch.setattr(v, "CHART_CONTENT_SHA256", {name: v.sha(data) for name, data in archives.items()}, raising=False)
+    for host in SERVERS:
+        observation = evidence[2][host]
+        for chart in observation["cluster"]["objects"]:
+            name = chart["metadata"]["name"]
+            if chart["kind"] != "HelmChart" or name not in archives:
+                continue
+            chart["spec"].pop("chart")
+            chart["spec"]["chartContent"] = base64.b64encode(archives[name]).decode()
+            observation["manifests"][name + ".yaml"] = yaml.safe_dump(chart)
+    return evidence
+
+
+def test_native_embedded_charts_match_authenticated_archives(embedded_evidence):
+    assert preflight(embedded_evidence)["status"] == "ready"
+
+
+@pytest.mark.parametrize("change", [
+    lambda spec: spec.update(chartContent="Y3Jk"),  # valid bytes of the other release
+    lambda spec: spec.update(chartContent="Zg==\n"),
+    lambda spec: spec.update(chartContent="Zh=="),  # same decoded bytes, noncanonical padding bits
+    lambda spec: spec.update(chartContent="!"),
+    lambda spec: spec.update(chartContent=[]),
+    lambda spec: spec.update(chartContent="A" * (4 * 1024 * 1024 + 1)),
+    lambda spec: spec.update(chart="https://%{KUBERNETES_API}%/static/charts/rke2-traefik-39.0.703.tgz"),
+    lambda spec: spec.update(repo="https://foreign.example.test"),
+    lambda spec: spec.update(valuesSecrets=[{"name": "foreign"}]),
+])
+def test_embedded_chart_content_rejections(embedded_evidence, change):
+    observation = embedded_evidence[2][SERVERS[-1]]
+    chart = yaml.safe_load(observation["manifests"]["rke2-traefik.yaml"])
+    change(chart["spec"])
+    observation["manifests"]["rke2-traefik.yaml"] = yaml.safe_dump(chart)
+    with pytest.raises(v.Invalid, match="unsupported-helmchart"):
+        preflight(embedded_evidence)
+
+
 @pytest.mark.parametrize("host", [SERVERS[-1], HOSTS[-1]])
 @pytest.mark.parametrize("field,value,reason", [
     ("cmdline", ["/usr/bin/rke2 {role} --config=/other"], "process-override"),

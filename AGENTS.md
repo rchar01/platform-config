@@ -138,6 +138,8 @@
   scope, all-server staging before serial restarts, actual quorum and independent
   uninstall verification. Admit exact native rewritten process titles only with
   fixed systemd launch arguments and matching running/installed executable identity.
+  Embedded charts require canonical bounded base64 and exact released-runtime
+  archive digests; never infer archive identity from its chart version alone.
   Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status

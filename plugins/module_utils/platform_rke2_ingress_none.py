@@ -21,6 +21,12 @@ import yaml
 VERSION = "v1.35.5+rke2r2"
 MIGRATION = "2026-10-rke2-traefik-to-none"
 CHARTS = {"rke2-traefik": "39.0.703", "rke2-traefik-crd": "39.0.702"}
+# Decoded chartContent in the released v1.35.5-rke2r2 linux/amd64 runtime.
+# These are the packaged archives, after RKE2's Chart.yaml transformation.
+CHART_CONTENT_SHA256 = {
+    "rke2-traefik": "cebb885f8beaeabc9a1184952ec09869deaa87f29cf7bcdf1db4253f8ba18848",
+    "rke2-traefik-crd": "c71665ad8d4d3cf667136b316aac8db742ab5d1fdc88e053183062a7e83c6a99",
+}
 STAGES = ("prepared", "staged", "restarting", "restarted", "complete")
 BASE = "/var/lib/rancher/rke2/server/manifests/"
 SOURCE = "rke2-traefik-config.yaml"
@@ -217,12 +223,24 @@ def addon_owned(obj, addon):
 
 def chart(obj, release):
     spec = obj["spec"]
+    content = spec.get("chartContent")
+    if content in (None, ""):
+        source_matches = spec.get("chart") == "https://%{KUBERNETES_API}%/static/charts/" + release + "-" + CHARTS[release] + ".tgz"
+    else:
+        need(isinstance(content, str) and len(content) <= 4 * 1024 * 1024, "unsupported-helmchart")
+        try:
+            archive = base64.b64decode(content, validate=True)
+        except ValueError as error:
+            raise Invalid("unsupported-helmchart") from error
+        source_matches = (spec.get("chart") in (None, "")
+                          and base64.b64encode(archive).decode("ascii") == content
+                          and sha(archive) == CHART_CONTENT_SHA256[release])
     need(obj["metadata"].get("namespace") == "kube-system"
-         and spec.get("chart") == "https://%{KUBERNETES_API}%/static/charts/" + release + "-" + CHARTS[release] + ".tgz"
+         and source_matches
          and spec.get("targetNamespace", "kube-system") == "kube-system"
          and spec.get("driver", "secret") == "secret"
          and spec.get("helmVersion", "v3") in ("", "v3")
-         and not any(spec.get(field) for field in ("chartContent", "repo", "valuesSecrets", "values", "takeOwnership")),
+         and not any(spec.get(field) for field in ("repo", "valuesSecrets", "values", "takeOwnership")),
          "unsupported-helmchart")
     need("helmcharts.helm.cattle.io/unmanaged" not in obj["metadata"].get("annotations", {}), "unmanaged-helmchart")
 
