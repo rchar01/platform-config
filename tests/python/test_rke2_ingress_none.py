@@ -143,7 +143,8 @@ def example():
                               "service": {"LoadState": "loaded", "ActiveState": "active", "SubState": "running", "UnitFileState": "enabled", "MainPID": "100",
                                           "InvocationID": "before-" + host, "ExecStart": "{ path=/usr/bin/rke2 ; argv[]=/usr/bin/rke2 " + role + " ; ignore_errors=no ; }",
                                           "Environment": "", "EnvironmentFiles": "", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/system/rke2-" + role + ".service", "User": ""},
-                              "cmdline": ["/usr/bin/rke2", role], "env_files": {}, "api_ready": role == "server"}
+                              "cmdline": ["/usr/bin/rke2 " + role], "executable": "/usr/bin/rke2",
+                              "executable_matches_installed": True, "env_files": {}, "api_ready": role == "server"}
         if role == "server":
             observations[host]["cluster"] = copy.deepcopy(snapshot)
             observations[host]["cluster"]["etcd"][0]["Status"]["header"]["member_id"] = SERVERS.index(host) + 1
@@ -189,6 +190,152 @@ def test_valid_plan_and_native_manifest_contract(evidence):
     assert evidence[2][SERVERS[0]]["record"] is None
 
 
+@pytest.mark.parametrize("style", ["absolute-title", "bare-title", "absolute-argv", "bare-argv"])
+def test_native_process_titles_and_original_argv(evidence, style):
+    for host, observation in evidence[2].items():
+        role = "server" if host in SERVERS else "agent"
+        executable = "/usr/bin/rke2" if style.startswith("absolute") else "rke2"
+        observation["cmdline"] = [executable + " " + role] if style.endswith("title") else [executable, role]
+    assert preflight(evidence)["status"] == "ready"
+
+
+@pytest.fixture
+def embedded_evidence(evidence, monkeypatch):
+    # Synthetic payloads replace only the authenticated archive digests. Both
+    # source files and live objects still pass the complete migration validator.
+    archives = {"rke2-traefik": b"f", "rke2-traefik-crd": b"crd"}
+    monkeypatch.setattr(v, "CHART_CONTENT_SHA256", {name: v.sha(data) for name, data in archives.items()}, raising=False)
+    for host in SERVERS:
+        observation = evidence[2][host]
+        for chart in observation["cluster"]["objects"]:
+            name = chart["metadata"]["name"]
+            if chart["kind"] != "HelmChart" or name not in archives:
+                continue
+            chart["spec"].pop("chart")
+            chart["spec"]["chartContent"] = base64.b64encode(archives[name]).decode()
+            observation["manifests"][name + ".yaml"] = yaml.safe_dump(chart)
+    return evidence
+
+
+def test_native_embedded_charts_match_authenticated_archives(embedded_evidence):
+    assert preflight(embedded_evidence)["status"] == "ready"
+
+
+def test_native_hcc_default_is_authenticated(evidence):
+    for host in SERVERS:
+        hcc = next(value for value in evidence[2][host]["cluster"]["objects"] if value["kind"] == "HelmChartConfig")
+        hcc["spec"]["failurePolicy"] = "reinstall"
+    decision = preflight(evidence)
+    assert decision["status"] == "ready"
+    assert decision["baseline"]["cleanup"]["hcc"] == v.signature(hcc)
+
+
+@pytest.mark.parametrize("extra", [
+    {"failurePolicy": "abort"}, {"failurePolicy": ""}, {"failurePolicy": None},
+    {"failurePolicy": True}, {"failurePolicy": 1}, {"values": {}}, {"valuesSecrets": []},
+])
+def test_native_hcc_defaults_preserve_exact_spec_validation(evidence, extra):
+    for host in SERVERS:
+        hcc = next(value for value in evidence[2][host]["cluster"]["objects"] if value["kind"] == "HelmChartConfig")
+        hcc["spec"].update(extra)
+    with pytest.raises(v.Invalid, match="live-hcc-drift"):
+        preflight(evidence)
+
+
+@pytest.fixture
+def native_manifest_evidence(evidence):
+    for host in SERVERS:
+        snapshot = evidence[2][host]["cluster"]
+        for index, secret in enumerate(snapshot["releases"]):
+            release = v.release_documents(secret)
+            docs = v.documents(release["manifest"])
+            for obj in docs:
+                if obj["kind"] == "DaemonSet":
+                    obj["spec"]["minReadySeconds"] = 0
+                    obj["spec"]["template"]["spec"]["hostNetwork"] = False
+                if obj["kind"] == "CustomResourceDefinition":
+                    obj["status"] = {"acceptedNames": {"kind": "", "plural": ""}}
+                    actual = next(value for value in snapshot["objects"] if v.key(value) == v.key(obj))
+                    actual["status"] = {"acceptedNames": copy.deepcopy(actual["spec"]["names"])}
+            release["manifest"] = yaml.safe_dump_all(docs)
+            snapshot["releases"][index] = encode_release(release)
+    return evidence
+
+
+def test_native_manifest_status_and_omitted_defaults(native_manifest_evidence):
+    before = copy.deepcopy(native_manifest_evidence)
+    decision = preflight(native_manifest_evidence)
+    assert decision["status"] == "ready" and native_manifest_evidence == before
+    daemon = next(value for value in before[2][SERVERS[0]]["cluster"]["objects"] if value["kind"] == "DaemonSet")
+    assert decision["baseline"]["removed"][v.key(daemon)] == v.signature(daemon)
+
+
+@pytest.mark.parametrize("change", [
+    lambda obj: obj["spec"].update(minReadySeconds=1),
+    lambda obj: obj["spec"].update(minReadySeconds=False),
+    lambda obj: obj["spec"]["template"]["spec"].update(hostNetwork=True),
+    lambda obj: obj["spec"]["template"]["spec"].update(hostNetwork=0),
+    lambda obj: obj["spec"]["template"]["spec"]["containers"][0].update(image="foreign.example.test/changed:1"),
+])
+def test_native_manifest_defaults_reject_spec_drift(native_manifest_evidence, change):
+    snapshot = native_manifest_evidence[2][SERVERS[0]]["cluster"]
+    change(next(value for value in snapshot["objects"] if value["kind"] == "DaemonSet"))
+    with pytest.raises(v.Invalid, match="installed-manifest-drift"):
+        preflight(native_manifest_evidence)
+
+
+def test_native_manifest_status_does_not_hide_crd_spec_drift(native_manifest_evidence):
+    snapshot = native_manifest_evidence[2][SERVERS[0]]["cluster"]
+    crd = next(value for value in snapshot["objects"] if value["kind"] == "CustomResourceDefinition")
+    crd["spec"]["scope"] = "Cluster"
+    with pytest.raises(v.Invalid, match="installed-manifest-drift"):
+        preflight(native_manifest_evidence)
+
+
+@pytest.mark.parametrize("change", [
+    lambda spec: spec.update(chartContent="Y3Jk"),  # valid bytes of the other release
+    lambda spec: spec.update(chartContent="Zg==\n"),
+    lambda spec: spec.update(chartContent="Zh=="),  # same decoded bytes, noncanonical padding bits
+    lambda spec: spec.update(chartContent="!"),
+    lambda spec: spec.update(chartContent=[]),
+    lambda spec: spec.update(chartContent="A" * (4 * 1024 * 1024 + 1)),
+    lambda spec: spec.update(chart="https://%{KUBERNETES_API}%/static/charts/rke2-traefik-39.0.703.tgz"),
+    lambda spec: spec.update(repo="https://foreign.example.test"),
+    lambda spec: spec.update(valuesSecrets=[{"name": "foreign"}]),
+])
+def test_embedded_chart_content_rejections(embedded_evidence, change):
+    observation = embedded_evidence[2][SERVERS[-1]]
+    chart = yaml.safe_load(observation["manifests"]["rke2-traefik.yaml"])
+    change(chart["spec"])
+    observation["manifests"]["rke2-traefik.yaml"] = yaml.safe_dump(chart)
+    with pytest.raises(v.Invalid, match="unsupported-helmchart"):
+        preflight(embedded_evidence)
+
+
+@pytest.mark.parametrize("host", [SERVERS[-1], HOSTS[-1]])
+@pytest.mark.parametrize("field,value,reason", [
+    ("cmdline", ["/usr/bin/rke2 {role} --config=/other"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2", "{role}", "--ingress-controller=none"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2 {role}", ""], "process-override"),
+    ("cmdline", ["/usr/bin/rke2  {role}"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2 {role} "], "process-override"),
+    ("cmdline", ["/other/rke2 {role}"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2 {other}"], "process-override"),
+    ("executable", "/other/rke2", "process-executable-drift"),
+    ("executable", "/usr/bin/rke2 (deleted)", "process-executable-drift"),
+    ("executable", None, "process-executable-drift"),
+    ("executable_matches_installed", False, "process-executable-drift"),
+    ("executable_matches_installed", "true", "process-executable-drift"),
+    ("executable_matches_installed", None, "process-executable-drift"),
+])
+def test_process_overrides_and_executable_drift_fail_closed(evidence, host, field, value, reason):
+    role = "server" if host in SERVERS else "agent"
+    evidence[2][host][field] = [part.format(role=role, other="agent" if role == "server" else "server")
+                              for part in value] if isinstance(value, list) else value
+    with pytest.raises(v.Invalid, match=reason):
+        preflight(evidence)
+
+
 def test_inventory_and_bundled_release_pins(evidence):
     variables, _, observations = evidence
     for field, value in (("platform_ingress_controller", "traefik"), ("rke2_version", "v1.36.0+rke2r1"),
@@ -220,6 +367,63 @@ def test_inventory_and_bundled_release_pins(evidence):
 def test_dependency_rejections(evidence, mutation, reason):
     mutation(evidence[2][SERVERS[0]]["cluster"])
     with pytest.raises(v.Invalid, match=reason):
+        preflight(evidence)
+
+
+@pytest.fixture
+def unrelated_helm_installers(evidence):
+    pod_spec = {"containers": [{"name": "helm", "image": "rancher/klipper-helm:example",
+                                "args": ["install", "--set-string", "global.systemDefaultIngressClass=traefik"]}]}
+    job = obj("Job", "helm-install-application", {"template": {"spec": pod_spec}}, "kube-system")
+    job["metadata"]["ownerReferences"] = [{"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart",
+                                          "name": "application", "uid": "uid-HelmChart-application", "controller": True}]
+    pod = obj("Pod", "helm-install-application-example", copy.deepcopy(pod_spec), "kube-system")
+    pod["metadata"]["ownerReferences"] = [{"apiVersion": "batch/v1", "kind": "Job", "name": job["metadata"]["name"],
+                                          "uid": job["metadata"]["uid"], "controller": True}]
+    for host in SERVERS:
+        evidence[2][host]["cluster"]["objects"].extend(copy.deepcopy([job, pod]))
+    return evidence
+
+
+@pytest.mark.parametrize("parent", ["present", "absent", "replaced"])
+def test_unrelated_helm_global_argument_is_not_controller_identity(unrelated_helm_installers, parent):
+    evidence = unrelated_helm_installers
+    for host in SERVERS:
+        snapshot = evidence[2][host]["cluster"]
+        job = next(value for value in snapshot["objects"] if value["kind"] == "Job")
+        if parent == "absent":
+            snapshot["objects"].remove(job)
+        elif parent == "replaced":
+            job["metadata"]["uid"] = "replacement-job"
+    before = copy.deepcopy(evidence)
+    baseline = preflight(evidence)["baseline"]
+    assert evidence == before
+    snapshot = evidence[2][SERVERS[0]]["cluster"]
+    for value in snapshot["objects"]:
+        if value["kind"] in ("Job", "Pod"):
+            signature = v.signature(value)
+            assert not v.controller_related(value) and v.signature(value) == signature
+    snapshot["objects"] = [value for value in snapshot["objects"] if v.key(value) not in baseline["removed"]]
+    snapshot.update(releases=[], helm_storage=[])
+    v.authenticate_cluster(snapshot, baseline, final=True)
+
+
+@pytest.mark.parametrize("kind", ["Job", "Pod"])
+@pytest.mark.parametrize("change", ["namespace", "name", "container", "flag", "value", "image", "label", "other-arg"])
+def test_helm_global_argument_exclusion_is_narrow(unrelated_helm_installers, kind, change):
+    evidence = unrelated_helm_installers
+    value = next(value for value in evidence[2][SERVERS[0]]["cluster"]["objects"] if value["kind"] == kind)
+    pod = value["spec"]["template"]["spec"] if kind == "Job" else value["spec"]
+    container = pod["containers"][0]
+    if change == "namespace": value["metadata"]["namespace"] = "other"
+    if change == "name": value["metadata"]["name"] = "other"
+    if change == "container": container["name"] = "other"
+    if change == "flag": container["args"][1] = "--set"
+    if change == "value": container["args"][2] += "-other"
+    if change == "image": container["image"] = "traefik:3"
+    if change == "label": value["metadata"]["labels"] = {"app.kubernetes.io/name": "traefik"}
+    if change == "other-arg": container["args"].append("--controller=traefik")
+    with pytest.raises(v.Invalid, match="foreign-ingress-controller"):
         preflight(evidence)
 
 
@@ -390,6 +594,51 @@ def test_target_native_calls_are_bounded_and_failure_is_not_empty_success(monkey
         target.call([sys.executable, "-c", "print('x' * 2048)"])
 
 
+@pytest.fixture
+def target_io():
+    spec = importlib.util.spec_from_file_location("ingress_none_target", ROOT / "roles/rke2/files/ingress_none_target.py")
+    target = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(target)
+    return target
+
+
+def test_native_typed_lists_restore_omitted_item_identity(target_io, monkeypatch):
+    kinds = {path: kind for kind, path in target_io.PATHS.items()}
+    kinds.update({"/api/v1/namespaces/kube-system/secrets": "Secret",
+                  "/api/v1/namespaces/kube-system/configmaps": "ConfigMap"})
+
+    def raw(path):
+        endpoint = path.split("?", 1)[0]
+        parts = endpoint.split("/")
+        version = parts[2] if parts[1] == "api" else "/".join(parts[2:4])
+        kind = kinds[endpoint]
+        return {"kind": kind + "List", "apiVersion": version, "metadata": {},
+                "items": [{"metadata": {"name": "kube-system"}}] if kind == "Namespace" else []}
+
+    monkeypatch.setattr(target_io, "raw", raw)
+    monkeypatch.setattr(target_io, "call", lambda argv: "" if "secrets,configmaps" in argv else "{}")
+    result = target_io.cluster("server1")
+    assert result["objects"] == [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "kube-system"}}]
+
+
+@pytest.mark.parametrize("change,reason", [
+    (lambda value: value.update(kind="List"), "unexpected-list-identity"),
+    (lambda value: value.update(kind="SecretList"), "unexpected-list-identity"),
+    (lambda value: value.update(apiVersion="other/v1"), "unexpected-list-identity"),
+    (lambda value: value["metadata"].update({"continue": "next-page"}), "incomplete-list"),
+    (lambda value: value.update(metadata=[]), "incomplete-list"),
+    (lambda value: value["items"].append(None), "invalid-list-item"),
+    (lambda value: value["items"][0].update(kind="Secret"), "invalid-list-item"),
+    (lambda value: value["items"][0].update(apiVersion="other/v1"), "invalid-list-item"),
+])
+def test_native_typed_lists_reject_mismatches_and_partial_results(target_io, monkeypatch, change, reason):
+    value = {"kind": "NamespaceList", "apiVersion": "v1", "metadata": {}, "items": [{"metadata": {"name": "kube-system"}}]}
+    change(value)
+    monkeypatch.setattr(target_io, "raw", lambda _path: value)
+    with pytest.raises(target_io.Rejected, match=reason):
+        target_io.listing("/api/v1/namespaces", "Namespace")
+
+
 def test_native_rpm_environment_files_and_exact_defaults(evidence, monkeypatch):
     import io
 
@@ -399,6 +648,11 @@ def test_native_rpm_environment_files_and_exact_defaults(evidence, monkeypatch):
     spec.loader.exec_module(target)
     variables, rendered, observations = evidence
     cohort = v.inventory(GROUPS, variables, HOSTS)
+    native_readlink, native_samefile = target.os.readlink, target.os.path.samefile
+    monkeypatch.setattr(target.os, 'readlink', lambda path: '/usr/bin/rke2'
+                        if path == '/proc/100/exe' else native_readlink(path))
+    monkeypatch.setattr(target.os.path, 'samefile', lambda left, right: True
+                        if (left, right) == ('/proc/100/exe', '/usr/bin/rke2') else native_samefile(left, right))
     # EL10 links the EL8 packaging spec: /usr/local/lib/systemd/system is
     # rewritten to %{_unitdir}; the shipped sysconfig file contains these two
     # exact lines. Source: rancher/rke2-packaging/rpm/centos8/{server,agent}.
@@ -416,16 +670,22 @@ def test_native_rpm_environment_files_and_exact_defaults(evidence, monkeypatch):
         monkeypatch.setattr(target, 'call', lambda argv, **kwargs: original['version'] if '--version' in argv else 'ok')
         monkeypatch.setattr(target.os.path, 'lexists', lambda _path: False)
         monkeypatch.setattr(target, 'open', lambda path, *_args: io.BytesIO(
-            ('/usr/bin/rke2\0' + role + '\0').encode() if path.endswith('/cmdline') else b'HOME=/root\0RKE2_SELINUX=true\0'
+            ('/usr/bin/rke2 ' + role + '\0').encode() if path.endswith('/cmdline') else b'HOME=/root\0RKE2_SELINUX=true\0'
         ), raising=False)
         observed = target.inspect(role)
         assert set(observed['env_files']) == set(paths)
         assert observed['rke2_environment'] == ['RKE2_SELINUX=true']
+        assert observed['cmdline'] == ['/usr/bin/rke2 ' + role]
+        assert observed['executable'] == '/usr/bin/rke2' and observed['executable_matches_installed'] is True
         v.local(observed, member, rendered[host]['config'], HELPERS, cohort, rendered[host]['hcc'], host == 'server1')
         for override in ('RKE2_SELINUX=false', 'RKE2_CONFIG_FILE=/other', 'RKE2_INGRESS_CONTROLLER=traefik'):
             contents[paths[1]] = ('HOME=/root\nRKE2_SELINUX=true\n' + override + '\n').encode()
             with pytest.raises(v.Invalid, match='environment-file-override'):
                 v.local(target.inspect(role), member, rendered[host]['config'], HELPERS, cohort, rendered[host]['hcc'], host == 'server1')
+        for raw in (b'/usr/bin/rke2\0' + role.encode() + b'\0--config=/other', b'x' * 65536 + b'\0'):
+            monkeypatch.setattr(target, 'open', lambda _path, *_args: io.BytesIO(raw), raising=False)
+            with pytest.raises(target.Rejected, match='invalid-process-command-line'):
+                target.inspect(role)
 
 
 @pytest.fixture
@@ -478,7 +738,7 @@ def scenario(isolated_test_dir, namespace_root_runner):
     # /proc reads and native systemctl/kubectl/RKE2 process I/O. Journals, atomic
     # publication, mode checks and every production controller validator are real.
     module = r'''
-import builtins, copy, io, json, os, pathlib, sys
+import builtins, copy, io, json, os, pathlib, sys, types
 from ansible.module_utils.basic import AnsibleModule
 ROOT = pathlib.Path(ROOT_LITERAL)
 module = AnsibleModule(argument_spec={'argv': {'type':'list','elements':'str'}, 'stdin': {'type':'str'}, 'stdin_add_newline': {'type':'bool'}, 'expand_argument_vars': {'type':'bool'}}, supports_check_mode=True)
@@ -561,8 +821,10 @@ def call(argv, data=None, timeout=30, optional=False):
         persist()
     if '/secrets?' in uri:
         values = state['cluster']['releases']
+        kind = 'Secret'
     elif '/configmaps?' in uri:
         values = []
+        kind = 'ConfigMap'
     elif uri.split('?')[0] in namespace['PATHS'].values():
         kind = next(kind for kind,path in namespace['PATHS'].items() if path == uri.split('?')[0])
         values = copy.deepcopy([value for value in state['cluster']['objects'] if value['kind'] == kind])
@@ -574,16 +836,26 @@ def call(argv, data=None, timeout=30, optional=False):
             persist()
     else:
         parts = uri.split('?')[0].split('/')
-        values = state['cluster']['custom_resources'][parts[-1]+'.'+parts[2]]
-    return json.dumps({'items': values, 'metadata': {}})
+        name = parts[-1]+'.'+parts[2]
+        values = state['cluster']['custom_resources'][name]
+        kind = next(value['spec']['names']['kind'] for value in state['cluster']['objects']
+                    if value['kind'] == 'CustomResourceDefinition' and value['metadata']['name'] == name)
+    parts = uri.split('?')[0].split('/')
+    version = parts[2] if parts[1] == 'api' else '/'.join(parts[2:4])
+    items = [{name: value for name, value in item.items() if name not in ('kind', 'apiVersion')} for item in values]
+    return json.dumps({'kind': kind+'List', 'apiVersion': version, 'items': items, 'metadata': {}})
 def opened(path, *args, **kwargs):
     if str(path).startswith('/proc/'):
         if str(path).endswith('/cmdline'):
-            role = 'server' if host.startswith('server') else 'agent'
-            return io.BytesIO(('/usr/bin/rke2\0'+role+'\0').encode())
+            return io.BytesIO(('\0'.join(state['hosts'][host]['cmdline'])+'\0').encode())
         return io.BytesIO(b'PATH=/usr/bin\0')
     return builtins.open(path, *args, **kwargs)
-namespace.update(call=call, open=opened)
+process_exe = '/proc/' + state['hosts'][host]['service']['MainPID'] + '/exe'
+native_os = types.SimpleNamespace(**vars(os))
+native_os.path = types.SimpleNamespace(**vars(os.path))
+native_os.readlink = lambda path: state['hosts'][host]['executable'] if path == process_exe else os.readlink(path)
+native_os.path.samefile = lambda left, right: state['hosts'][host]['executable_matches_installed'] if (left, right) == (process_exe, '/usr/bin/rke2') else os.path.samefile(left, right)
+namespace.update(call=call, open=opened, os=native_os)
 try:
     if request['action'] == 'inspect':
         output = namespace['inspect'](request['role'])

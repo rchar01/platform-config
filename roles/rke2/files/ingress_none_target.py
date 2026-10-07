@@ -163,11 +163,23 @@ def raw(path):
     return json.loads(call(KUBECTL + ["get", "--raw=" + path]))
 
 
-def listing(path):
+def listing(path, kind):
     separator = "&" if "?" in path else "?"
     document = raw(path + separator + "limit=500")
     require(isinstance(document, dict) and isinstance(document.get("items"), list)
-            and not document.get("metadata", {}).get("continue"), "incomplete-list")
+            and isinstance(document.get("metadata"), dict)
+            and not document["metadata"].get("continue"), "incomplete-list")
+    parts = path.split("?", 1)[0].split("/")
+    version = parts[2] if parts[1] == "api" else "/".join(parts[2:4])
+    require(isinstance(kind, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", kind)
+            and document.get("kind") == kind + "List" and document.get("apiVersion") == version,
+            "unexpected-list-identity")
+    # Native typed lists omit item GVK. Restore it only after the envelope has
+    # matched the fixed endpoint (or the already-inspected CRD's served API).
+    for item in document["items"]:
+        require(isinstance(item, dict) and item.get("kind", kind) == kind
+                and item.get("apiVersion", version) == version, "invalid-list-item")
+        item.update(kind=kind, apiVersion=version)
     return document["items"]
 
 
@@ -201,7 +213,12 @@ def inspect(role):
     if pid.isdecimal() and int(pid) > 0:
         # /proc entries are kernel-owned pseudo files with zero st_size.
         with open("/proc/" + pid + "/cmdline", "rb") as stream:
-            result["cmdline"] = stream.read(65537).decode().split("\0")[:-1]
+            cmdline = stream.read(65537)
+        require(len(cmdline) <= 65536 and cmdline.endswith(b"\0"), "invalid-process-command-line")
+        result["cmdline"] = cmdline.decode().split("\0")[:-1]
+        executable = "/proc/" + pid + "/exe"
+        result["executable"] = os.readlink(executable)
+        result["executable_matches_installed"] = os.path.samefile(executable, "/usr/bin/rke2")
         with open("/proc/" + pid + "/environ", "rb") as stream:
             env = stream.read(65537)
         require(len(env) <= 65536, "process-environment-too-large")
@@ -215,8 +232,8 @@ def inspect(role):
 
 def cluster(node):
     objects = []
-    for path in PATHS.values():
-        objects.extend(listing(path))
+    for kind, path in PATHS.items():
+        objects.extend(listing(path, kind))
     crs = {}
     for obj in objects:
         if obj["kind"] != "CustomResourceDefinition":
@@ -229,10 +246,10 @@ def cluster(node):
         require(versions, "unserved-crd")
         plural = spec["names"]["plural"]
         require(all(re.fullmatch(r"[a-z0-9.-]+", value) for value in (group, versions[0], plural)), "invalid-crd")
-        crs[obj["metadata"]["name"]] = listing("/apis/" + group + "/" + versions[0] + "/" + plural)
+        crs[obj["metadata"]["name"]] = listing("/apis/" + group + "/" + versions[0] + "/" + plural, spec["names"]["kind"])
     selector = urlencode({"labelSelector": "owner=helm,name in (rke2-traefik,rke2-traefik-crd)"})
-    releases = listing("/api/v1/namespaces/kube-system/secrets?" + selector)
-    require(not listing("/api/v1/namespaces/kube-system/configmaps?" + selector), "unsupported-helm-driver")
+    releases = listing("/api/v1/namespaces/kube-system/secrets?" + selector, "Secret")
+    require(not listing("/api/v1/namespaces/kube-system/configmaps?" + selector, "ConfigMap"), "unsupported-helm-driver")
     # Check names independently of owner/name/type labels. A label-drifted Helm
     # storage object must not disappear from our evidence. Only names leave this
     # native query; unrelated secret values are never returned to the controller.

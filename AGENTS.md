@@ -143,7 +143,19 @@
   manual actions. Keep artifact-free plans and fresh action preflight, protected
   fixed migration journals, exact v1.35.5+rke2r2 chart ownership and empty consumer
   scope, all-server staging before serial restarts, actual quorum and independent
-  uninstall verification. Preserve Gateway definitions according to the stored
+  uninstall verification. Admit exact native rewritten process titles only with
+  fixed systemd launch arguments and matching running/installed executable identity.
+  Embedded charts require canonical bounded base64 and exact released-runtime
+  archive digests; never infer archive identity from its chart version alone.
+  Reconstruct omitted native list-item GVK only from an endpoint-matched typed
+  envelope; reject conflicting identities and incomplete pagination.
+  HCC comparison admits only the pinned `failurePolicy: reinstall` API default;
+  retain complete remaining-spec validation and bind the original live object.
+  Stored-manifest comparison excludes top-level status and only the known omitted
+  DaemonSet zero defaults; never broadly ignore spec drift or change baseline hashes.
+  Controller detection excludes only the exact global-ingress-default argument
+  of native Helm installers; preserve object hashes and controller parent-UID checks.
+  Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status
   success is observation, not completion. Keep source/helper bindings and real

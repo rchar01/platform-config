@@ -21,6 +21,12 @@ import yaml
 VERSION = "v1.35.5+rke2r2"
 MIGRATION = "2026-10-rke2-traefik-to-none"
 CHARTS = {"rke2-traefik": "39.0.703", "rke2-traefik-crd": "39.0.702"}
+# Decoded chartContent in the released v1.35.5-rke2r2 linux/amd64 runtime.
+# These are the packaged archives, after RKE2's Chart.yaml transformation.
+CHART_CONTENT_SHA256 = {
+    "rke2-traefik": "cebb885f8beaeabc9a1184952ec09869deaa87f29cf7bcdf1db4253f8ba18848",
+    "rke2-traefik-crd": "c71665ad8d4d3cf667136b316aac8db742ab5d1fdc88e053183062a7e83c6a99",
+}
 STAGES = ("prepared", "staged", "restarting", "restarted", "complete")
 BASE = "/var/lib/rancher/rke2/server/manifests/"
 SOURCE = "rke2-traefik-config.yaml"
@@ -179,6 +185,27 @@ def signature(obj):
     return {"uid": uid, "sha256": sha(normalize(obj))}
 
 
+def controller_related(obj):
+    value = normalize(obj)
+    meta, kind = value["metadata"], value.get("kind")
+    if (kind in ("Job", "Pod") and meta.get("namespace") == "kube-system"
+            and meta.get("name", "").startswith("helm-install-")):
+        pod = value.get("spec", {})
+        if kind == "Job":
+            pod = pod.get("template", {}).get("spec", {})
+        for container in pod.get("containers", []):
+            args = container.get("args")
+            if container.get("name") != "helm" or not isinstance(args, list):
+                continue
+            for index in range(1, len(args)):
+                if args[index - 1] == "--set-string" and args[index] == "global.systemDefaultIngressClass=traefik":
+                    # RKE2 injects this into unrelated Helm installers too.
+                    # Exclude only this data reference from identity detection;
+                    # signatures and actual controller ownership stay unchanged.
+                    args[index] = "global.systemDefaultIngressClass="
+    return CONTROLLER.search(json.dumps(value)) is not None
+
+
 def subset(expected, actual):
     """Allow API defaults, but require every stored Helm manifest field."""
     # Chart YAML contains unset creationTimestamp/annotations and nullable Pod
@@ -193,6 +220,25 @@ def subset(expected, actual):
     if isinstance(expected, list):
         return isinstance(actual, list) and len(expected) == len(actual) and all(subset(a, b) for a, b in zip(expected, actual))
     return type(expected) is type(actual) and expected == actual
+
+
+def installed_manifest_matches(expected, actual):
+    # Helm's generated CRD manifests contain status placeholders. Status is
+    # server-owned, while desired metadata/spec still require exact subsets.
+    expected = dict(expected)
+    expected.pop("status", None)
+    if expected.get("kind") == "DaemonSet":
+        actual = copy.deepcopy(actual)
+        spec = actual.get("spec")
+        if isinstance(spec, dict):
+            # These two native zero defaults have omitempty API encodings.
+            # Do not generalize this to other zero values or missing fields.
+            spec.setdefault("minReadySeconds", 0)
+            template = spec.get("template")
+            pod = template.get("spec") if isinstance(template, dict) else None
+            if isinstance(pod, dict):
+                pod.setdefault("hostNetwork", False)
+    return subset(expected, actual)
 
 
 def helm_owned(obj, release):
@@ -217,12 +263,24 @@ def addon_owned(obj, addon):
 
 def chart(obj, release):
     spec = obj["spec"]
+    content = spec.get("chartContent")
+    if content in (None, ""):
+        source_matches = spec.get("chart") == "https://%{KUBERNETES_API}%/static/charts/" + release + "-" + CHARTS[release] + ".tgz"
+    else:
+        need(isinstance(content, str) and len(content) <= 4 * 1024 * 1024, "unsupported-helmchart")
+        try:
+            archive = base64.b64decode(content, validate=True)
+        except ValueError as error:
+            raise Invalid("unsupported-helmchart") from error
+        source_matches = (spec.get("chart") in (None, "")
+                          and base64.b64encode(archive).decode("ascii") == content
+                          and sha(archive) == CHART_CONTENT_SHA256[release])
     need(obj["metadata"].get("namespace") == "kube-system"
-         and spec.get("chart") == "https://%{KUBERNETES_API}%/static/charts/" + release + "-" + CHARTS[release] + ".tgz"
+         and source_matches
          and spec.get("targetNamespace", "kube-system") == "kube-system"
          and spec.get("driver", "secret") == "secret"
          and spec.get("helmVersion", "v3") in ("", "v3")
-         and not any(spec.get(field) for field in ("chartContent", "repo", "valuesSecrets", "values", "takeOwnership")),
+         and not any(spec.get(field) for field in ("repo", "valuesSecrets", "values", "takeOwnership")),
          "unsupported-helmchart")
     need("helmcharts.helm.cattle.io/unmanaged" not in obj["metadata"].get("annotations", {}), "unmanaged-helmchart")
 
@@ -290,7 +348,14 @@ def local(observation, member, successor, helpers, cohort, expected_hcc, bootstr
             r"^(?:HTTP_PROXY|HTTPS_PROXY|NO_PROXY|http_proxy|https_proxy|no_proxy)=", line)
                  for line in text.splitlines()), "environment-file-override")
     if info.get("ActiveState") == "active":
-        need(observation.get("cmdline") in (["/usr/bin/rke2", member["role"]], ["rke2", member["role"]]), "process-override")
+        # Pinned K3s rewrites argv into one title string via SetProcTitle.
+        # ExecStart above authenticates launch arguments; the mutable title is
+        # role evidence only and must not substitute for the running executable.
+        role = member["role"]
+        need(observation.get("cmdline") in (["/usr/bin/rke2", role], ["rke2", role],
+                                            ["/usr/bin/rke2 " + role], ["rke2 " + role]), "process-override")
+        need(observation.get("executable") == "/usr/bin/rke2"
+             and observation.get("executable_matches_installed") is True, "process-executable-drift")
     record = observation.get("record")
     binding = {"schema": 1, "migration": MIGRATION, "helpers": helpers, "cohort": cohort,
                "host": member["host"], "predecessor": sha(predecessor), "successor": sha(successor),
@@ -340,7 +405,7 @@ def dependencies(snapshot, objects, removed=()):
         if kind == "IngressClass":
             need(key(obj) == "IngressClass//traefik", "foreign-ingress-controller")
         if kind in ("Deployment", "DaemonSet", "StatefulSet", "Pod", "Job", "Service", "HelmChart"):
-            if CONTROLLER.search(json.dumps(normalize(obj))):
+            if controller_related(obj):
                 own = (key(obj) in removed or key(obj) in jobs
                        or kind == "Pod" and meta.get("namespace") == "kube-system"
                        and (parent_matches(obj, removed) or parent_matches(obj, jobs)))
@@ -402,7 +467,12 @@ def initial_baseline(snapshot, expected_hcc, ports):
     expected = documents(expected_hcc)[0]
     hcc = objects.get("HelmChartConfig/kube-system/rke2-traefik")
     addon = objects.get("Addon/kube-system/rke2-traefik-config")
-    need(hcc is not None and addon is not None and hcc["spec"] == expected["spec"], "live-hcc-drift")
+    need(hcc is not None and addon is not None and isinstance(hcc.get("spec"), dict), "live-hcc-drift")
+    hcc_spec = dict(hcc["spec"])
+    # helm-controller v0.17.1 defaults this field in the HCC CRD. Keep the
+    # original live object in the recorded baseline and compare every other field.
+    need(hcc_spec.pop("failurePolicy", "reinstall") == "reinstall"
+         and hcc_spec == expected["spec"], "live-hcc-drift")
     need(addon["spec"] == {"source": BASE + SOURCE, "checksum": sha(expected_hcc)}, "hcc-addon-drift")
     addon_owned(hcc, addon)
     for label, obj in (("hcc", hcc), ("addon", addon)):
@@ -440,7 +510,7 @@ def initial_baseline(snapshot, expected_hcc, ports):
             actual = objects.get(identity)
             need(actual is not None and not actual["metadata"].get("deletionTimestamp"), "missing-release-resource")
             helm_owned(actual, name)
-            need(subset(obj, actual), "installed-manifest-drift")
+            need(installed_manifest_matches(obj, actual), "installed-manifest-drift")
             policy = (obj["metadata"].get("annotations") or {}).get("helm.sh/resource-policy")
             if name.endswith("-crd"):
                 need(obj["kind"] == "CustomResourceDefinition", "unexpected-crd-chart-resource")
@@ -524,7 +594,7 @@ def authenticate_cluster(snapshot, baseline, final=False, cleanup_absent=False, 
             need(not (meta.get("labels", {}).get("helmcharts.helm.cattle.io/chart") in CHARTS
                       or any(ref.get("name") in CHARTS for ref in meta.get("ownerReferences", []))
                       or meta["name"].startswith(("helm-install-rke2-traefik", "helm-delete-rke2-traefik", "helm-rke2-traefik", "helm-kube-system-rke2-traefik"))
-                      or (obj["kind"] == "Pod" and CONTROLLER.search(json.dumps(normalize(obj))))), "native-owned-resource-remains")
+                       or (obj["kind"] == "Pod" and controller_related(obj))), "native-owned-resource-remains")
     return remaining
 
 

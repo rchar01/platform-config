@@ -45,15 +45,34 @@ The initial migration admits only:
   except for the approved ingress change. Custom units, competing configuration
   fragments and unqualified environment overrides fail closed. The packaged
   `HOME=/root` and `RKE2_SELINUX=true` sysconfig defaults are admitted only when
-  consistent with the rendered configuration.
+  consistent with the rendered configuration. The native rewritten process title
+  (`/usr/bin/rke2 server` or `/usr/bin/rke2 agent`) is admitted exactly; effective
+  systemd launch arguments remain fixed and the running `/proc/<MainPID>/exe`
+  must match the installed `/usr/bin/rke2` executable.
 - Bundled controller chart **`39.0.703`** and CRD chart **`39.0.702`**, authenticated
   through the installed Helm releases, live resources and native AddOn ownership.
+  Native embedded `chartContent` must have canonical bounded base64 and match the
+  exact packaged archive digest below. The fixed Kubernetes-API chart URL form
+  remains accepted; combined URL/content sources and foreign archives are rejected.
   The existing HCC must match the managed template, including its current
   NodePorts and default-class setting, with its source only on the bootstrap server.
+  Only helm-controller `0.17.1`'s exact `failurePolicy: reinstall` API default is
+  normalized for that comparison; its complete live spec remains bound in the
+  migration record.
+  Stored Helm manifest comparison excludes server-owned top-level status and
+  recognizes only omitted DaemonSet `minReadySeconds: 0` and pod-template
+  `hostNetwork: false`; other desired fields, types and live-object bindings
+  remain strict.
 - No classless/default or Traefik Ingress consumers, other ingress controllers,
   shared Traefik/Hub consumers, or instances of the inspected Traefik/Hub/Gateway
   API definitions. The initial route deliberately rejects these dependencies
   rather than migrating application routes.
+  Controller detection excludes only the exact native Helm installer argument
+  pair `--set-string global.systemDefaultIngressClass=traefik`, in regular `helm`
+  containers of `kube-system` `helm-install-*` Jobs/Pods. This shared default is
+  also injected into unrelated add-on installers; their names, images, labels
+  and other arguments remain inspected. Object hashes and actual controller
+  parent-UID ownership checks are unchanged.
 
 Native `none` removes the Traefik **CRD chart as well as its controller**.
 The route verifies Gateway definitions have `helm.sh/resource-policy: keep` in
@@ -63,6 +82,23 @@ by the bundled chart are removed by native uninstall. A successful uninstall
 Job alone is insufficient: the bundled uninstall script can mask Helm failures.
 Native teardown still needs schedulable Helm jobs and an available Helm-job image;
 read-only preflight does not prove that a subsequent image pull will succeed.
+
+The embedded archive pins come from the released
+`docker.io/rancher/rke2-runtime:v1.35.5-rke2r2` Linux/amd64 manifest
+`sha256:0dd44dd0469146ae7ba81893ee9791425dcb56d53713fb03c54e1df2bda9d1e1`
+and its digest-verified layer
+`sha256:4d61235bd89a11b7026f391505bed68463c76cbe534688eaa756aca14decd87b`:
+
+| Embedded chart | Decoded archive SHA-256 |
+| --- | --- |
+| `rke2-traefik` | `cebb885f8beaeabc9a1184952ec09869deaa87f29cf7bcdf1db4253f8ba18848` |
+| `rke2-traefik-crd` | `c71665ad8d4d3cf667136b316aac8db742ab5d1fdc88e053183062a7e83c6a99` |
+
+RKE2's pinned [`build-chart.sh`](https://github.com/rancher/rke2/blob/a779b949d9a7987fc51e7c71c146db4160d0e3bf/charts/build-chart.sh)
+changes `Chart.yaml` before embedding the archive. Public chart-repository TGZ
+digests therefore do not identify these packaged bytes. Other builds or runtime
+artifacts with different embedded bytes require separate review, even if their
+chart version strings match.
 
 Review external workload load-balancer backends and any certificate automation
 before planning. External traffic dependencies cannot all be discovered from
