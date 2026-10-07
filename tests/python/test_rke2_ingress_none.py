@@ -242,6 +242,56 @@ def test_native_hcc_defaults_preserve_exact_spec_validation(evidence, extra):
         preflight(evidence)
 
 
+@pytest.fixture
+def native_manifest_evidence(evidence):
+    for host in SERVERS:
+        snapshot = evidence[2][host]["cluster"]
+        for index, secret in enumerate(snapshot["releases"]):
+            release = v.release_documents(secret)
+            docs = v.documents(release["manifest"])
+            for obj in docs:
+                if obj["kind"] == "DaemonSet":
+                    obj["spec"]["minReadySeconds"] = 0
+                    obj["spec"]["template"]["spec"]["hostNetwork"] = False
+                if obj["kind"] == "CustomResourceDefinition":
+                    obj["status"] = {"acceptedNames": {"kind": "", "plural": ""}}
+                    actual = next(value for value in snapshot["objects"] if v.key(value) == v.key(obj))
+                    actual["status"] = {"acceptedNames": copy.deepcopy(actual["spec"]["names"])}
+            release["manifest"] = yaml.safe_dump_all(docs)
+            snapshot["releases"][index] = encode_release(release)
+    return evidence
+
+
+def test_native_manifest_status_and_omitted_defaults(native_manifest_evidence):
+    before = copy.deepcopy(native_manifest_evidence)
+    decision = preflight(native_manifest_evidence)
+    assert decision["status"] == "ready" and native_manifest_evidence == before
+    daemon = next(value for value in before[2][SERVERS[0]]["cluster"]["objects"] if value["kind"] == "DaemonSet")
+    assert decision["baseline"]["removed"][v.key(daemon)] == v.signature(daemon)
+
+
+@pytest.mark.parametrize("change", [
+    lambda obj: obj["spec"].update(minReadySeconds=1),
+    lambda obj: obj["spec"].update(minReadySeconds=False),
+    lambda obj: obj["spec"]["template"]["spec"].update(hostNetwork=True),
+    lambda obj: obj["spec"]["template"]["spec"].update(hostNetwork=0),
+    lambda obj: obj["spec"]["template"]["spec"]["containers"][0].update(image="foreign.example.test/changed:1"),
+])
+def test_native_manifest_defaults_reject_spec_drift(native_manifest_evidence, change):
+    snapshot = native_manifest_evidence[2][SERVERS[0]]["cluster"]
+    change(next(value for value in snapshot["objects"] if value["kind"] == "DaemonSet"))
+    with pytest.raises(v.Invalid, match="installed-manifest-drift"):
+        preflight(native_manifest_evidence)
+
+
+def test_native_manifest_status_does_not_hide_crd_spec_drift(native_manifest_evidence):
+    snapshot = native_manifest_evidence[2][SERVERS[0]]["cluster"]
+    crd = next(value for value in snapshot["objects"] if value["kind"] == "CustomResourceDefinition")
+    crd["spec"]["scope"] = "Cluster"
+    with pytest.raises(v.Invalid, match="installed-manifest-drift"):
+        preflight(native_manifest_evidence)
+
+
 @pytest.mark.parametrize("change", [
     lambda spec: spec.update(chartContent="Y3Jk"),  # valid bytes of the other release
     lambda spec: spec.update(chartContent="Zg==\n"),

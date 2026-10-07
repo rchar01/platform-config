@@ -144,6 +144,8 @@
   envelope; reject conflicting identities and incomplete pagination.
   HCC comparison admits only the pinned `failurePolicy: reinstall` API default;
   retain complete remaining-spec validation and bind the original live object.
+  Stored-manifest comparison excludes top-level status and only the known omitted
+  DaemonSet zero defaults; never broadly ignore spec drift or change baseline hashes.
   Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status

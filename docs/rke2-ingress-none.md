@@ -59,6 +59,10 @@ The initial migration admits only:
   Only helm-controller `0.17.1`'s exact `failurePolicy: reinstall` API default is
   normalized for that comparison; its complete live spec remains bound in the
   migration record.
+  Stored Helm manifest comparison excludes server-owned top-level status and
+  recognizes only omitted DaemonSet `minReadySeconds: 0` and pod-template
+  `hostNetwork: false`; other desired fields, types and live-object bindings
+  remain strict.
 - No classless/default or Traefik Ingress consumers, other ingress controllers,
   shared Traefik/Hub consumers, or instances of the inspected Traefik/Hub/Gateway
   API definitions. The initial route deliberately rejects these dependencies

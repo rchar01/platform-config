@@ -201,6 +201,25 @@ def subset(expected, actual):
     return type(expected) is type(actual) and expected == actual
 
 
+def installed_manifest_matches(expected, actual):
+    # Helm's generated CRD manifests contain status placeholders. Status is
+    # server-owned, while desired metadata/spec still require exact subsets.
+    expected = dict(expected)
+    expected.pop("status", None)
+    if expected.get("kind") == "DaemonSet":
+        actual = copy.deepcopy(actual)
+        spec = actual.get("spec")
+        if isinstance(spec, dict):
+            # These two native zero defaults have omitempty API encodings.
+            # Do not generalize this to other zero values or missing fields.
+            spec.setdefault("minReadySeconds", 0)
+            template = spec.get("template")
+            pod = template.get("spec") if isinstance(template, dict) else None
+            if isinstance(pod, dict):
+                pod.setdefault("hostNetwork", False)
+    return subset(expected, actual)
+
+
 def helm_owned(obj, release):
     meta = obj.get("metadata", {})
     annotation = meta.get("annotations", {})
@@ -470,7 +489,7 @@ def initial_baseline(snapshot, expected_hcc, ports):
             actual = objects.get(identity)
             need(actual is not None and not actual["metadata"].get("deletionTimestamp"), "missing-release-resource")
             helm_owned(actual, name)
-            need(subset(obj, actual), "installed-manifest-drift")
+            need(installed_manifest_matches(obj, actual), "installed-manifest-drift")
             policy = (obj["metadata"].get("annotations") or {}).get("helm.sh/resource-policy")
             if name.endswith("-crd"):
                 need(obj["kind"] == "CustomResourceDefinition", "unexpected-crd-chart-resource")
