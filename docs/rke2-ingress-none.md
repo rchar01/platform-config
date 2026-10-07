@@ -67,6 +67,12 @@ The initial migration admits only:
   shared Traefik/Hub consumers, or instances of the inspected Traefik/Hub/Gateway
   API definitions. The initial route deliberately rejects these dependencies
   rather than migrating application routes.
+  Controller detection excludes only the exact native Helm installer argument
+  pair `--set-string global.systemDefaultIngressClass=traefik`, in regular `helm`
+  containers of `kube-system` `helm-install-*` Jobs/Pods. This shared default is
+  also injected into unrelated add-on installers; their names, images, labels
+  and other arguments remain inspected. Object hashes and actual controller
+  parent-UID ownership checks are unchanged.
 
 Native `none` removes the Traefik **CRD chart as well as its controller**.
 The route verifies Gateway definitions have `helm.sh/resource-policy: keep` in

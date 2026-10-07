@@ -370,6 +370,63 @@ def test_dependency_rejections(evidence, mutation, reason):
         preflight(evidence)
 
 
+@pytest.fixture
+def unrelated_helm_installers(evidence):
+    pod_spec = {"containers": [{"name": "helm", "image": "rancher/klipper-helm:example",
+                                "args": ["install", "--set-string", "global.systemDefaultIngressClass=traefik"]}]}
+    job = obj("Job", "helm-install-application", {"template": {"spec": pod_spec}}, "kube-system")
+    job["metadata"]["ownerReferences"] = [{"apiVersion": "helm.cattle.io/v1", "kind": "HelmChart",
+                                          "name": "application", "uid": "uid-HelmChart-application", "controller": True}]
+    pod = obj("Pod", "helm-install-application-example", copy.deepcopy(pod_spec), "kube-system")
+    pod["metadata"]["ownerReferences"] = [{"apiVersion": "batch/v1", "kind": "Job", "name": job["metadata"]["name"],
+                                          "uid": job["metadata"]["uid"], "controller": True}]
+    for host in SERVERS:
+        evidence[2][host]["cluster"]["objects"].extend(copy.deepcopy([job, pod]))
+    return evidence
+
+
+@pytest.mark.parametrize("parent", ["present", "absent", "replaced"])
+def test_unrelated_helm_global_argument_is_not_controller_identity(unrelated_helm_installers, parent):
+    evidence = unrelated_helm_installers
+    for host in SERVERS:
+        snapshot = evidence[2][host]["cluster"]
+        job = next(value for value in snapshot["objects"] if value["kind"] == "Job")
+        if parent == "absent":
+            snapshot["objects"].remove(job)
+        elif parent == "replaced":
+            job["metadata"]["uid"] = "replacement-job"
+    before = copy.deepcopy(evidence)
+    baseline = preflight(evidence)["baseline"]
+    assert evidence == before
+    snapshot = evidence[2][SERVERS[0]]["cluster"]
+    for value in snapshot["objects"]:
+        if value["kind"] in ("Job", "Pod"):
+            signature = v.signature(value)
+            assert not v.controller_related(value) and v.signature(value) == signature
+    snapshot["objects"] = [value for value in snapshot["objects"] if v.key(value) not in baseline["removed"]]
+    snapshot.update(releases=[], helm_storage=[])
+    v.authenticate_cluster(snapshot, baseline, final=True)
+
+
+@pytest.mark.parametrize("kind", ["Job", "Pod"])
+@pytest.mark.parametrize("change", ["namespace", "name", "container", "flag", "value", "image", "label", "other-arg"])
+def test_helm_global_argument_exclusion_is_narrow(unrelated_helm_installers, kind, change):
+    evidence = unrelated_helm_installers
+    value = next(value for value in evidence[2][SERVERS[0]]["cluster"]["objects"] if value["kind"] == kind)
+    pod = value["spec"]["template"]["spec"] if kind == "Job" else value["spec"]
+    container = pod["containers"][0]
+    if change == "namespace": value["metadata"]["namespace"] = "other"
+    if change == "name": value["metadata"]["name"] = "other"
+    if change == "container": container["name"] = "other"
+    if change == "flag": container["args"][1] = "--set"
+    if change == "value": container["args"][2] += "-other"
+    if change == "image": container["image"] = "traefik:3"
+    if change == "label": value["metadata"]["labels"] = {"app.kubernetes.io/name": "traefik"}
+    if change == "other-arg": container["args"].append("--controller=traefik")
+    with pytest.raises(v.Invalid, match="foreign-ingress-controller"):
+        preflight(evidence)
+
+
 def test_stored_manifest_keep_is_required_even_when_live_crd_has_keep(evidence):
     snapshot = evidence[2][SERVERS[0]]["cluster"]
     release = v.release_documents(snapshot["releases"][1])

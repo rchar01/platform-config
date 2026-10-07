@@ -146,6 +146,8 @@
   retain complete remaining-spec validation and bind the original live object.
   Stored-manifest comparison excludes top-level status and only the known omitted
   DaemonSet zero defaults; never broadly ignore spec drift or change baseline hashes.
+  Controller detection excludes only the exact global-ingress-default argument
+  of native Helm installers; preserve object hashes and controller parent-UID checks.
   Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status

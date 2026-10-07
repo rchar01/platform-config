@@ -185,6 +185,27 @@ def signature(obj):
     return {"uid": uid, "sha256": sha(normalize(obj))}
 
 
+def controller_related(obj):
+    value = normalize(obj)
+    meta, kind = value["metadata"], value.get("kind")
+    if (kind in ("Job", "Pod") and meta.get("namespace") == "kube-system"
+            and meta.get("name", "").startswith("helm-install-")):
+        pod = value.get("spec", {})
+        if kind == "Job":
+            pod = pod.get("template", {}).get("spec", {})
+        for container in pod.get("containers", []):
+            args = container.get("args")
+            if container.get("name") != "helm" or not isinstance(args, list):
+                continue
+            for index in range(1, len(args)):
+                if args[index - 1] == "--set-string" and args[index] == "global.systemDefaultIngressClass=traefik":
+                    # RKE2 injects this into unrelated Helm installers too.
+                    # Exclude only this data reference from identity detection;
+                    # signatures and actual controller ownership stay unchanged.
+                    args[index] = "global.systemDefaultIngressClass="
+    return CONTROLLER.search(json.dumps(value)) is not None
+
+
 def subset(expected, actual):
     """Allow API defaults, but require every stored Helm manifest field."""
     # Chart YAML contains unset creationTimestamp/annotations and nullable Pod
@@ -384,7 +405,7 @@ def dependencies(snapshot, objects, removed=()):
         if kind == "IngressClass":
             need(key(obj) == "IngressClass//traefik", "foreign-ingress-controller")
         if kind in ("Deployment", "DaemonSet", "StatefulSet", "Pod", "Job", "Service", "HelmChart"):
-            if CONTROLLER.search(json.dumps(normalize(obj))):
+            if controller_related(obj):
                 own = (key(obj) in removed or key(obj) in jobs
                        or kind == "Pod" and meta.get("namespace") == "kube-system"
                        and (parent_matches(obj, removed) or parent_matches(obj, jobs)))
@@ -573,7 +594,7 @@ def authenticate_cluster(snapshot, baseline, final=False, cleanup_absent=False, 
             need(not (meta.get("labels", {}).get("helmcharts.helm.cattle.io/chart") in CHARTS
                       or any(ref.get("name") in CHARTS for ref in meta.get("ownerReferences", []))
                       or meta["name"].startswith(("helm-install-rke2-traefik", "helm-delete-rke2-traefik", "helm-rke2-traefik", "helm-kube-system-rke2-traefik"))
-                      or (obj["kind"] == "Pod" and CONTROLLER.search(json.dumps(normalize(obj))))), "native-owned-resource-remains")
+                       or (obj["kind"] == "Pod" and controller_related(obj))), "native-owned-resource-remains")
     return remaining
 
 
