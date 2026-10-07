@@ -26,7 +26,7 @@
       - item.1.metadata.namespace == _dr_runner.job_namespace
       - _dr_spec.serviceAccountName == 'rke2-gitlab-' ~ _dr_runner.profile ~ '-job'
       - _dr_spec.containers | length == 2
-      - _dr_spec.containers | selectattr('name', 'equalto', 'build') | selectattr('image', 'equalto', _dr.job_image) | list | length == 1
+      - _dr_spec.containers | selectattr('name', 'equalto', 'build') | selectattr('image', 'in', _dr_job_images[_dr_runner.profile]) | list | length == 1
       - _dr_spec.containers | selectattr('name', 'equalto', 'helper') | selectattr('image', 'equalto', _dr.helper_image) | list | length == 1
       - _dr_spec.get('initContainers', []) | length <= 1
       - _dr_spec.get('initContainers', []) | rejectattr('name', 'equalto', 'init-permissions') | list | length == 0

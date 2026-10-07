@@ -12,12 +12,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from test_rke2_gitlab_deployment_runners import PREFIX, ROLE, variables
+from test_rke2_gitlab_deployment_runners import EXTRA_IMAGES, PREFIX, ROLE, image_allowlists, variables
 
 
 @pytest.mark.parametrize('profile', ['apps', 'platform'])
 @pytest.mark.parametrize('pull_policy', ['always', 'if-not-present'])
-def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_dir, command_runner, profile, pull_policy):
+@pytest.mark.parametrize('additional_images', [[], EXTRA_IMAGES], ids=['default-image', 'platform-extra'])
+def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_dir, command_runner, profile,
+                                                    pull_policy, additional_images):
     helm = os.environ.get('PLATFORM_CONFIG_TEST_HELM')
     chart = os.environ.get('PLATFORM_CONFIG_TEST_GITLAB_RUNNER_CHART')
     if not helm and not chart:
@@ -34,13 +36,14 @@ def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_d
     defaults = yaml.safe_load((role / 'defaults/main.yml').read_text())
     config = variables(root)
     config[PREFIX + 'pull_policy'] = pull_policy
+    config[PREFIX + 'platform_additional_job_images'] = additional_images
     dr = {key.removeprefix(PREFIX): value for key, value in (defaults | config).items() if key.startswith(PREFIX)}
     runner = next(item for item in config[ROLE] if item['profile'] == profile)
     release = 'rke2-gitlab-' + profile
     playbook = root / 'render.yml'
     playbook.write_text(yaml.safe_dump([{
         'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
-        'vars': {'_dr': dr, '_dr_runner': runner, '_dr_release': release},
+        'vars': {'_dr': dr, '_dr_job_images': image_allowlists(dr), '_dr_runner': runner, '_dr_release': release},
         'tasks': [{'ansible.builtin.copy': {
             'content': '{{ lookup("ansible.builtin.template", ' + json.dumps(str(role / 'templates/helmchart.yaml.j2')) + ') }}',
             'dest': str(root / 'helmchart.yml'), 'mode': '0600',
@@ -75,6 +78,7 @@ def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_d
     assert executor['service_account'] == release + '-job'
     assert executor['automount_service_account_token'] is True
     assert executor['image'] == dr['job_image']
+    assert executor['allowed_images'] == [dr['job_image']] + (additional_images if profile == 'platform' else [])
     assert executor['helper_image'] == dr['helper_image']
     assert executor['pull_policy'] == executor['allowed_pull_policies'] == [pull_policy]
 
@@ -86,7 +90,8 @@ def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_d
     deployment['status'] = {'observedGeneration': 1, 'updatedReplicas': 1, 'availableReplicas': 1}
     playbook.write_text(yaml.safe_dump([{
         'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
-        'vars': {'_dr': dr, '_dr_release': release, '_dr_live_chart': {'stdout': json.dumps(helmchart)},
+        'vars': {'_dr': dr, '_dr_job_images': image_allowlists(dr), '_dr_release': release,
+                 '_dr_live_chart': {'stdout': json.dumps(helmchart)},
                  '_dr_manager_resources': {'results': [{'stdout': json.dumps(deployment)}, {'stdout': json.dumps(configmap)}]}},
         'tasks': [{'ansible.builtin.import_tasks': str(role / 'tasks/verify_manager.yml')}],
     }]))

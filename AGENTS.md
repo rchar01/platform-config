@@ -172,6 +172,14 @@
   smoke must retain exact configuration drift checks. Lookup order is not proof
   of DNS connectivity or helper checkout; qualify fresh jobs after rollout.
 
+- `rke2_gitlab_deployment_runner_platform_additional_job_images` defaults to `[]`.
+  Permit exact additional build-image digests only on platform; keep the shared
+  default image and apps singleton. Validate list types, unique references and
+  exclusion of the default before I/O. Keep Runner allowlists, native admission,
+  retained-Pod inspection and smoke aligned; probe platform acceptance, apps
+  rejection and unlisted-image rejection. Preserve helper/init/service restrictions
+  and job permissions. Image availability and job execution need separate qualification.
+
 - Standalone kube-vip and Runner smoke must resolve optional role defaults in
   a separate namespace, with explicit inventory values taking precedence.
   Do not invoke role convergence or load defaults over inventory to obtain them.

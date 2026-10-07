@@ -67,6 +67,7 @@ All common settings below use the prefix **`rke2_gitlab_deployment_runner_`**:
 | `manager_image` | Legacy role's digest-pinned `alpine-v18.11.3` manager |
 | `helper_image` | Legacy role's digest-pinned `x86_64-v18.11.3` helper |
 | `job_image` | Empty and required: scheme-free `registry/repository[:tag]@sha256:<64 hex>` tool image |
+| `platform_additional_job_images` | `[]`; additional exact digest-pinned build images for the platform profile |
 | `pull_policy` | `always`; exactly `always` or `if-not-present`, applied to both executor policy and its singleton allowlist |
 | `acceptance_namespace` | Empty and required: apps ConfigMap acceptance namespace |
 | `platform_acceptance_namespace` | Empty and required: platform's CI-created canary Namespace name |
@@ -89,6 +90,36 @@ The job image must contain `kubectl`, `sh` and `git` and support the selected
 runner/helper environment. Input validation establishes digest syntax only;
 runtime tool availability and strict TLS access require separate qualification.
 Clone origin selection affects Runner checkout, not controller source access.
+
+### Additional Platform Job Images
+
+Private inventory may allow additional build images on the platform Runner:
+
+```yaml
+rke2_gitlab_deployment_runner_platform_additional_job_images:
+  - registry.example.test/platform-tools@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+```
+
+The shared `job_image` remains both profiles' default. Platform jobs may explicitly
+select that image or an additional reference; apps jobs permit only `job_image`.
+Additional images use the existing platform job ServiceAccount and permissions.
+Helper, init-container and service restrictions retain their existing contract.
+
+The setting must be a list of exact digest references using the same syntax as
+`job_image`. Reject tag-only references, wildcards, duplicate references and
+repetition of `job_image` before filesystem, credential or API access. Declarations
+must agree on every server. Omitted and empty lists preserve the singleton policy.
+
+Runner allowlists, native admission, existing-Pod inspection and read-only smoke
+use the same profile-specific selection. Admission probes exercise each extra
+image on both profiles, requiring acceptance on platform and denial on apps,
+plus denial of an unlisted digest. These server dry runs do not pull images.
+Qualify the selected image's tools, trust and exact worker pull/preload reference
+before enabling jobs. CI acceptance jobs may continue using the default image.
+
+Before removing an image from the list, finish and clean up jobs using it.
+Retained completed or terminating Pods with a removed image block convergence
+and smoke; the role never deletes them to make the new configuration pass.
 
 ### Temporary Manual Image Preload
 
@@ -123,7 +154,8 @@ Before enabling jobs:
    require smoke and a zero-change post-check, then run both acceptance profiles.
 
 Node replacement or image garbage collection can require another manual import.
-The role and CI do not transfer/import images or publish to a registry.
+The role and CI do not transfer/import images or publish to a registry. Apply the
+same archive and exact-reference checks to each selected additional platform image.
 
 ### Switching to Zot
 
@@ -148,7 +180,7 @@ references these externally owned accounts.
 Managers have the existing executor Role's exact permissions, scoped to their
 own job namespace through a cross-namespace RoleBinding. Each job namespace is
 fixed and namespace/ServiceAccount overrides are disabled. The image allowlist
-selects the exact tool image and the service allowlist selects no valid image;
+selects the profile's exact tool-image references and the service allowlist selects no valid image;
 native admission also enforces the Pod shape despite Runner's internal-image exemptions. Manager and
 job capabilities are dropped, privileged execution and privilege escalation are
 disabled, and required affinity excludes control-plane nodes. Concurrency is one;
@@ -219,7 +251,7 @@ The fixed core/v1, Namespaced rules match `CREATE` and `UPDATE` on `pods` and
 binding `validationActions: [Deny]`. They require:
 
 - exactly `rke2-gitlab-<profile>-job` as the Pod ServiceAccount;
-- exactly two ordinary containers: `build` with the reviewed job-image pin and
+- exactly two ordinary containers: `build` with a reviewed image from the profile's allowlist and
   `helper` with the reviewed helper-image pin;
 - zero or one init container, only `init-permissions` with the helper pin and
   no container-level `restartPolicy` (thus no restartable init sidecar); and

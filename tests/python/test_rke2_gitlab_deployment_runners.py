@@ -11,6 +11,13 @@ import yaml
 
 ROLE = 'rke2_gitlab_deployment_runners'
 PREFIX = 'rke2_gitlab_deployment_runner_'
+EXTRA_IMAGES = ['registry.example.test/extra-tools@sha256:' + 'b' * 64,
+                'registry.example.test/other-tools@sha256:' + 'c' * 64]
+
+
+def image_allowlists(dr):
+    return {'apps': [dr['job_image']],
+            'platform': [dr['job_image']] + dr.get('platform_additional_job_images', [])}
 
 
 def variables(root):
@@ -95,11 +102,15 @@ def test_empty_defaults_both_entry_points_are_noops(harness):
     assert not list((fixture / 'manifests').iterdir())
 
 
-@pytest.mark.parametrize('pull_policy', [None, 'if-not-present'], ids=['default', 'preload'])
-def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, pull_policy):
+@pytest.mark.parametrize('pull_policy,additional_images', [(None, None), ('if-not-present', []),
+                                                          ('if-not-present', EXTRA_IMAGES)],
+                         ids=['default', 'preload', 'platform-extra'])
+def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, pull_policy, additional_images):
     _, fixture, config, run = harness
     if pull_policy is not None:
         config[PREFIX + 'pull_policy'] = pull_policy
+    if additional_images is not None:
+        config[PREFIX + 'platform_additional_job_images'] = additional_images
     expected_policy = pull_policy or 'always'
     run(check=True).assert_success()
     assert not (fixture / 'state.json').exists()
@@ -139,7 +150,9 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
         assert executor['service_account'] == release + '-job'
         assert 'services_limit' not in executor  # Docker-only, ignored by Kubernetes.
         assert executor['allowed_services'] == ['!']
-        assert executor['allowed_images'] == [config[PREFIX + 'job_image']]
+        assert executor['image'] == config[PREFIX + 'job_image']
+        assert executor['allowed_images'] == [config[PREFIX + 'job_image']] + (
+            additional_images or [] if profile == 'platform' else [])
         assert executor['pull_policy'] == executor['allowed_pull_policies'] == [expected_policy]
         assert values['imagePullPolicy'] == 'Always'
         assert executor['namespace_overwrite_allowed'] == executor['service_account_overwrite_allowed'] == ''
@@ -148,13 +161,16 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
     # Admission is not retroactive. An independently shaped, already-existing
     # job exercises fresh Pod inspection and UID-bound ephemeral dry-run UPDATE.
     defaults = yaml.safe_load((fixture.parent / 'roles' / ROLE / 'defaults/main.yml').read_text())
-    state['pod/apps-jobs/existing-job'] = {
+    job_profile = 'platform' if additional_images else 'apps'
+    job_namespace = job_profile + '-jobs'
+    state['pod/' + job_namespace + '/existing-job'] = {
         'apiVersion': 'v1', 'kind': 'Pod',
-        'metadata': {'name': 'existing-job', 'namespace': 'apps-jobs', 'uid': 'existing-job-uid', 'resourceVersion': '7'},
-        'spec': {'serviceAccountName': 'rke2-gitlab-apps-job', 'containers': [
+        'metadata': {'name': 'existing-job', 'namespace': job_namespace, 'uid': 'existing-job-uid', 'resourceVersion': '7'},
+        'spec': {'serviceAccountName': 'rke2-gitlab-' + job_profile + '-job', 'containers': [
             {'name': 'helper', 'image': defaults[PREFIX + 'helper_image']},
-            {'name': 'build', 'image': config[PREFIX + 'job_image']},
+            {'name': 'build', 'image': additional_images[0] if additional_images else config[PREFIX + 'job_image']},
         ], 'initContainers': [{'name': 'init-permissions', 'image': defaults[PREFIX + 'helper_image']}]},
+        'status': {'phase': 'Succeeded'},
     }
     (fixture / 'state.json').write_text(json.dumps(state))
     for check in (False, True):
@@ -173,6 +189,14 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
     assert len(token_reads) == 3
     assert all(any(arg.startswith('-o=go-template=') for arg in call) for call in token_reads)
     assert any('customresourcedefinitions.apiextensions.k8s.io/runnerchecks.acceptance.platform.example' in call for call in calls)
+    if additional_images:
+        manifests = {p: p.read_bytes() for p in (fixture / 'manifests').iterdir()}
+        calls_before = len((fixture / 'calls.jsonl').read_text().splitlines())
+        rejected = run(check=True, settings=config | {PREFIX + 'platform_additional_job_images': []}).assert_failure()
+        assert 'Require existing job pods to satisfy the fixed admission shape' in rejected.stdout
+        assert (fixture / 'state.json').read_bytes() == before
+        assert all(p.read_bytes() == content for p, content in manifests.items())
+        assert all('get' in json.loads(line) for line in (fixture / 'calls.jsonl').read_text().splitlines()[calls_before:])
     # A stale selected policy must fail standalone smoke without repairing it.
     path = fixture / 'manifests/rke2-gitlab-apps.yaml'
     original = path.read_bytes()
@@ -189,6 +213,23 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
     assert path.read_bytes() == drifted
     assert (fixture / 'state.json').read_bytes() == before
     path.write_bytes(original)
+    if additional_images:
+        path = fixture / 'manifests/rke2-gitlab-platform.yaml'
+        original = path.read_bytes()
+        chart = yaml.safe_load(original)
+        expected_images = [config[PREFIX + 'job_image']] + additional_images
+        chart['spec']['valuesContent'] = chart['spec']['valuesContent'].replace(
+            'allowed_images = ' + json.dumps(expected_images),
+            'allowed_images = ' + json.dumps([config[PREFIX + 'job_image']]))
+        executor = tomllib.loads(yaml.safe_load(chart['spec']['valuesContent'])['runners']['config'])['runners'][0]['kubernetes']
+        assert executor['allowed_images'] == [config[PREFIX + 'job_image']]
+        path.write_text(yaml.safe_dump(chart))
+        drifted = path.read_bytes()
+        rejected = run(smoke=True, check=True).assert_failure()
+        assert 'Require the exact Helm source values and selected repository CA' in rejected.stdout
+        assert path.read_bytes() == drifted
+        assert (fixture / 'state.json').read_bytes() == before
+        path.write_bytes(original)
     (fixture / 'leak-auth').touch()
     run(smoke=True).assert_failure()
 
@@ -202,7 +243,7 @@ def test_helm_chart_api_defaults_and_live_drift(harness, command_runner):
         PREFIX + 'chart_repo_ca_sha256': config[PREFIX + 'tls_ca_cert_sha256'],
     }
     dr = {key.removeprefix(PREFIX): value for key, value in selected.items() if key.startswith(PREFIX)}
-    play_vars = {'_dr': dr, '_dr_kubectl': [str(fixture / 'kubectl')],
+    play_vars = {'_dr': dr, '_dr_job_images': image_allowlists(dr), '_dr_kubectl': [str(fixture / 'kubectl')],
                  '_dr_repo_ca': Path(dr['chart_repo_ca_src']).read_text()}
     render_tasks = []
     for instance in config[ROLE]:
@@ -289,7 +330,7 @@ def test_optional_dns_ndots_render_and_smoke_drift(harness, command_runner):
             tasks.append({'ansible.builtin.template': {
                 'src': str(role / 'templates/helmchart.yaml.j2'),
                 'dest': str(root / f'{label}-{instance["profile"]}.yml'), 'mode': '0600',
-            }, 'vars': {'_dr': dr, '_dr_runner': instance,
+            }, 'vars': {'_dr': dr, '_dr_job_images': image_allowlists(dr), '_dr_runner': instance,
                         '_dr_release': 'rke2-gitlab-' + instance['profile']}})
     playbook = root / 'dns-ndots.yml'
     play = {'hosts': 'rke2_servers', 'connection': 'local', 'gather_facts': False, 'tasks': tasks}
@@ -321,6 +362,7 @@ def test_optional_dns_ndots_render_and_smoke_drift(harness, command_runner):
     play['vars'] = {'_dr': {key.removeprefix(PREFIX): value for key, value in selected.items()
                           if key.startswith(PREFIX)} | {'dns_ndots': 1},
                     '_dr_kubectl': [str(fixture / 'kubectl')]}
+    play['vars']['_dr_job_images'] = image_allowlists(play['vars']['_dr'])
     play['tasks'] = [{'ansible.builtin.include_role': {
         'name': ROLE, 'tasks_from': 'verify_runner', 'defaults_from': 'unused',
     }, 'vars': {'_dr_runner': instance, '_dr_release': 'rke2-gitlab-' + instance['profile']}}
@@ -362,6 +404,12 @@ def test_invalid_inputs_fail_before_api_or_credentials(harness, command_runner):
               for value in ('never', 'Always', 'always ', '', True, ['always'], {}, None)]
     cases += [{PREFIX + 'dns_ndots': value}
               for value in (True, False, '1', ' ', 1.0, -1, 16, [], {}, None)]
+    cases += [{PREFIX + 'platform_additional_job_images': value} for value in (
+        None, False, '', EXTRA_IMAGES[0], {}, [None], [False], [{}], [[]],
+        ['registry.example.test/extra-tools:latest'], ['registry.example.test/extra-tools@sha256:bad'],
+        ['https://' + EXTRA_IMAGES[0]], ['registry.example.test/*@sha256:' + 'b' * 64],
+        [config[PREFIX + 'job_image']], [EXTRA_IMAGES[0], EXTRA_IMAGES[0]],
+    )]
     # Batch through the real validator task file in one Ansible process, with
     # independent expected-failure blocks; no task-position extraction.
     defaults = yaml.safe_load((root / 'roles' / ROLE / 'defaults/main.yml').read_text())
@@ -433,6 +481,12 @@ def test_complete_server_scope_and_coherence_precede_all_io(harness):
     run(settings={}, check=True).assert_failure()
     assert not (fixture / 'calls.jsonl').exists()
     del hosts['second'][PREFIX + 'acceptance_namespace']
+    hosts['second'][PREFIX + 'platform_additional_job_images'] = EXTRA_IMAGES
+    (root / 'inventory.yml').write_text(yaml.safe_dump(inventory, sort_keys=False))
+    rejected = run(settings={}, check=True).assert_failure()
+    assert 'Require identical deployment Runner declarations on every server' in rejected.stdout
+    assert not (fixture / 'calls.jsonl').exists()
+    del hosts['second'][PREFIX + 'platform_additional_job_images']
     (root / 'inventory.yml').write_text(yaml.safe_dump(inventory, sort_keys=False))
     # A safe, role-owned source is still forbidden on a secondary server.
     path = fixture / 'manifests/rke2-gitlab-apps.yaml'
@@ -544,7 +598,7 @@ def test_reviewed_repo_ca_exact_bytes_clone_override_and_bad_digest(harness, com
               chart_repo='https://charts.example.test:8443/repository/runner/',
               clone_url='https://clone.example.test:8443/')
     play = [{'hosts': 'localhost', 'gather_facts': False, 'connection': 'local', 'vars': {
-        '_dr': dr, '_dr_runner': config[ROLE][0], '_dr_release': 'rke2-gitlab-apps',
+        '_dr': dr, '_dr_job_images': image_allowlists(dr), '_dr_runner': config[ROLE][0], '_dr_release': 'rke2-gitlab-apps',
         '_dr_material': {}, '_dr_repo_ca': '{{ _dr_material.repo_ca }}',
         '_dr_source': {'key': 'repo_ca', 'src': str(pem), 'sha': dr['chart_repo_ca_sha256'], 'token': False},
     }, 'tasks': [

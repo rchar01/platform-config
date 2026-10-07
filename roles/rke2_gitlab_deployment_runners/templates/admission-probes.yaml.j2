@@ -15,6 +15,24 @@
   ('unpinned-init', base | combine({'initContainers': [init | combine({'image': _dr.helper_image.split('@')[0]})]}), 'only the pinned init-permissions init container is allowed'),
   ('sidecar-init', base | combine({'initContainers': [init | combine({'restartPolicy': 'Always'})]}), 'only the pinned init-permissions init container is allowed')
 ] %}
+{% if _dr.platform_additional_job_images %}
+{% for image in _dr.platform_additional_job_images %}
+{% set ignored = cases.append(('additional-image-' ~ loop.index0,
+  base | combine({'containers': [build | combine({'image': image}), helper]}),
+  '' if _dr_runner.profile == 'platform' else 'require only pinned build and helper')) %}
+{% endfor %}
+{# More distinct candidates than allowed images guarantees an unlisted digest reference. #}
+{% set unapproved = namespace(image='') %}
+{% for index in range((_dr_job_images.platform | length) + 1) %}
+{% set candidate = 'registry.invalid/runner-probe-' ~ index ~ '@sha256:' ~ ('0' * 64) %}
+{% if candidate not in _dr_job_images.platform %}
+{% set unapproved.image = candidate %}
+{% endif %}
+{% endfor %}
+{% set ignored = cases.append(('unapproved-build',
+  base | combine({'containers': [build | combine({'image': unapproved.image}), helper]}),
+  'require only pinned build and helper')) %}
+{% endif %}
 {% for name, spec, message in cases %}
 - name: {{ name | to_json }}
   message: {{ message | to_json }}

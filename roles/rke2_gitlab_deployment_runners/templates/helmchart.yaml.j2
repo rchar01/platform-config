@@ -81,7 +81,7 @@ spec:
             automount_service_account_token = true
             image = {{ _dr.job_image | to_json }}
             helper_image = {{ _dr.helper_image | to_json }}
-            allowed_images = [{{ _dr.job_image | to_json }}]
+            allowed_images = {{ _dr_job_images[_dr_runner.profile] | to_json }}
             allowed_services = ["!"]
             privileged = false
             allow_privilege_escalation = false

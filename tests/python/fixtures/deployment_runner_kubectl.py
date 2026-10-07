@@ -64,13 +64,24 @@ def admission_denial(pod):
             continue
         validations = policy['spec']['validations']
         account = json.loads(validations[0]['expression'].split(' == ')[1])
-        build_image, helper_image = [json.loads(v) for v in re.findall(r'c.image == ("[^"]+")', validations[1]['expression'])]
+        images = re.fullmatch(
+            r"object.spec.containers.size\(\) == 2 && "
+            r"object.spec.containers.exists\(c, c.name == 'build' && c.image (==|in) (.+)\) && "
+            r"object.spec.containers.exists\(c, c.name == 'helper' && c.image == (\"[^\"]+\")\)",
+            validations[1]['expression'])
+        assert images, 'Unsupported build/helper expression in protocol double'
+        build_images = json.loads(images[2])
+        if images[1] == '==':
+            assert isinstance(build_images, str)
+            build_images = [build_images]
+        assert isinstance(build_images, list) and build_images and all(isinstance(image, str) for image in build_images)
+        helper_image = json.loads(images[3])
         spec = pod['spec']
         containers = spec.get('containers', [])
         init = spec.get('initContainers', [])
         checks = [
             spec.get('serviceAccountName') == account,
-            len(containers) == 2 and any(c['name'] == 'build' and c['image'] == build_image for c in containers)
+            len(containers) == 2 and any(c['name'] == 'build' and c['image'] in build_images for c in containers)
             and any(c['name'] == 'helper' and c['image'] == helper_image for c in containers),
             len(init) <= 1 and all(c['name'] == 'init-permissions' and c['image'] == helper_image
                                   and 'restartPolicy' not in c for c in init),

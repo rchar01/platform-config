@@ -83,7 +83,11 @@ spec:
       reason: Forbidden
     - expression: >-
         object.spec.containers.size() == 2 &&
+{% if _dr_job_images[runner.profile] | length > 1 %}
+        object.spec.containers.exists(c, c.name == 'build' && c.image in {{ _dr_job_images[runner.profile] | to_json }}) &&
+{% else %}
         object.spec.containers.exists(c, c.name == 'build' && c.image == {{ _dr.job_image | to_json }}) &&
+{% endif %}
         object.spec.containers.exists(c, c.name == 'helper' && c.image == {{ _dr.helper_image | to_json }})
       message: 'deployment-runner-job-pod: require only pinned build and helper'
       reason: Forbidden

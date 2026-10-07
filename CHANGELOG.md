@@ -7,6 +7,12 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Added optional digest-pinned platform Runner build images, with matching
+  executor/admission allowlists, retained-Pod checks and smoke probes. Preserve
+  the shared default job image and the apps profile's singleton allowlist.
+
 ### Breaking Changes
 
 - Replaced the registry PKI command surface with the fixed
