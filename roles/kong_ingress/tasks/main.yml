@@ -2,10 +2,11 @@
 - name: Assert the platform ingress controller selection is supported
   ansible.builtin.assert:
     that:
-      - platform_ingress_controller in ['traefik', 'kong']
+      - platform_ingress_controller is string
+      - platform_ingress_controller in ['traefik', 'kong', 'none']
       - kong_ingress_enabled is not defined
     fail_msg: >-
-      platform_ingress_controller must be either traefik or kong. Remove the
+      platform_ingress_controller must be exactly the string traefik, kong or none. Remove the
       retired kong_ingress_enabled variable before applying this role.
 
 - name: Assert Kong ingress inputs are configured

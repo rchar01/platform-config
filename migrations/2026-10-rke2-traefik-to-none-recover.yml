@@ -1,0 +1,5 @@
+---
+- name: CI-only forward recovery of the recorded Traefik to none migration
+  ansible.builtin.import_playbook: ../playbooks/rke2-ingress-none-common.yml
+  vars:
+    rke2_ingress_none_mode: recover

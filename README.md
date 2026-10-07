@@ -104,6 +104,10 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
 
 ### RKE2
 
+- **Ingress selection:** `platform_ingress_controller: none` installs neither
+  bundled Traefik nor platform Kong. Existing bundled Traefik uses the fixed
+  [plan/manual removal and explicit recovery routes](docs/rke2-ingress-none.md),
+  with all-server guards, serial restarts and verified resource absence.
 - **Bootstrap:** both plan and apply require the shared all-node pristine/source
   preflight before host mutation: strict node-side HTTPS, RPM signing-key hash,
   and explicit registry API probes. Required node trust must already be installed.

@@ -1,0 +1,26 @@
+---
+# Task-only, read-only, including check mode. Inspect unselected peers before writes.
+- name: Validate the requested ingress mode
+  ansible.builtin.import_tasks: ingress_validate.yml
+
+- name: Guard ordinary fresh or completed ingress absence
+  when: rke2_ingress_absence_requested
+  block:
+    - name: Reset ingress observations for this invocation
+      ansible.builtin.set_fact:
+        rke2_ingress_observations: []
+
+    - name: Inspect every inventory server before any base mutation
+      ansible.builtin.include_tasks: ingress_inspect.yml
+      loop: "{{ groups[rke2_ingress_servers] }}"
+      loop_control:
+        loop_var: rke2_ingress_source_host
+
+    - name: Select an installed server for live absence qualification
+      ansible.builtin.set_fact:
+        rke2_ingress_api_host: >-
+          {{ rke2_ingress_observations | rejectattr('fresh') | map(attribute='host') | first | default('') }}
+
+    - name: Require live controller absence on an installed cluster
+      ansible.builtin.include_tasks: ingress_absence.yml
+      when: rke2_ingress_api_host | length > 0

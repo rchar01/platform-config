@@ -105,6 +105,10 @@ def scenario(repo_root, isolated_test_dir, command_runner):
         text = text.replace("retries: 60", "retries: 1").replace("delay: 5", "delay: 0")
         text = text.replace("--timeout=300s", "--timeout=0s")
         (role / "tasks" / path.name).write_text(text)
+    # The fixed playbook also runs the real task-only ingress validator. Its
+    # namespaced defaults are supplied by the defaults directory copied above.
+    for name in ("ingress_preflight.yml", "ingress_validate.yml", "ingress_inspect.yml", "ingress_absence.yml"):
+        shutil.copyfile(repo_root / "roles/rke2/tasks" / name, role / "tasks" / name)
     inspection = role / "tasks/coredns_inspect.yml"
     tasks = yaml.safe_load(inspection.read_text())
     target_expr = "{{ hostvars[rke2_coredns_source_host].test_target_root | default(" + json.dumps(str(target)) + ") }}"

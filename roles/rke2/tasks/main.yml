@@ -4,6 +4,9 @@
 - name: Guard cluster-wide CoreDNS before RKE2 role tasks
   ansible.builtin.import_tasks: coredns_preflight.yml
 
+- name: Guard ingress selection before RKE2 role mutations
+  ansible.builtin.import_tasks: ingress_preflight.yml
+
 - name: Validate RKE2 registry mirror configuration
   ansible.builtin.import_tasks: validate_registry_mirrors.yml
 
@@ -16,7 +19,8 @@
       - rke2_node_role in ['server', 'agent']
       - rke2_token_src | length > 0
       - rke2_cni | length > 0
-      - platform_ingress_controller in ['traefik', 'kong']
+      - platform_ingress_controller is string
+      - platform_ingress_controller in ['traefik', 'kong', 'none']
       - kong_ingress_enabled is not defined
       - "'ingress-controller' not in rke2_extra_config"
       - "'disable-default-registry-endpoint' not in rke2_extra_config"

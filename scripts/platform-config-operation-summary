@@ -104,6 +104,10 @@ OPERATIONS = {
         "inventory", "connectivity", "registry-preflight", "registry-smoke", "registry-smoke-post-check",
     ),
     "rke2-host-aliases-plan": ("inventory", "connectivity", "host-aliases-check"),
+    "rke2-ingress-none-plan": ("inventory", "connectivity", "ingress-none-plan"),
+    "rke2-ingress-none-status": ("inventory", "connectivity", "ingress-none-status"),
+    "rke2-ingress-none-apply": ("inventory", "connectivity", "ingress-none-apply", "ingress-none-post-check"),
+    "rke2-ingress-none-recover": ("inventory", "connectivity", "ingress-none-recover", "ingress-none-post-check"),
     "rke2-host-aliases-apply": (
         "inventory", "connectivity", "host-aliases-check", "host-aliases-apply",
         "host-aliases-post-check", "host-aliases-verify",
@@ -224,6 +228,7 @@ FAILOVER_RESULTS = {
 }
 FAILOVER_TIMES = {"failover_elapsed_seconds", "transaction_elapsed_seconds"}
 ALIAS_OPERATIONS = frozenset({"rke2-host-aliases-plan", "rke2-host-aliases-apply"})
+INGRESS_NONE_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-ingress-none-"))
 REGISTRY_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("registry-"))
 OPENBAO_PREPARATION_OPERATIONS = frozenset({
     "openbao-host-plan", "openbao-host-apply", "openbao-stage-plan", "openbao-stage-apply",
@@ -234,7 +239,7 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
@@ -264,6 +269,9 @@ UNCHANGED_PHASES = frozenset(
         "failover-plan",
         "host-aliases-post-check",
         "host-aliases-verify",
+        "ingress-none-plan",
+        "ingress-none-status",
+        "ingress-none-post-check",
         "storage-idempotence",
         "storage-verify",
         "rke2-post-check",
@@ -803,6 +811,12 @@ def command_hosts(args: argparse.Namespace) -> None:
             else:
                 role = "server" if host in servers else "agent"
             records.append({"schema": 1, "kind": "host", "host": host, "role": role})
+        if operation in INGRESS_NONE_OPERATIONS and "platform_ci_ssh_private_key_files_by_target" in values:
+            metadata = inventory.get("_meta", {})
+            hostvars = metadata.get("hostvars") if isinstance(metadata, dict) else None
+            if not isinstance(hostvars, dict) or any(not isinstance(hostvars.get(host), dict) for host in selected):
+                raise SummaryError
+            validate_target_keys(values, hostvars, selected)
     write_records(args.output, records, create=False)
 
 
@@ -1045,7 +1059,7 @@ def command_render(args: argparse.Namespace) -> int:
                     if (
                         recap["failures"] > 0
                         or recap["unreachable"] > 0
-                        or (operation in ALIAS_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
+                        or (operation in ALIAS_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)
@@ -1101,6 +1115,8 @@ def command_render(args: argparse.Namespace) -> int:
     print(f"Operation: {operation}")
     print("Execution context: " + ("GitLab Runner" if os.environ.get("CI") == "true" else "Operator controller"))
     print(f"Overall: {'PASS' if complete else 'FAIL'}")
+    if operation == "rke2-ingress-none-status":
+        print("Status PASS means observation succeeded; inspect complete/status above for migration completion.")
     if operation in FAILOVER_OPERATIONS:
         print("Failover outcomes (missing observations remain unknown):")
         for host in sorted(hosts):

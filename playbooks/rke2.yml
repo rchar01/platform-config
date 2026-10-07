@@ -1,5 +1,5 @@
 ---
-- name: Guard CoreDNS before all base roles and their dependencies
+- name: Guard CoreDNS and ingress before all base roles and their dependencies
   hosts: rke2_servers:rke2_agents
   become: true
   gather_facts: false
@@ -8,6 +8,10 @@
   tasks:
     - name: Inspect all server sources and cluster-wide CoreDNS inputs
       ansible.builtin.include_tasks: ../roles/rke2/tasks/coredns_preflight.yml
+      when: inventory_hostname == ansible_play_hosts_all[0]
+
+    - name: Inspect ingress selection and absence across all inventory servers
+      ansible.builtin.include_tasks: ../roles/rke2/tasks/ingress_preflight.yml
       when: inventory_hostname == ansible_play_hosts_all[0]
 
 - name: Configure RKE2 server nodes

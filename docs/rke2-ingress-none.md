@@ -1,0 +1,182 @@
+# RKE2 Without Platform Ingress
+
+Set the same private inventory value throughout `rke2_cluster`:
+
+```yaml
+platform_ingress_controller: none
+```
+
+The three supported selections are `traefik` (the unchanged default), `kong`,
+and `none`. With `none`, every server renders native `ingress-controller: none`,
+and neither the bundled Traefik customization nor platform Kong is installed.
+CoreDNS, the CNI, Kubernetes Services, API kube-vip and GitLab Runners remain
+independent of ingress. Outbound telemetry does not require a controller.
+
+## Fresh Installation and Ordinary Convergence
+
+Fresh `none` uses the existing `rke2-bootstrap-plan` and `rke2-bootstrap`
+operations and their source/pristine-node checks. No controller-specific pins
+are required. Ordinary convergence and both ingress smoke paths actively inspect
+absence; they do not treat a skipped controller branch as validation.
+
+The task-only all-server guard in `playbooks/rke2.yml` runs before firewalld and
+role dependencies, including in check mode and when the caller limits the play
+to fewer nodes. It rejects a mixed selector, existing non-`none` configuration,
+partial installation, retained controller resources or unfinished migration.
+It admits fresh servers alongside already-installed `none` servers during serial
+bootstrap. Direct role callers have a second guard before RKE2 main-task writes;
+role meta dependencies still precede that guard.
+
+Existing bundled Traefik must use the explicit migration below. Selecting `none`
+is not permission for ordinary convergence to uninstall an existing controller.
+After completed migration, ordinary convergence can maintain `none` and smoke it.
+Retained Gateway API CRD definitions are compatible with migrated `none`.
+
+## Supported Existing Installation
+
+The initial migration admits only:
+
+- RKE2 **`v1.35.5+rke2r2`** on every node, with **3, 5, 7 or 9** healthy embedded
+  etcd/API servers and optional agents. Server and agent membership is disjoint
+  and covers the complete cluster. Node names and IPv4 addresses are unique.
+- The native RPM services, standard `/etc/rancher/rke2/config.yaml` and
+  `/var/lib/rancher/rke2/server/manifests` paths, enabled/started desired services,
+  and effective configuration matching the ordinary rendered template exactly
+  except for the approved ingress change. Custom units, competing configuration
+  fragments and unqualified environment overrides fail closed. The packaged
+  `HOME=/root` and `RKE2_SELINUX=true` sysconfig defaults are admitted only when
+  consistent with the rendered configuration.
+- Bundled controller chart **`39.0.703`** and CRD chart **`39.0.702`**, authenticated
+  through the installed Helm releases, live resources and native AddOn ownership.
+  The existing HCC must match the managed template, including its current
+  NodePorts and default-class setting, with its source only on the bootstrap server.
+- No classless/default or Traefik Ingress consumers, other ingress controllers,
+  shared Traefik/Hub consumers, or instances of the inspected Traefik/Hub/Gateway
+  API definitions. The initial route deliberately rejects these dependencies
+  rather than migrating application routes.
+
+Native `none` removes the Traefik **CRD chart as well as its controller**.
+The route verifies Gateway definitions have `helm.sh/resource-policy: keep` in
+the **stored Helm manifest**, not only in the current live annotation. It binds
+their identities and verifies preservation. Empty Traefik/Hub definitions owned
+by the bundled chart are removed by native uninstall. A successful uninstall
+Job alone is insufficient: the bundled uninstall script can mask Helm failures.
+Native teardown still needs schedulable Helm jobs and an available Helm-job image;
+read-only preflight does not prove that a subsequent image pull will succeed.
+
+Review external workload load-balancer backends and any certificate automation
+before planning. External traffic dependencies cannot all be discovered from
+Kubernetes objects. Retire their use of the Traefik NodePorts separately. The
+API VIP is distinct from the workload ingress frontend.
+
+## Fixed CI Operations
+
+| Operation | Behavior |
+| --- | --- |
+| `rke2-ingress-none-plan` | Complete inventory/transport validation, ping, read-only native preflight. A ready plan performs no target writes. |
+| `rke2-ingress-none-apply` | Fresh all-host preflight, journal/config staging, serial server restarts, independent native teardown verification, exact customization cleanup, final checks and a separate zero-change completion check. |
+| `rke2-ingress-none-status` | Read-only observation, including known incomplete migration states. |
+| `rke2-ingress-none-recover` | Authenticate retained journals and explicitly continue toward `none`, followed by the same independent completion check. |
+
+Each route accepts only the existing absolute inventory and owner-private,
+transport-only controller JSON paths:
+
+```text
+scripts/platform-config-operation rke2-ingress-none-plan --inventory <absolute-inventory> --controller-vars <absolute-json>
+scripts/platform-config-operation rke2-ingress-none-apply --inventory <absolute-inventory> --controller-vars <absolute-json>
+scripts/platform-config-operation rke2-ingress-none-status --inventory <absolute-inventory> --controller-vars <absolute-json>
+scripts/platform-config-operation rke2-ingress-none-recover --inventory <absolute-inventory> --controller-vars <absolute-json>
+```
+
+The launcher requires `CI=true` and `GITLAB_CI=true`; apply/recover additionally
+require the native `CI_JOB_MANUAL=true` context. These environment checks are
+execution-lane guards, not an authorization mechanism independent of GitLab.
+There are no node, limit, plan-artifact, action-selector or arbitrary playbook
+arguments. The launcher validates and snapshots transport JSON before inventory
+execution and requires complete successful evidence for every selected host at
+each phase. Missing, ignored, rescued or failed evidence blocks the next phase.
+Plan/status/post-check phases require zero changes.
+
+The public `platform-ci/templates/rke2-ingress-none.yml` component supplies the
+automatic plan and blocking manual apply, plus independent status/manual-recover
+selections. It uses the existing SSH bundle, known-hosts and source-fetch CA Files.
+It supplies no cluster or Runner token. Paired hostname and destination/port key
+maps ensure delegated SSH follows the actual target.
+
+This lane uses the existing **artifact-free** plan/manual-action pattern. It does
+not claim approval of a signed or persisted snapshot of plan observations. The
+manual job uses the same pinned source/private revision and repeats preflight
+before changing anything. Private composition supplies root include isolation,
+reviewed published pins, the operations Runner and the existing shared writer
+lock. Native UI confirmation is not API-proof approval. Finish all read jobs
+before mutation and exclude concurrent lifecycle/out-of-band changes.
+
+## Mutation and Recovery
+
+The fixed apply entry is `migrations/2026-10-rke2-traefik-to-none.yml`.
+It imports task-only migration code rather than ordinary role convergence:
+
+1. Inspect every host and bind the cluster, node/etcd membership, exact config,
+   owned chart resources and preserved application resources.
+2. Establish protected journals on **all servers**, then stage the exact
+   ingress-only config replacement on all servers before the first restart.
+3. Restart one server at a time. Record intent first; wait for refreshed service,
+   local API, all-node Ready and actual etcd quorum observations before advancing.
+   Agents participate only in read-only checks.
+4. After every server has adopted `none`, require actual chart/release/workload
+   disappearance. Native RKE2 and Helm own packaged uninstall.
+5. Remove only the exact managed HCC source and authenticated HCC/AddOn objects,
+   using UID-preconditioned deletion and waiting for native orphan finalization.
+6. Verify health, preserved resources and absence across the cohort, publish
+   completion last, then run `playbooks/rke2-ingress-none-verify.yml` read-only.
+
+The first server restart may initiate cluster-wide ingress removal. This is not
+a rolling availability guarantee for Traefik. Unrelated HelmCharts may receive
+RKE2's normal `global.systemDefaultIngressClass` injection; only that field is
+normalized during preservation comparison.
+
+Each server retains its root-owned `0600`, bounded schema-1 record at:
+
+```text
+/var/lib/platform-config/migrations/2026-10-rke2-traefik-to-none.json
+```
+
+Stages are `prepared`, `staged`, `restarting`, `restarted` and `complete`.
+Records bind the cohort, predecessor/successor hashes, helper bytes and protected
+resource evidence. Keep the same source/helper version and inventory during
+recovery. They coordinate only this recorded procedure; the CI writer lock and
+procedural exclusion remain necessary.
+
+Use status after interruption. A successful status job means observation
+succeeded; **`complete: false` is not migration success**, even when the job is
+green. Failed observations are not converted into absence. Recovery may restore
+one recorded stopped/restarting server while authenticating a surviving quorum.
+It resumes forward, never automatically reinstalls Traefik or strips finalizers.
+Unknown leftovers or a partial all-server journal establishment require reviewed
+manual recovery; retain the evidence rather than deleting or inventing records.
+Completed replay reauthenticates live state and performs no writes or restarts.
+
+Prefer an external operations Runner with independent SSH access and recovery
+availability. An in-cluster Runner can lose its control path during maintenance.
+Private wiring is a separate step; nothing in these public routes edits or pushes
+private inventory or deploys the change automatically.
+
+## Verification Boundary
+
+Focused offline tests run in the sanitized container:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
+  python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_rke2_ingress.py \
+  tests/python/test_rke2_ingress_none.py \
+  tests/python/test_rke2_ingress_none_operations.py
+```
+
+For iterations, select the affected node IDs instead of repeating the whole
+group. The tests exercise production validators, task chains, target journal
+and file operations, fixed launcher/summary and negative/recovery paths with
+synthetic native I/O. They do not establish live Rocky SELinux, RKE2/Helm
+reconciliation, actual SSH loss, GitLab permissions or private pipeline wiring.
+Qualify the matching multi-server runtime before the approved live transition,
+then verify a fresh Runner job and actual telemetry delivery separately.

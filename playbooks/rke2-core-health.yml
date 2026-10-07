@@ -27,6 +27,7 @@
           - is-active
           - "{{ rke2_service_name | default('rke2-server.service' if inventory_hostname in groups.get('rke2_servers', []) else 'rke2-agent.service') }}"
       register: rke2_core_health_service_active
+      check_mode: false
       changed_when: false
 
     - name: Assert RKE2 service is active
@@ -55,6 +56,7 @@
           - get
           - --raw=/readyz
       register: rke2_core_health_api
+      check_mode: false
       changed_when: false
       when: rke2_core_health_is_bootstrap | bool
 
@@ -76,6 +78,7 @@
           - nodes
           - --all
           - --timeout=600s
+      check_mode: false
       changed_when: false
       when: rke2_core_health_is_bootstrap | bool
 
@@ -89,6 +92,7 @@
           - nodes
           - --no-headers
       register: rke2_core_health_nodes
+      check_mode: false
       changed_when: false
       when: rke2_core_health_is_bootstrap | bool
 

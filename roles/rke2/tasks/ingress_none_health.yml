@@ -1,0 +1,24 @@
+---
+# Refresh the whole cohort each round. Retrying only the assertion would reuse
+# stale peer observations and cannot resolve normal Ready/etcd leader lag.
+- name: Observe another complete health round only while readiness is pending
+  when: not rke2_ingress_none_health_ready
+  block:
+    - name: Refresh every host for this post-restart health attempt
+      ansible.builtin.import_tasks: ingress_none_observe.yml
+
+    - name: Validate complete service API node and quorum health for this attempt
+      platform_rke2_ingress_none:
+        operation: health
+        mode: "{{ rke2_ingress_none_mode }}"
+      register: rke2_ingress_none_health
+      no_log: true
+
+    - name: Retain the complete health result across queued poll rounds
+      ansible.builtin.set_fact:
+        rke2_ingress_none_health_ready: "{{ rke2_ingress_none_health.healthy }}"
+
+    - name: Wait between incomplete post-restart health observations
+      ansible.builtin.pause:
+        seconds: 5
+      when: not rke2_ingress_none_health_ready

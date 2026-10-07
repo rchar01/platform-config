@@ -1,0 +1,42 @@
+---
+# The outer loop runs under strategy: linear on the whole cohort. Exactly one
+# server may restart in each iteration; agents participate only in health gates.
+- name: Refresh the all-host read-only barrier before the next server
+  ansible.builtin.import_tasks: ingress_none_observe.yml
+
+- name: Authenticate known stages and surviving quorum before the next server
+  platform_rke2_ingress_none:
+    operation: continue
+    mode: "{{ rke2_ingress_none_mode }}"
+  no_log: true
+
+- name: Journal restart intent and restart only this server when required
+  platform_rke2_ingress_none:
+    operation: restart
+    mode: "{{ rke2_ingress_none_mode }}"
+  when: inventory_hostname == rke2_ingress_none_restart_host
+  no_log: true
+
+- name: Reset complete post-restart health evidence
+  ansible.builtin.set_fact:
+    rke2_ingress_none_health_ready: false
+
+- name: Poll complete fresh all-host health before advancing
+  ansible.builtin.include_tasks: ingress_none_health.yml
+  loop: "{{ range(36) | list }}"
+  loop_control:
+    loop_var: rke2_ingress_none_health_attempt
+  when: not rke2_ingress_none_health_ready
+
+- name: Require complete post-restart health within the bounded poll
+  ansible.builtin.assert:
+    that: rke2_ingress_none_health_ready is sameas true
+    fail_msg: RKE2 post-restart health remains incomplete; restart intent is retained for recovery.
+  no_log: true
+
+- name: Record independently verified restart completion
+  platform_rke2_ingress_none:
+    operation: restarted
+    mode: "{{ rke2_ingress_none_mode }}"
+  when: inventory_hostname == rke2_ingress_none_restart_host
+  no_log: true

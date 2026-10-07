@@ -1,0 +1,92 @@
+---
+# Resolve defaults in private namespaces; task-only callers never run role dependencies.
+- name: Read RKE2 ingress defaults without overriding inventory
+  ansible.builtin.include_vars:
+    file: "{{ (role_path | default(playbook_dir ~ '/../roles/rke2')) }}/defaults/main.yml"
+    name: rke2_ingress_defaults
+
+- name: Resolve task-only ingress selection and cohort
+  ansible.builtin.set_fact:
+    rke2_ingress_selection: "{{ platform_ingress_controller | default(rke2_ingress_defaults.platform_ingress_controller) }}"
+    rke2_ingress_servers: "{{ rke2_server_group | default(rke2_ingress_defaults.rke2_server_group) }}"
+    rke2_ingress_agents: "{{ rke2_agent_group | default(rke2_ingress_defaults.rke2_agent_group) }}"
+    rke2_ingress_cluster: "{{ rke2_cluster_group | default(rke2_ingress_defaults.rke2_cluster_group) }}"
+
+- name: Validate the typed platform ingress selection on every inventory member
+  ansible.builtin.assert:
+    that:
+      - rke2_ingress_selection is string
+      - rke2_ingress_selection in ['traefik', 'kong', 'none']
+      - hostvars[item].platform_ingress_controller | default(rke2_ingress_defaults.platform_ingress_controller) is string
+      - hostvars[item].platform_ingress_controller | default(rke2_ingress_defaults.platform_ingress_controller) in ['traefik', 'kong', 'none']
+      - hostvars[item].kong_ingress_enabled is not defined
+    fail_msg: platform_ingress_controller must be exactly the string traefik, kong or none; remove retired kong_ingress_enabled.
+  loop: >-
+    {{ (groups.get(rke2_ingress_cluster, []) + groups.get(rke2_ingress_servers, [])
+        + groups.get(rke2_ingress_agents, []) + groups.get('rke2_cluster', [])
+        + groups.get('rke2_servers', []) + groups.get('rke2_agents', []) + [inventory_hostname]) | unique }}
+
+- name: Detect ingress absence intent across the whole inventory cohort
+  ansible.builtin.set_fact:
+    rke2_ingress_absence_requested: >-
+      {%- set requested = namespace(value=rke2_ingress_selection == 'none') -%}
+      {%- for host in (groups.get(rke2_ingress_cluster, []) + groups.get(rke2_ingress_servers, [])
+                      + groups.get(rke2_ingress_agents, []) + groups.get('rke2_cluster', [])
+                      + groups.get('rke2_servers', []) + groups.get('rke2_agents', [])) | unique -%}
+      {%- if hostvars[host].platform_ingress_controller | default(rke2_ingress_defaults.platform_ingress_controller) == 'none' -%}
+      {%- set requested.value = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ requested.value }}
+    rke2_ingress_bootstrap: >-
+      {{ rke2_bootstrap_host | default(groups.get(rke2_ingress_servers, []) | first | default('')) }}
+
+- name: Validate the full disjoint RKE2 cohort for ingress absence
+  ansible.builtin.assert:
+    that:
+      - groups.get(rke2_ingress_servers, []) | length > 0
+      - rke2_ingress_bootstrap in groups.get(rke2_ingress_servers, [])
+      - inventory_hostname in groups.get(rke2_ingress_cluster, [])
+      - groups.get('rke2_servers', []) | difference(groups.get(rke2_ingress_servers, [])) | length == 0
+      - groups.get('rke2_agents', []) | difference(groups.get(rke2_ingress_agents, [])) | length == 0
+      - groups.get('rke2_cluster', []) | difference(groups.get(rke2_ingress_cluster, [])) | length == 0
+      - groups.get(rke2_ingress_servers, []) | intersect(groups.get(rke2_ingress_agents, [])) | length == 0
+      - >-
+        groups.get(rke2_ingress_cluster, []) | sort ==
+        (groups.get(rke2_ingress_servers, []) + groups.get(rke2_ingress_agents, [])) | unique | sort
+    fail_msg: Ingress none requires a coherent nonempty server cohort and its disjoint agents, including unselected members.
+  when: rke2_ingress_absence_requested
+
+- name: Require coherent none intent and standard configuration on every cluster member
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].platform_ingress_controller | default(rke2_ingress_defaults.platform_ingress_controller) == 'none'
+      - hostvars[item].rke2_cluster_group | default(rke2_ingress_defaults.rke2_cluster_group) == rke2_ingress_cluster
+      - hostvars[item].rke2_server_group | default(rke2_ingress_defaults.rke2_server_group) == rke2_ingress_servers
+      - hostvars[item].rke2_agent_group | default(rke2_ingress_defaults.rke2_agent_group) == rke2_ingress_agents
+      - hostvars[item].rke2_bootstrap_host | default(groups[rke2_ingress_servers][0]) == rke2_ingress_bootstrap
+      - >-
+        hostvars[item].rke2_node_role | default('server' if item in groups[rke2_ingress_servers] else 'agent') ==
+        ('server' if item in groups[rke2_ingress_servers] else 'agent')
+      - hostvars[item].rke2_extra_config | default({}) is mapping
+      - "'ingress-controller' not in (hostvars[item].rke2_extra_config | default({}))"
+      - "'ingress-controller+' not in (hostvars[item].rke2_extra_config | default({}))"
+      - "'data-dir+' not in (hostvars[item].rke2_extra_config | default({}))"
+      - (hostvars[item].rke2_extra_config | default({})).get('data-dir', '/var/lib/rancher/rke2') == '/var/lib/rancher/rke2'
+      - hostvars[item].rke2_config_dir | default('/etc/rancher/rke2') == '/etc/rancher/rke2'
+      - hostvars[item].rke2_config_path | default('/etc/rancher/rke2/config.yaml') == '/etc/rancher/rke2/config.yaml'
+      - hostvars[item].rke2_kubeconfig | default('/etc/rancher/rke2/rke2.yaml') == '/etc/rancher/rke2/rke2.yaml'
+      - hostvars[item].rke2_binary_path | default('/usr/bin/rke2') == '/usr/bin/rke2'
+      - hostvars[item].rke2_server_manifest_dir | default('/var/lib/rancher/rke2/server/manifests') == '/var/lib/rancher/rke2/server/manifests'
+      - >-
+        hostvars[item].rke2_traefik_helmchartconfig_path | default('/var/lib/rancher/rke2/server/manifests/rke2-traefik-config.yaml') ==
+        '/var/lib/rancher/rke2/server/manifests/rke2-traefik-config.yaml'
+      - >-
+        hostvars[item].rke2_kong_manifest_path | default('/var/lib/rancher/rke2/server/manifests/kong-ingress.yaml') ==
+        '/var/lib/rancher/rke2/server/manifests/kong-ingress.yaml'
+      - >-
+        hostvars[item].kong_ingress_manifest_path | default('/var/lib/rancher/rke2/server/manifests/kong-ingress.yaml') ==
+        '/var/lib/rancher/rke2/server/manifests/kong-ingress.yaml'
+    fail_msg: Ingress none must agree across the complete cluster and use the standard RKE2 configuration and manifest paths.
+  loop: "{{ groups.get(rke2_ingress_cluster, []) }}"
+  when: rke2_ingress_absence_requested
