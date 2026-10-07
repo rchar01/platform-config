@@ -111,13 +111,19 @@ Do not import migrations from `playbooks/site.yml`.
 
 ## Available Migrations
 
+- `2026-10-rke2-traefik-to-none.yml` removes the supported unused bundled
+  Traefik installation without rebuilding RKE2. Its companion
+  `2026-10-rke2-traefik-to-none-recover.yml` resumes authenticated interrupted
+  stages toward `none`. Use only the fixed CI launcher routes in
+  [RKE2 Without Platform Ingress](../docs/rke2-ingress-none.md); completed records
+  are reauthenticated rather than blindly skipped.
 - `2026-08-rocky-10.0-to-10.2.yml` aligns one explicitly eligible Rocky Linux
   10.0 host directly to 10.2. Select it with the supported launcher's
   `--transition rocky-10.0-to-10.2` option.
 - `2026-08-rocky-10.1-to-10.2.yml` aligns one explicitly eligible Rocky Linux
   10.1 host to 10.2. It remains the launcher's default transition.
 
-Both transitions use reviewed standard Rocky repositories. Use only the
+Both Rocky transitions use reviewed standard Rocky repositories. Use only the
 supported `scripts/rocky-minor-alignment` launcher and the private isolated
 `<env>-rocky-alignment` inventory. See
 [Rocky Linux Minor Alignment](../docs/rocky-minor-alignment.md).

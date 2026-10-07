@@ -1,0 +1,99 @@
+---
+- name: Fixed full-cluster Traefik to none migration
+  hosts: rke2_cluster
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Render existing managed templates without invoking role dependencies
+      ansible.builtin.import_tasks: ../roles/rke2/tasks/ingress_none_render.yml
+
+    - name: Inspect every selected host before any migration write
+      ansible.builtin.import_tasks: ../roles/rke2/tasks/ingress_none_observe.yml
+
+    - name: Authenticate the complete read-only migration boundary
+      platform_rke2_ingress_none:
+        operation: preflight
+        mode: "{{ rke2_ingress_none_mode }}"
+      register: rke2_ingress_none_decision
+      no_log: true
+
+    - name: Report read-only migration state without exposing target evidence
+      ansible.builtin.debug:
+        msg:
+          status: "{{ rke2_ingress_none_decision.status }}"
+          complete: "{{ rke2_ingress_none_decision.complete }}"
+          reason: "{{ rke2_ingress_none_decision.reason | default('none') }}"
+      when: rke2_ingress_none_mode in ['plan', 'status']
+
+    - name: Continue the approved CI migration after the all-host barrier
+      when: rke2_ingress_none_mode in ['apply', 'recover']
+      block:
+        - name: Establish every server journal before changing any server configuration
+          platform_rke2_ingress_none:
+            operation: establish
+            mode: "{{ rke2_ingress_none_mode }}"
+          when: inventory_hostname in groups['rke2_servers']
+          no_log: true
+
+        - name: Stage the exact successor on every server before the first restart
+          platform_rke2_ingress_none:
+            operation: stage
+            mode: "{{ rke2_ingress_none_mode }}"
+          when: inventory_hostname in groups['rke2_servers']
+          no_log: true
+
+        - name: Restart servers one at a time with full-cohort read-only barriers
+          ansible.builtin.include_tasks: ../roles/rke2/tasks/ingress_none_restart.yml
+          loop: "{{ rke2_ingress_none_decision.order }}"
+          loop_control:
+            loop_var: rke2_ingress_none_restart_host
+          when: not rke2_ingress_none_decision.complete
+
+        - name: Independently verify native resource and Helm release disappearance
+          platform_rke2_ingress_none:
+            operation: absence
+            mode: "{{ rke2_ingress_none_mode }}"
+          when: inventory_hostname in groups['rke2_servers']
+          no_log: true
+
+        - name: Remove only the byte-authenticated managed HCC source
+          platform_rke2_ingress_none:
+            operation: clean-source
+            mode: "{{ rke2_ingress_none_mode }}"
+          when: inventory_hostname in groups['rke2_servers']
+          no_log: true
+
+        - name: Remove only the separately authenticated HCC and AddOn with UID preconditions
+          platform_rke2_ingress_none:
+            operation: clean-api
+            mode: "{{ rke2_ingress_none_mode }}"
+          when: inventory_hostname == groups['rke2_servers'][0]
+          no_log: true
+
+        - name: Observe final state on the entire cohort
+          ansible.builtin.import_tasks: ../roles/rke2/tasks/ingress_none_observe.yml
+
+        - name: Require final health absence and preserved resources on every host
+          platform_rke2_ingress_none:
+            operation: final
+            mode: "{{ rke2_ingress_none_mode }}"
+          register: rke2_ingress_none_final
+          no_log: true
+
+        - name: Publish completion only after the final all-host barrier
+          platform_rke2_ingress_none:
+            operation: complete
+            mode: "{{ rke2_ingress_none_mode }}"
+          when: inventory_hostname in groups['rke2_servers']
+          no_log: true
+
+    - name: Require successful phase evidence on every selected server and agent
+      ansible.builtin.assert:
+        that:
+          - rke2_ingress_none_decision.observed is sameas true
+          - not (rke2_ingress_none_require_complete | default(false)) or rke2_ingress_none_decision.complete is sameas true
+          - rke2_ingress_none_mode in ['plan', 'status'] or rke2_ingress_none_final.observed is sameas true
+        quiet: true
+        fail_msg: Required ingress migration observation or completed-state evidence is unavailable.

@@ -1055,6 +1055,12 @@ Kernel transitions use `/var/lib/rke2-kernel-reboot-target` to record the exact 
 
 Set `platform_ingress_controller: traefik` for the default bundled RKE2 controller or `platform_ingress_controller: kong` for the optional Kong alternative. RKE2 releases before 1.36 require the explicit `ingress-controller: traefik` setting; the role renders it rather than relying on release-dependent defaults. Bundled Traefik uses a managed `HelmChartConfig` to expose fixed worker NodePorts `30080` and `30443` without also binding host ports `80` and `443`.
 
+Set `platform_ingress_controller: none` consistently across the cluster for a
+fresh installation without either platform controller. Existing bundled Traefik
+uses the dedicated [ingress-none migration](rke2-ingress-none.md): read-only plan,
+manual CI action, serial server restarts, resource-absence checks and explicit
+forward recovery. Ordinary convergence rejects removal or unfinished migration.
+
 RKE2 must be pinned with `rke2_version`, native RPM release inputs, repository URLs, and signing-key identity in the private environment. The role rejects unpinned installs and leaves its Rancher repositories disabled outside exact RKE2 package transactions.
 
 kube-vip API HA is installed after the base RKE2 cluster through an RKE2 `HelmChart` manifest written by `playbooks/rke2-kube-vip.yml`. Keep it API-only for this phase; workload service load balancing and ingress remain separate later work.
@@ -1096,7 +1102,7 @@ Kong is an explicit alternative selected with `platform_ingress_controller: kong
 
 Apply and smoke-test the RKE2 selector change before running the Kong playbook. The Kong role fails closed if packaged Traefik resources still exist.
 
-Do not change the selector on an existing cluster as an ordinary convergence operation. First migrate application `Ingress` resources to the destination class, explicitly uninstall the previous controller, confirm `30080` and `30443` are free, and then apply the destination controller. Deleting only an RKE2 manifest file does not uninstall resources previously applied from it.
+Do not change the selector on an existing cluster as an ordinary convergence operation. Use the dedicated migration for supported Traefik-to-`none` removal. For controller replacement, first migrate application `Ingress` resources to the destination class, explicitly uninstall the previous controller, confirm `30080` and `30443` are free, and then apply the destination controller. Deleting only an RKE2 manifest file does not uninstall resources previously applied from it.
 
 ```bash
 make smoke-kong-ingress ENV=dev

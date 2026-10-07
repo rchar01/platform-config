@@ -1,0 +1,71 @@
+---
+- name: Inspect local ingress configuration and migration state without mutation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', (role_path | default(playbook_dir ~ '/../roles/rke2')) ~ '/../../plugins/module_utils/platform_rke2_ingress.py') }}"
+      - inspect
+      - "{{ rke2_ingress_source_host }}"
+  delegate_to: "{{ rke2_ingress_source_host }}"
+  vars:
+    ansible_ssh_private_key_file: "{{ hostvars[rke2_ingress_source_host].ansible_ssh_private_key_file | default(none) }}"
+  register: rke2_ingress_local
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  # Configuration can contain tokens. Only sanitized observations escape this block.
+  no_log: true
+
+- name: Require safe fresh or completed local ingress state
+  ansible.builtin.assert:
+    that:
+      - rke2_ingress_local.rc == 0
+    fail_msg: >-
+      Cannot qualify {{ rke2_ingress_source_host }} for ordinary ingress none:
+      {{ rke2_ingress_local.stderr | default('target inspection failed', true) }}.
+      Retained or partial ingress state requires the separate migration/recovery route.
+
+- name: Decode protected RKE2 configuration observations
+  ansible.builtin.set_fact:
+    rke2_ingress_local_observation: "{{ rke2_ingress_local.stdout | from_json }}"
+    rke2_ingress_effective_config: {}
+  no_log: true
+
+- name: Validate and combine the effective RKE2 configuration in load order
+  no_log: true
+  block:
+    - name: Reject ambiguous selector and data path configuration
+      ansible.builtin.assert:
+        that:
+          - item | from_yaml is mapping
+          - "'ingress-controller+' not in (item | from_yaml)"
+          - "'data-dir+' not in (item | from_yaml)"
+          - (item | from_yaml).get('data-dir', '/var/lib/rancher/rke2') == '/var/lib/rancher/rke2'
+      loop: "{{ rke2_ingress_local_observation.configs }}"
+
+    - name: Resolve the effective native ingress selector
+      ansible.builtin.set_fact:
+        rke2_ingress_effective_config: "{{ rke2_ingress_effective_config | combine(item | from_yaml) }}"
+      loop: "{{ rke2_ingress_local_observation.configs }}"
+
+- name: Require an observed native none selector for an installed server
+  ansible.builtin.assert:
+    that:
+      - >-
+        rke2_ingress_local_observation.fresh or
+        (rke2_ingress_effective_config.get('ingress-controller') is string
+         and rke2_ingress_effective_config.get('ingress-controller') == 'none')
+    fail_msg: >-
+      Ordinary convergence cannot migrate an existing ingress controller to none.
+      Every installed server must already have effective ingress-controller none;
+      use the separately approved migration for existing Traefik.
+
+- name: Retain only sanitized per-server ingress observations
+  ansible.builtin.set_fact:
+    rke2_ingress_observations: >-
+      {{ rke2_ingress_observations + [{'host': rke2_ingress_source_host, 'fresh': rke2_ingress_local_observation.fresh}] }}
+    rke2_ingress_local: {}
+    rke2_ingress_local_observation: {}
+    rke2_ingress_effective_config: {}
+  no_log: true

@@ -14,6 +14,10 @@ activation routes additionally require an absolute `--plan` path.
 | --- | --- |
 | `rke2-host-aliases-plan` | Coherent full-cluster inventory, ping, and aliases-only all-node guarded check with diff; predicted changes are valid plan output. |
 | `rke2-host-aliases-apply` | The same fresh plan, only common alias tasks, zero-change post-check, and read-only actual NSS resolution verification on every node. |
+| `rke2-ingress-none-plan` | CI-only full-cluster read-only inspection of the pinned existing Traefik installation and its consumers. |
+| `rke2-ingress-none-apply` | Manual CI migration: repeat all-host preflight, journal and stage `none`, restart servers serially, verify native teardown, clean exact customization, and require a zero-change completion check. |
+| `rke2-ingress-none-status` | CI-only read-only observation; successful observation can report incomplete migration. |
+| `rke2-ingress-none-recover` | Manual CI forward recovery from authenticated retained stages, followed by a zero-change completion check. |
 | `rke2-bootstrap-plan` | Inventory validation, `ansible.builtin.ping` for `rke2_cluster`, pristine-node and node-side source preflight, then fixed base RKE2 check mode with diff. |
 | `rke2-converge-plan` | Inventory validation, cluster ping, core-health and token-equivalence preflights, then fixed base RKE2, kube-vip, legacy Runner and optional deployment-runners check mode with diff. |
 | `rke2-bootstrap` | Inventory validation, cluster ping, pristine-node/source preflight, serial native-RPM installation, kube-vip and both Runner role entry points, followed by all four smoke and post-check phases. |
@@ -50,6 +54,11 @@ The separate [aliases-only preparation routes](rke2-host-aliases.md) require
 transport-only controller JSON and full-cluster guards independently of storage
 or RKE2 installation. Bootstrap source preflight never repairs missing aliases;
 prepare them through the separately approved aliases route before bootstrap.
+
+The separate [ingress-none routes](rke2-ingress-none.md) use the same transport
+snapshot boundary, complete per-host evidence, and an artifact-free plan/manual
+action. Fresh `none` uses ordinary bootstrap; existing Traefik removal requires
+the explicit migration. Ordinary convergence refuses an unfinished transition.
 
 Every fixed launcher operation ends with a deterministic plain-text summary on
 both success and failure. It lists only inventory hostnames selected for that

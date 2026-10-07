@@ -128,6 +128,21 @@
 
 ## RKE2 Runner Boundary
 
+- `platform_ingress_controller` accepts exactly `traefik`, `kong`, `none`, with
+  the existing Traefik default. None has task-only all-server pre-role guards and
+  active absence smoke; ordinary convergence never removes retained ingress.
+  Four CI-only `rke2-ingress-none-plan/apply/status/recover` routes use full
+  coherent scope, transport JSON snapshots, complete phase evidence and native
+  manual actions. Keep artifact-free plans and fresh action preflight, protected
+  fixed migration journals, exact v1.35.5+rke2r2 chart ownership and empty consumer
+  scope, all-server staging before serial restarts, actual quorum and independent
+  uninstall verification. Preserve Gateway definitions according to the stored
+  Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
+  Recovery is forward-only; partial journal establishment requires review. Status
+  success is observation, not completion. Keep source/helper bindings and real
+  zero-change completion checks; private CI and live qualification are separate.
+  See [Ingress None](docs/rke2-ingress-none.md).
+
 - `rke2_gitlab_deployment_runners` is a separate, empty-by-default acceptance-only
   pair (`apps`/`platform`); preserve the legacy token-free Runner unchanged.
   External Ansible owns all four executor namespaces, SAs, RBAC, NetworkPolicies

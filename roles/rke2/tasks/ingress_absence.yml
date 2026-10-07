@@ -1,0 +1,75 @@
+---
+# Reusable API-only postcondition: caller supplies rke2_ingress_api_host. No
+# progress-record check here, so migration can qualify absence before completion.
+- name: Retain the ingress API delegate in caller scope for native SSH options
+  ansible.builtin.set_fact:
+    rke2_ingress_api_host: "{{ rke2_ingress_api_host }}"
+
+- name: Read packaged ingress charts and retained platform controller resources
+  ansible.builtin.command:
+    argv:
+      - "{{ hostvars[rke2_ingress_api_host].rke2_kubectl | default('/var/lib/rancher/rke2/bin/kubectl') }}"
+      - --kubeconfig
+      - "{{ hostvars[rke2_ingress_api_host].rke2_kubeconfig | default('/etc/rancher/rke2/rke2.yaml') }}"
+      - --server=https://127.0.0.1:6443
+      - --cache-dir=/dev/null
+      - --request-timeout=30s
+      - get
+      - "{{ item }}"
+      - --all-namespaces
+      - -o=json
+  loop:
+    - helmcharts.helm.cattle.io,helmchartconfigs.helm.cattle.io,addons.k3s.cattle.io
+    - daemonsets,deployments,statefulsets,replicasets,pods,jobs,cronjobs,services,serviceaccounts,roles,rolebindings,clusterroles,clusterrolebindings
+    - ingressclasses.networking.k8s.io
+  delegate_to: "{{ rke2_ingress_api_host }}"
+  vars:
+    ansible_ssh_private_key_file: "{{ hostvars[hostvars[inventory_hostname].rke2_ingress_api_host].ansible_ssh_private_key_file | default(none) }}"
+  register: rke2_ingress_resources
+  check_mode: false
+  changed_when: false
+  # Workload specifications may contain literal credentials in environment fields.
+  no_log: true
+
+- name: Resolve the host owning optional Kong resource names
+  ansible.builtin.set_fact:
+    rke2_ingress_kong_host: "{{ rke2_ingress_bootstrap | default(rke2_ingress_api_host) }}"
+    rke2_ingress_kong_release: "{{ hostvars[rke2_ingress_bootstrap | default(rke2_ingress_api_host)].kong_ingress_release_name | default('kong') }}"
+
+- name: Prove platform controllers and a default IngressClass are absent
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', (role_path | default(playbook_dir ~ '/../roles/rke2')) ~ '/../../plugins/module_utils/platform_rke2_ingress.py') }}"
+      - absence
+    stdin: >-
+      {{ {'documents': rke2_ingress_resources.results | map(attribute='stdout') | map('from_json') | list,
+          'settings': {
+            'release': rke2_ingress_kong_release,
+            'addon': hostvars[rke2_ingress_kong_host].kong_ingress_addon_name | default('kong-ingress'),
+            'class': hostvars[rke2_ingress_kong_host].kong_ingress_class_name | default('kong'),
+            'controller': hostvars[rke2_ingress_kong_host].kong_ingress_controller_deployment_name | default(rke2_ingress_kong_release ~ '-controller'),
+            'gateway': hostvars[rke2_ingress_kong_host].kong_ingress_gateway_deployment_name | default(rke2_ingress_kong_release ~ '-gateway'),
+            'proxy': hostvars[rke2_ingress_kong_host].kong_ingress_proxy_service_name | default(rke2_ingress_kong_release ~ '-gateway-proxy')
+          }} | to_json }}
+  delegate_to: "{{ rke2_ingress_api_host }}"
+  vars:
+    ansible_ssh_private_key_file: "{{ hostvars[hostvars[inventory_hostname].rke2_ingress_api_host].ansible_ssh_private_key_file | default(none) }}"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: rke2_ingress_absence
+  no_log: true
+
+- name: Require successful native ingress absence qualification
+  ansible.builtin.assert:
+    that:
+      - rke2_ingress_absence.rc == 0
+    fail_msg: "{{ rke2_ingress_absence.stderr | default('Ingress absence qualification failed', true) }}"
+
+- name: Clear sensitive resource observations after ingress qualification
+  ansible.builtin.set_fact:
+    rke2_ingress_resources: {}
+    rke2_ingress_absence: {}
+  no_log: true

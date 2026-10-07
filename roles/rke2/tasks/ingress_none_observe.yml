@@ -1,0 +1,7 @@
+---
+- name: Observe protected local state and native cluster resources on every selected host
+  platform_rke2_ingress_none:
+    operation: observe
+    mode: "{{ rke2_ingress_none_mode }}"
+  register: rke2_ingress_none_observation
+  no_log: true

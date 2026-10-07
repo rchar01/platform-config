@@ -1,0 +1,28 @@
+---
+- name: Resolve ordinary RKE2 defaults in a separate namespace
+  ansible.builtin.include_vars:
+    file: ../defaults/main.yml
+    name: rke2_ingress_none_defaults
+
+- name: Render the exact ordinary successor and existing HCC without target writes
+  ansible.builtin.set_fact:
+    rke2_ingress_none_rendered:
+      config: "{{ lookup('ansible.builtin.template', '../templates/config.yaml.j2') }}"
+      hcc: "{{ lookup('ansible.builtin.template', '../templates/rke2-traefik-helmchartconfig.yaml.j2') }}"
+  vars:
+    rke2_node_role: "{{ 'server' if inventory_hostname in groups['rke2_servers'] else 'agent' }}"
+    rke2_node_name: "{{ hostvars[inventory_hostname].rke2_node_name | default(inventory_hostname) }}"
+    rke2_node_ip: "{{ hostvars[inventory_hostname].rke2_node_ip | default(ansible_host | default(inventory_hostname)) }}"
+    rke2_token_path: "{{ hostvars[inventory_hostname].rke2_token_path | default('/etc/rancher/rke2/cluster-token') }}"
+    rke2_selinux: "{{ hostvars[inventory_hostname].rke2_selinux | default(rke2_ingress_none_defaults.rke2_selinux) }}"
+    rke2_write_kubeconfig_mode: "{{ hostvars[inventory_hostname].rke2_write_kubeconfig_mode | default(rke2_ingress_none_defaults.rke2_write_kubeconfig_mode) }}"
+    rke2_cni: "{{ hostvars[inventory_hostname].rke2_cni | default(rke2_ingress_none_defaults.rke2_cni) }}"
+    rke2_bootstrap_host: "{{ groups['rke2_servers'][0] }}"
+    rke2_server_url: "{{ hostvars[inventory_hostname].rke2_server_url | default('https://' ~ (hostvars[groups['rke2_servers'][0]].ansible_host | default(groups['rke2_servers'][0])) ~ ':9345') }}"
+    rke2_disable: "{{ hostvars[inventory_hostname].rke2_disable | default(rke2_ingress_none_defaults.rke2_disable) }}"
+    rke2_tls_sans: "{{ hostvars[inventory_hostname].rke2_tls_sans | default(rke2_ingress_none_defaults.rke2_tls_sans) }}"
+    rke2_extra_config: "{{ hostvars[inventory_hostname].rke2_extra_config | default(rke2_ingress_none_defaults.rke2_extra_config) }}"
+    rke2_disable_default_registry_endpoint: "{{ hostvars[inventory_hostname].rke2_disable_default_registry_endpoint | default(rke2_ingress_none_defaults.rke2_disable_default_registry_endpoint) }}"
+    rke2_traefik_http_node_port: "{{ hostvars[inventory_hostname].rke2_traefik_http_node_port | default(rke2_ingress_none_defaults.rke2_traefik_http_node_port) }}"
+    rke2_traefik_https_node_port: "{{ hostvars[inventory_hostname].rke2_traefik_https_node_port | default(rke2_ingress_none_defaults.rke2_traefik_https_node_port) }}"
+  no_log: true

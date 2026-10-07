@@ -6,6 +6,7 @@ usage() {
     'Usage: platform-config-operation OPERATION --inventory PATH --controller-vars PATH [--plan PATH] [--node HOST (storage or OpenBao PKI routes only)]' \
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
+    'CI-only RKE2 ingress removal: rke2-ingress-none-plan, rke2-ingress-none-apply, rke2-ingress-none-status, rke2-ingress-none-recover' \
     'CI-only initial OpenBao deployment: openbao-pki-request-plan, openbao-pki-request, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
     'Fixed operations: storage-check, storage-apply, openbao-storage-check, openbao-storage-apply, rke2-host-aliases-plan, rke2-host-aliases-apply, rke2-bootstrap-plan, rke2-converge-plan, rke2-bootstrap, rke2-deploy, rke2-deployment-runners-smoke, openbao-status, openbao-restart-plan, openbao-restart, openbao-converge-plan, openbao-deploy, openbao-haproxy-plan, openbao-haproxy-activate, openbao-keepalived-plan, openbao-keepalived-activate, openbao-smoke, openbao-vip-smoke, openbao-haproxy-failover-plan, openbao-haproxy-failover, openbao-haproxy-failover-recover' >&2
 }
@@ -89,6 +90,7 @@ case "$operation" in
   registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
   rke2-host-aliases-plan | rke2-host-aliases-apply) ;;
+  rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
   rke2-deployment-runners-smoke) ;;
   openbao-haproxy-failover-plan | openbao-haproxy-failover | openbao-haproxy-failover-recover) ;;
   rke2-bootstrap-plan | rke2-converge-plan | rke2-bootstrap | rke2-deploy | openbao-status | openbao-restart-plan | openbao-restart | openbao-converge-plan | openbao-deploy | openbao-haproxy-plan | openbao-haproxy-activate | openbao-keepalived-plan | openbao-keepalived-activate | openbao-smoke | openbao-vip-smoke) ;;
@@ -235,7 +237,15 @@ require_private_file inventory "$inventory"
 require_owner_private_file controller-vars "$controller_vars"
 openbao_preparation=false
 openbao_initial=false
+ingress_none=false
 case "$operation" in
+  rke2-ingress-none-*)
+    [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "RKE2 ingress removal routes require the GitLab CI lane"
+    if [[ $operation == rke2-ingress-none-apply || $operation == rke2-ingress-none-recover ]]; then
+      [[ ${CI_JOB_MANUAL:-} == true ]] || fail "RKE2 ingress removal requires a manual CI action"
+    fi
+    ingress_none=true
+    ;;
   openbao-pki-* | openbao-bootstrap-*)
     [[ ${CI:-} == true ]] || fail "OpenBao initial deployment routes require the CI lane"
     openbao_initial=true
@@ -251,7 +261,7 @@ if [[ $operation == storage-apply || $operation == openbao-storage-check || $ope
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
 fi
-if [[ $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
+if [[ $ingress_none == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
   "$summary_tool" transport-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" ||
     fail "$operation controller-vars must be transport-only JSON"
@@ -292,7 +302,7 @@ extra_vars=(--extra-vars "@$controller_vars")
 summary_host_args=()
 if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   summary_host_args=(--node "$node")
-elif [[ $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
+elif [[ $ingress_none == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
   summary_host_args=(--controller-vars "$controller_vars")
   [[ $operation != openbao-pki-* ]] || summary_host_args+=(--node "$node")
 fi
@@ -459,6 +469,31 @@ case "$operation" in
 esac
 
 case "$operation" in
+  rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover)
+    require_phase_evidence inventory
+    ping_group connectivity rke2_cluster
+    require_phase_evidence connectivity
+    case "$operation" in
+      rke2-ingress-none-plan)
+        run_playbook ingress-none-plan playbooks/rke2-ingress-none-plan.yml rke2_cluster
+        ;;
+      rke2-ingress-none-status)
+        run_playbook ingress-none-status playbooks/rke2-ingress-none-status.yml rke2_cluster
+        ;;
+      rke2-ingress-none-apply | rke2-ingress-none-recover)
+        # Each action repeats its all-host read-only barrier before any write.
+        # Recovery inspects retained stages before requiring full cluster health.
+        if [[ $operation == rke2-ingress-none-apply ]]; then
+          run_playbook ingress-none-apply migrations/2026-10-rke2-traefik-to-none.yml rke2_cluster
+          require_phase_evidence ingress-none-apply
+        else
+          run_playbook ingress-none-recover migrations/2026-10-rke2-traefik-to-none-recover.yml rke2_cluster
+          require_phase_evidence ingress-none-recover
+        fi
+        run_playbook ingress-none-post-check playbooks/rke2-ingress-none-verify.yml rke2_cluster
+        ;;
+    esac
+    ;;
   openbao-pki-* | openbao-bootstrap-*)
     require_phase_evidence inventory
     openbao_limit=${node:-openbao}
