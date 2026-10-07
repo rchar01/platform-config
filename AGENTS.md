@@ -142,6 +142,8 @@
   archive digests; never infer archive identity from its chart version alone.
   Reconstruct omitted native list-item GVK only from an endpoint-matched typed
   envelope; reject conflicting identities and incomplete pagination.
+  HCC comparison admits only the pinned `failurePolicy: reinstall` API default;
+  retain complete remaining-spec validation and bind the original live object.
   Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status

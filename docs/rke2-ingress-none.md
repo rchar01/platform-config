@@ -56,6 +56,9 @@ The initial migration admits only:
   remains accepted; combined URL/content sources and foreign archives are rejected.
   The existing HCC must match the managed template, including its current
   NodePorts and default-class setting, with its source only on the bootstrap server.
+  Only helm-controller `0.17.1`'s exact `failurePolicy: reinstall` API default is
+  normalized for that comparison; its complete live spec remains bound in the
+  migration record.
 - No classless/default or Traefik Ingress consumers, other ingress controllers,
   shared Traefik/Hub consumers, or instances of the inspected Traefik/Hub/Gateway
   API definitions. The initial route deliberately rejects these dependencies

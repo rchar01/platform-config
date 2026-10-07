@@ -427,7 +427,12 @@ def initial_baseline(snapshot, expected_hcc, ports):
     expected = documents(expected_hcc)[0]
     hcc = objects.get("HelmChartConfig/kube-system/rke2-traefik")
     addon = objects.get("Addon/kube-system/rke2-traefik-config")
-    need(hcc is not None and addon is not None and hcc["spec"] == expected["spec"], "live-hcc-drift")
+    need(hcc is not None and addon is not None and isinstance(hcc.get("spec"), dict), "live-hcc-drift")
+    hcc_spec = dict(hcc["spec"])
+    # helm-controller v0.17.1 defaults this field in the HCC CRD. Keep the
+    # original live object in the recorded baseline and compare every other field.
+    need(hcc_spec.pop("failurePolicy", "reinstall") == "reinstall"
+         and hcc_spec == expected["spec"], "live-hcc-drift")
     need(addon["spec"] == {"source": BASE + SOURCE, "checksum": sha(expected_hcc)}, "hcc-addon-drift")
     addon_owned(hcc, addon)
     for label, obj in (("hcc", hcc), ("addon", addon)):

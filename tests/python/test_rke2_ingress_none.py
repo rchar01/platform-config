@@ -221,6 +221,27 @@ def test_native_embedded_charts_match_authenticated_archives(embedded_evidence):
     assert preflight(embedded_evidence)["status"] == "ready"
 
 
+def test_native_hcc_default_is_authenticated(evidence):
+    for host in SERVERS:
+        hcc = next(value for value in evidence[2][host]["cluster"]["objects"] if value["kind"] == "HelmChartConfig")
+        hcc["spec"]["failurePolicy"] = "reinstall"
+    decision = preflight(evidence)
+    assert decision["status"] == "ready"
+    assert decision["baseline"]["cleanup"]["hcc"] == v.signature(hcc)
+
+
+@pytest.mark.parametrize("extra", [
+    {"failurePolicy": "abort"}, {"failurePolicy": ""}, {"failurePolicy": None},
+    {"failurePolicy": True}, {"failurePolicy": 1}, {"values": {}}, {"valuesSecrets": []},
+])
+def test_native_hcc_defaults_preserve_exact_spec_validation(evidence, extra):
+    for host in SERVERS:
+        hcc = next(value for value in evidence[2][host]["cluster"]["objects"] if value["kind"] == "HelmChartConfig")
+        hcc["spec"].update(extra)
+    with pytest.raises(v.Invalid, match="live-hcc-drift"):
+        preflight(evidence)
+
+
 @pytest.mark.parametrize("change", [
     lambda spec: spec.update(chartContent="Y3Jk"),  # valid bytes of the other release
     lambda spec: spec.update(chartContent="Zg==\n"),
