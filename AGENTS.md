@@ -140,6 +140,8 @@
   fixed systemd launch arguments and matching running/installed executable identity.
   Embedded charts require canonical bounded base64 and exact released-runtime
   archive digests; never infer archive identity from its chart version alone.
+  Reconstruct omitted native list-item GVK only from an endpoint-matched typed
+  envelope; reject conflicting identities and incomplete pagination.
   Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status

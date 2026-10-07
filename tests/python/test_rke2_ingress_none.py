@@ -466,6 +466,51 @@ def test_target_native_calls_are_bounded_and_failure_is_not_empty_success(monkey
         target.call([sys.executable, "-c", "print('x' * 2048)"])
 
 
+@pytest.fixture
+def target_io():
+    spec = importlib.util.spec_from_file_location("ingress_none_target", ROOT / "roles/rke2/files/ingress_none_target.py")
+    target = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(target)
+    return target
+
+
+def test_native_typed_lists_restore_omitted_item_identity(target_io, monkeypatch):
+    kinds = {path: kind for kind, path in target_io.PATHS.items()}
+    kinds.update({"/api/v1/namespaces/kube-system/secrets": "Secret",
+                  "/api/v1/namespaces/kube-system/configmaps": "ConfigMap"})
+
+    def raw(path):
+        endpoint = path.split("?", 1)[0]
+        parts = endpoint.split("/")
+        version = parts[2] if parts[1] == "api" else "/".join(parts[2:4])
+        kind = kinds[endpoint]
+        return {"kind": kind + "List", "apiVersion": version, "metadata": {},
+                "items": [{"metadata": {"name": "kube-system"}}] if kind == "Namespace" else []}
+
+    monkeypatch.setattr(target_io, "raw", raw)
+    monkeypatch.setattr(target_io, "call", lambda argv: "" if "secrets,configmaps" in argv else "{}")
+    result = target_io.cluster("server1")
+    assert result["objects"] == [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "kube-system"}}]
+
+
+@pytest.mark.parametrize("change,reason", [
+    (lambda value: value.update(kind="List"), "unexpected-list-identity"),
+    (lambda value: value.update(kind="SecretList"), "unexpected-list-identity"),
+    (lambda value: value.update(apiVersion="other/v1"), "unexpected-list-identity"),
+    (lambda value: value["metadata"].update({"continue": "next-page"}), "incomplete-list"),
+    (lambda value: value.update(metadata=[]), "incomplete-list"),
+    (lambda value: value["items"].append(None), "invalid-list-item"),
+    (lambda value: value["items"][0].update(kind="Secret"), "invalid-list-item"),
+    (lambda value: value["items"][0].update(apiVersion="other/v1"), "invalid-list-item"),
+])
+def test_native_typed_lists_reject_mismatches_and_partial_results(target_io, monkeypatch, change, reason):
+    value = {"kind": "NamespaceList", "apiVersion": "v1", "metadata": {}, "items": [{"metadata": {"name": "kube-system"}}]}
+    change(value)
+    monkeypatch.setattr(target_io, "raw", lambda _path: value)
+    with pytest.raises(target_io.Rejected, match=reason):
+        target_io.listing("/api/v1/namespaces", "Namespace")
+
+
 def test_native_rpm_environment_files_and_exact_defaults(evidence, monkeypatch):
     import io
 
@@ -648,8 +693,10 @@ def call(argv, data=None, timeout=30, optional=False):
         persist()
     if '/secrets?' in uri:
         values = state['cluster']['releases']
+        kind = 'Secret'
     elif '/configmaps?' in uri:
         values = []
+        kind = 'ConfigMap'
     elif uri.split('?')[0] in namespace['PATHS'].values():
         kind = next(kind for kind,path in namespace['PATHS'].items() if path == uri.split('?')[0])
         values = copy.deepcopy([value for value in state['cluster']['objects'] if value['kind'] == kind])
@@ -661,8 +708,14 @@ def call(argv, data=None, timeout=30, optional=False):
             persist()
     else:
         parts = uri.split('?')[0].split('/')
-        values = state['cluster']['custom_resources'][parts[-1]+'.'+parts[2]]
-    return json.dumps({'items': values, 'metadata': {}})
+        name = parts[-1]+'.'+parts[2]
+        values = state['cluster']['custom_resources'][name]
+        kind = next(value['spec']['names']['kind'] for value in state['cluster']['objects']
+                    if value['kind'] == 'CustomResourceDefinition' and value['metadata']['name'] == name)
+    parts = uri.split('?')[0].split('/')
+    version = parts[2] if parts[1] == 'api' else '/'.join(parts[2:4])
+    items = [{name: value for name, value in item.items() if name not in ('kind', 'apiVersion')} for item in values]
+    return json.dumps({'kind': kind+'List', 'apiVersion': version, 'items': items, 'metadata': {}})
 def opened(path, *args, **kwargs):
     if str(path).startswith('/proc/'):
         if str(path).endswith('/cmdline'):
