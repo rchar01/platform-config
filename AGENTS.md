@@ -136,7 +136,9 @@
   manual actions. Keep artifact-free plans and fresh action preflight, protected
   fixed migration journals, exact v1.35.5+rke2r2 chart ownership and empty consumer
   scope, all-server staging before serial restarts, actual quorum and independent
-  uninstall verification. Preserve Gateway definitions according to the stored
+  uninstall verification. Admit exact native rewritten process titles only with
+  fixed systemd launch arguments and matching running/installed executable identity.
+  Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status
   success is observation, not completion. Keep source/helper bindings and real

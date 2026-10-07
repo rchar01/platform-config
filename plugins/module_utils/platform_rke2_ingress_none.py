@@ -290,7 +290,14 @@ def local(observation, member, successor, helpers, cohort, expected_hcc, bootstr
             r"^(?:HTTP_PROXY|HTTPS_PROXY|NO_PROXY|http_proxy|https_proxy|no_proxy)=", line)
                  for line in text.splitlines()), "environment-file-override")
     if info.get("ActiveState") == "active":
-        need(observation.get("cmdline") in (["/usr/bin/rke2", member["role"]], ["rke2", member["role"]]), "process-override")
+        # Pinned K3s rewrites argv into one title string via SetProcTitle.
+        # ExecStart above authenticates launch arguments; the mutable title is
+        # role evidence only and must not substitute for the running executable.
+        role = member["role"]
+        need(observation.get("cmdline") in (["/usr/bin/rke2", role], ["rke2", role],
+                                            ["/usr/bin/rke2 " + role], ["rke2 " + role]), "process-override")
+        need(observation.get("executable") == "/usr/bin/rke2"
+             and observation.get("executable_matches_installed") is True, "process-executable-drift")
     record = observation.get("record")
     binding = {"schema": 1, "migration": MIGRATION, "helpers": helpers, "cohort": cohort,
                "host": member["host"], "predecessor": sha(predecessor), "successor": sha(successor),

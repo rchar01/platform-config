@@ -143,7 +143,8 @@ def example():
                               "service": {"LoadState": "loaded", "ActiveState": "active", "SubState": "running", "UnitFileState": "enabled", "MainPID": "100",
                                           "InvocationID": "before-" + host, "ExecStart": "{ path=/usr/bin/rke2 ; argv[]=/usr/bin/rke2 " + role + " ; ignore_errors=no ; }",
                                           "Environment": "", "EnvironmentFiles": "", "DropInPaths": "", "FragmentPath": "/usr/lib/systemd/system/rke2-" + role + ".service", "User": ""},
-                              "cmdline": ["/usr/bin/rke2", role], "env_files": {}, "api_ready": role == "server"}
+                              "cmdline": ["/usr/bin/rke2 " + role], "executable": "/usr/bin/rke2",
+                              "executable_matches_installed": True, "env_files": {}, "api_ready": role == "server"}
         if role == "server":
             observations[host]["cluster"] = copy.deepcopy(snapshot)
             observations[host]["cluster"]["etcd"][0]["Status"]["header"]["member_id"] = SERVERS.index(host) + 1
@@ -187,6 +188,39 @@ def test_valid_plan_and_native_manifest_contract(evidence):
     assert len(decision["baseline"]["removed"]) == len(v.TRAEFIK_CRDS) + 10
     assert len(decision["baseline"]["releases"]) == 2
     assert evidence[2][SERVERS[0]]["record"] is None
+
+
+@pytest.mark.parametrize("style", ["absolute-title", "bare-title", "absolute-argv", "bare-argv"])
+def test_native_process_titles_and_original_argv(evidence, style):
+    for host, observation in evidence[2].items():
+        role = "server" if host in SERVERS else "agent"
+        executable = "/usr/bin/rke2" if style.startswith("absolute") else "rke2"
+        observation["cmdline"] = [executable + " " + role] if style.endswith("title") else [executable, role]
+    assert preflight(evidence)["status"] == "ready"
+
+
+@pytest.mark.parametrize("host", [SERVERS[-1], HOSTS[-1]])
+@pytest.mark.parametrize("field,value,reason", [
+    ("cmdline", ["/usr/bin/rke2 {role} --config=/other"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2", "{role}", "--ingress-controller=none"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2 {role}", ""], "process-override"),
+    ("cmdline", ["/usr/bin/rke2  {role}"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2 {role} "], "process-override"),
+    ("cmdline", ["/other/rke2 {role}"], "process-override"),
+    ("cmdline", ["/usr/bin/rke2 {other}"], "process-override"),
+    ("executable", "/other/rke2", "process-executable-drift"),
+    ("executable", "/usr/bin/rke2 (deleted)", "process-executable-drift"),
+    ("executable", None, "process-executable-drift"),
+    ("executable_matches_installed", False, "process-executable-drift"),
+    ("executable_matches_installed", "true", "process-executable-drift"),
+    ("executable_matches_installed", None, "process-executable-drift"),
+])
+def test_process_overrides_and_executable_drift_fail_closed(evidence, host, field, value, reason):
+    role = "server" if host in SERVERS else "agent"
+    evidence[2][host][field] = [part.format(role=role, other="agent" if role == "server" else "server")
+                              for part in value] if isinstance(value, list) else value
+    with pytest.raises(v.Invalid, match=reason):
+        preflight(evidence)
 
 
 def test_inventory_and_bundled_release_pins(evidence):
@@ -399,6 +433,11 @@ def test_native_rpm_environment_files_and_exact_defaults(evidence, monkeypatch):
     spec.loader.exec_module(target)
     variables, rendered, observations = evidence
     cohort = v.inventory(GROUPS, variables, HOSTS)
+    native_readlink, native_samefile = target.os.readlink, target.os.path.samefile
+    monkeypatch.setattr(target.os, 'readlink', lambda path: '/usr/bin/rke2'
+                        if path == '/proc/100/exe' else native_readlink(path))
+    monkeypatch.setattr(target.os.path, 'samefile', lambda left, right: True
+                        if (left, right) == ('/proc/100/exe', '/usr/bin/rke2') else native_samefile(left, right))
     # EL10 links the EL8 packaging spec: /usr/local/lib/systemd/system is
     # rewritten to %{_unitdir}; the shipped sysconfig file contains these two
     # exact lines. Source: rancher/rke2-packaging/rpm/centos8/{server,agent}.
@@ -416,16 +455,22 @@ def test_native_rpm_environment_files_and_exact_defaults(evidence, monkeypatch):
         monkeypatch.setattr(target, 'call', lambda argv, **kwargs: original['version'] if '--version' in argv else 'ok')
         monkeypatch.setattr(target.os.path, 'lexists', lambda _path: False)
         monkeypatch.setattr(target, 'open', lambda path, *_args: io.BytesIO(
-            ('/usr/bin/rke2\0' + role + '\0').encode() if path.endswith('/cmdline') else b'HOME=/root\0RKE2_SELINUX=true\0'
+            ('/usr/bin/rke2 ' + role + '\0').encode() if path.endswith('/cmdline') else b'HOME=/root\0RKE2_SELINUX=true\0'
         ), raising=False)
         observed = target.inspect(role)
         assert set(observed['env_files']) == set(paths)
         assert observed['rke2_environment'] == ['RKE2_SELINUX=true']
+        assert observed['cmdline'] == ['/usr/bin/rke2 ' + role]
+        assert observed['executable'] == '/usr/bin/rke2' and observed['executable_matches_installed'] is True
         v.local(observed, member, rendered[host]['config'], HELPERS, cohort, rendered[host]['hcc'], host == 'server1')
         for override in ('RKE2_SELINUX=false', 'RKE2_CONFIG_FILE=/other', 'RKE2_INGRESS_CONTROLLER=traefik'):
             contents[paths[1]] = ('HOME=/root\nRKE2_SELINUX=true\n' + override + '\n').encode()
             with pytest.raises(v.Invalid, match='environment-file-override'):
                 v.local(target.inspect(role), member, rendered[host]['config'], HELPERS, cohort, rendered[host]['hcc'], host == 'server1')
+        for raw in (b'/usr/bin/rke2\0' + role.encode() + b'\0--config=/other', b'x' * 65536 + b'\0'):
+            monkeypatch.setattr(target, 'open', lambda _path, *_args: io.BytesIO(raw), raising=False)
+            with pytest.raises(target.Rejected, match='invalid-process-command-line'):
+                target.inspect(role)
 
 
 @pytest.fixture
@@ -478,7 +523,7 @@ def scenario(isolated_test_dir, namespace_root_runner):
     # /proc reads and native systemctl/kubectl/RKE2 process I/O. Journals, atomic
     # publication, mode checks and every production controller validator are real.
     module = r'''
-import builtins, copy, io, json, os, pathlib, sys
+import builtins, copy, io, json, os, pathlib, sys, types
 from ansible.module_utils.basic import AnsibleModule
 ROOT = pathlib.Path(ROOT_LITERAL)
 module = AnsibleModule(argument_spec={'argv': {'type':'list','elements':'str'}, 'stdin': {'type':'str'}, 'stdin_add_newline': {'type':'bool'}, 'expand_argument_vars': {'type':'bool'}}, supports_check_mode=True)
@@ -579,11 +624,15 @@ def call(argv, data=None, timeout=30, optional=False):
 def opened(path, *args, **kwargs):
     if str(path).startswith('/proc/'):
         if str(path).endswith('/cmdline'):
-            role = 'server' if host.startswith('server') else 'agent'
-            return io.BytesIO(('/usr/bin/rke2\0'+role+'\0').encode())
+            return io.BytesIO(('\0'.join(state['hosts'][host]['cmdline'])+'\0').encode())
         return io.BytesIO(b'PATH=/usr/bin\0')
     return builtins.open(path, *args, **kwargs)
-namespace.update(call=call, open=opened)
+process_exe = '/proc/' + state['hosts'][host]['service']['MainPID'] + '/exe'
+native_os = types.SimpleNamespace(**vars(os))
+native_os.path = types.SimpleNamespace(**vars(os.path))
+native_os.readlink = lambda path: state['hosts'][host]['executable'] if path == process_exe else os.readlink(path)
+native_os.path.samefile = lambda left, right: state['hosts'][host]['executable_matches_installed'] if (left, right) == (process_exe, '/usr/bin/rke2') else os.path.samefile(left, right)
+namespace.update(call=call, open=opened, os=native_os)
 try:
     if request['action'] == 'inspect':
         output = namespace['inspect'](request['role'])

@@ -45,7 +45,10 @@ The initial migration admits only:
   except for the approved ingress change. Custom units, competing configuration
   fragments and unqualified environment overrides fail closed. The packaged
   `HOME=/root` and `RKE2_SELINUX=true` sysconfig defaults are admitted only when
-  consistent with the rendered configuration.
+  consistent with the rendered configuration. The native rewritten process title
+  (`/usr/bin/rke2 server` or `/usr/bin/rke2 agent`) is admitted exactly; effective
+  systemd launch arguments remain fixed and the running `/proc/<MainPID>/exe`
+  must match the installed `/usr/bin/rke2` executable.
 - Bundled controller chart **`39.0.703`** and CRD chart **`39.0.702`**, authenticated
   through the installed Helm releases, live resources and native AddOn ownership.
   The existing HCC must match the managed template, including its current

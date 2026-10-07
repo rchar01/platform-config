@@ -201,7 +201,12 @@ def inspect(role):
     if pid.isdecimal() and int(pid) > 0:
         # /proc entries are kernel-owned pseudo files with zero st_size.
         with open("/proc/" + pid + "/cmdline", "rb") as stream:
-            result["cmdline"] = stream.read(65537).decode().split("\0")[:-1]
+            cmdline = stream.read(65537)
+        require(len(cmdline) <= 65536 and cmdline.endswith(b"\0"), "invalid-process-command-line")
+        result["cmdline"] = cmdline.decode().split("\0")[:-1]
+        executable = "/proc/" + pid + "/exe"
+        result["executable"] = os.readlink(executable)
+        result["executable_matches_installed"] = os.path.samefile(executable, "/usr/bin/rke2")
         with open("/proc/" + pid + "/environ", "rb") as stream:
             env = stream.read(65537)
         require(len(env) <= 65536, "process-environment-too-large")
