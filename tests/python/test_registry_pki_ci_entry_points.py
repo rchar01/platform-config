@@ -51,7 +51,10 @@ def test_make_exposes_only_two_coordinate_free_registry_pki_routes(
         "_guard-pki-request-ttl",
     ]
     assert "PLAYBOOK=playbooks/registry-pki-request.yml" in request_recipe
-    assert "registry_pki_request_ttl_seconds=$(REQUEST_TTL_SECONDS)" in request_recipe
+    assert (
+        '-e "{\\"registry_pki_request_ttl_seconds\\":$(REQUEST_TTL_SECONDS)}"'
+        in request_recipe
+    )
     assert "$(EXTRA_ARGS)" not in request_recipe
 
     activation_prerequisites, activation_recipe = make_target(

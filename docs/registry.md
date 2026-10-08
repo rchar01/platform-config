@@ -120,11 +120,16 @@ zot_registry_smoke_password: "replace-with-secret-password"
 
 `registry_ca_trust` installs the reviewed CA on registry and registry-client
 hosts. Keep `zot_registry_smoke_validate_certs: true` so URI, Podman, and Helm
-smoke checks use normal system trust without insecure flags.
+smoke checks use normal system trust without insecure flags. Fixed smoke operations
+require one canonical HTTPS origin on the registry and every client. Raw OCI
+credentials are never forwarded to a different upload origin, and redirects are
+disabled on credential-bearing requests.
 
 Set both `zot_registry_smoke_username` and `zot_registry_smoke_password`, or
 neither. Authenticated registries require both values for raw OCI API, Podman,
-and Helm smoke checks. Store real smoke passwords outside public Git.
+and Helm smoke checks. Podman and Helm use separate temporary authentication homes
+that are removed after success or failure. Store real smoke passwords outside
+public Git.
 
 ## UI And Network Access
 

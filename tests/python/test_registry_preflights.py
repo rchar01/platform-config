@@ -184,6 +184,10 @@ class ActionModule(ActionBase):
         PKI + "reviewed_ca_target_path": "/etc/zot/validation-ca.crt",
         PKI + "reviewed_ca_mode": "0644", PKI + "rollback_seconds": 1209600,
         PKI + "endpoint": "https://registry.example.invalid/v2/",
+        "registry_ca_trust_source": str(source / "ca.crt"),
+        "registry_ca_trust_sha256": digests["ca.crt"],
+        "zot_registry_smoke_url": "https://registry.example.invalid/v2/",
+        "zot_registry_smoke_validate_certs": True,
         "zot_registry_tls_host_local_service": "registry-test",
         "zot_registry_tls_host_local_state_root": "/var/lib/registry-pki",
         "storage_volumes": [{"mountpoint": "/var/lib/zot", "vg_name": "registry", "lv_name": "data"}],
@@ -204,13 +208,23 @@ class ActionModule(ActionBase):
     }]))
     namespace_root_runner.run(["ansible-playbook", "-i", "localhost,", render]).assert_success()
 
-    def run(action="stage", *, service="dormant", overrides=None, groups=None, limit=None,
-            pki=False, status=("request-pending", "await-response"), check=False):
+    def run(action="stage", *, service="dormant", overrides=None, client_overrides=None,
+            groups=None, limit=None, pki=False,
+            status=("request-pending", "await-response"), check=False):
         (root / "scenario.json").write_text(json.dumps(dict(service=service, status=status)))
         host_values = {**values, **(overrides or {})}
+        client_values = {
+            "registry_ca_trust_source": str(source / "ca.crt"),
+            "registry_ca_trust_sha256": digests["ca.crt"],
+            "zot_registry_smoke_base_url": "https://registry.example.invalid",
+            "zot_registry_smoke_validate_certs": True,
+            **(client_overrides or {}),
+        }
         children = {
             "registry": {"hosts": {"registry-a": host_values}},
-            "registry_clients": {"hosts": {"client-a": {}, "client-b": {}}},
+            "registry_clients": {"hosts": {
+                "client-a": client_values, "client-b": client_values,
+            }},
             **{group: {"hosts": {"registry-a": {}}} for group in
                ("rocky", "container_hosts", "storage_volume_hosts")},
             "unrelated": {"hosts": {"other": {}}},
@@ -498,6 +512,68 @@ def test_general_preflight_checks_selected_ca_without_installation(preflight, va
         result.assert_success()
     else:
         result.assert_failure()
+
+
+@pytest.mark.parametrize("action", ["stage", "clients", "smoke"])
+def test_general_preflight_requires_selected_ca(preflight, action):
+    run, *_ = preflight
+    values = {"registry_ca_trust_source": "", "registry_ca_trust_sha256": ""}
+    result = run(
+        action,
+        service="active" if action in {"clients", "smoke"} else "dormant",
+        overrides=values,
+        client_overrides=values,
+    )
+    result.assert_failure()
+    assert "require a reviewed registry CA source and digest" in result.stdout
+
+
+@pytest.mark.parametrize("case", [
+    "insecure-validation", "http-host", "explicit-default-port",
+    "zero-padded-port", "malformed-host", "different-client-origin",
+])
+def test_smoke_preflight_requires_one_strict_tls_endpoint(preflight, case):
+    run, *_ = preflight
+    overrides = {}
+    client_overrides = {}
+    if case == "insecure-validation":
+        overrides["zot_registry_smoke_validate_certs"] = False
+    elif case == "http-host":
+        overrides["zot_registry_smoke_url"] = "http://registry.example.invalid/v2/"
+    elif case == "explicit-default-port":
+        overrides["zot_registry_smoke_url"] = "https://registry.example.invalid:443/v2/"
+    elif case == "zero-padded-port":
+        overrides["zot_registry_smoke_url"] = "https://registry.example.invalid:0443/v2/"
+    elif case == "malformed-host":
+        overrides["zot_registry_smoke_url"] = "https://-registry.example.invalid/v2/"
+    else:
+        client_overrides["zot_registry_smoke_base_url"] = "https://other.example.invalid"
+    result = run(
+        "smoke", service="active", overrides=overrides,
+        client_overrides=client_overrides,
+    )
+    result.assert_failure()
+
+
+@pytest.mark.parametrize("ttl,valid", [(1, True), (7200, True), (604800, True), ("7200", False), (True, False), (0, False), (604801, False)])
+def test_request_preflight_uses_strict_inventory_ttl(preflight, ttl, valid):
+    run, *_ = preflight
+    result = run(
+        "request", pki=True,
+        overrides={"registry_pki_request_ttl_seconds": ttl},
+    )
+    if valid:
+        result.assert_success()
+    else:
+        result.assert_failure()
+
+
+def test_activation_preflight_does_not_consume_request_ttl(preflight):
+    run, *_ = preflight
+    run(
+        "activate", pki=True, service="active", status=("complete", "none"),
+        overrides={"registry_pki_request_ttl_seconds": "not-a-request-value"},
+    ).assert_success()
 
 
 def test_real_stage_launcher_stops_before_zot_writes_on_unmounted_bound_volume(

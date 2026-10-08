@@ -50,6 +50,43 @@
       - registry_data_storage_volumes | length == 1
     fail_msg: Registry data must bind exactly one declared volume without overlapping parent or child mounts.
 
+- name: Select the registry data volume layout
+  ansible.builtin.set_fact:
+    registry_data_storage_layouts: >-
+      {{ storage_volume_layouts
+         | selectattr('name', 'equalto', registry_data_storage_volumes[0].layout)
+         | list
+         if registry_data_storage_volumes[0].layout is defined else [] }}
+
+- name: Require one selected registry data volume layout
+  ansible.builtin.assert:
+    that:
+      - registry_data_storage_layouts | length == 1
+      - registry_data_storage_volumes[0].initialize is not defined
+    fail_msg: The registry data volume must reference exactly one declared storage layout.
+  when: registry_data_storage_volumes[0].layout is defined
+
+- name: Resolve effective registry storage initialization intent
+  ansible.builtin.set_fact:
+    registry_data_storage_initialize: >-
+      {{ registry_data_storage_volumes[0].initialize
+         | default((registry_data_storage_layouts | first).initialize | default(false))
+         if registry_data_storage_layouts | length > 0
+         else registry_data_storage_volumes[0].initialize | default(false) }}
+
+- name: Require typed registry storage initialization intent
+  ansible.builtin.assert:
+    that:
+      - registry_data_storage_initialize is boolean
+    fail_msg: Registry storage initialize must resolve to a boolean.
+
+- name: Require disabled storage initialization before registry staging
+  ansible.builtin.assert:
+    that:
+      - not registry_data_storage_initialize
+    fail_msg: Registry staging requires effective storage initialize intent to be false.
+  when: registry_operation_action | default('storage') == 'stage'
+
 - name: Require mounted intent covering the complete registry data tree
   ansible.builtin.assert:
     that:

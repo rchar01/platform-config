@@ -150,8 +150,11 @@ make openbao-pki-response-activate ENV=dev LIMIT=<one-openbao-host>
 Square brackets denote the optional TTL assignment and are not literal shell
 syntax. Each `LIMIT` must literally name exactly one canonical host in the
 adapter's inventory group. It cannot be omitted, name a pattern, or also resolve
-to an unrelated host. The request lifetime defaults to 3600 seconds. Zot accepts
-`issue` and `renew`; pristine OpenBao accepts `issue` only.
+to an unrelated host. The Make request wrappers always pass `REQUEST_TTL_SECONDS`
+(default 3600, range 1 through 604800) as an Ansible extra variable, overriding
+inventory TTL values. Direct Zot playbook/CI execution uses
+`registry_pki_request_ttl_seconds` from inventory, defaulting to 3600 when absent.
+Zot accepts `issue` and `renew`; pristine OpenBao accepts `issue` only.
 
 The request route installs and validates the schema-3 trust snapshot, creates or
 revalidates the target-local private key and schema-2 request, then publishes the

@@ -250,7 +250,7 @@ verify-parallel: check-dev-toolchain check-test-container-profile check-containe
 
 ## Create and publish the only target-local schema-2 PKI request
 registry-pki-request-publish: _guard-pki-env _guard-pki-limit _guard-pki-request-ttl
-	@$(MAKE) apply PLAYBOOK=playbooks/registry-pki-request.yml ENV=$(call sh_quote,$(ENV)) LIMIT=$(call sh_quote,$(LIMIT)) EXTRA_ARGS=$(call sh_quote,-e registry_pki_request_ttl_seconds=$(REQUEST_TTL_SECONDS))
+	@$(MAKE) apply PLAYBOOK=playbooks/registry-pki-request.yml ENV=$(call sh_quote,$(ENV)) LIMIT=$(call sh_quote,$(LIMIT)) EXTRA_ARGS=$(call sh_quote,-e "{\"registry_pki_request_ttl_seconds\":$(REQUEST_TTL_SECONDS)}")
 
 ## Download and locally activate the only authenticated schema-2 response
 registry-pki-response-activate: _guard-pki-env _guard-pki-limit
