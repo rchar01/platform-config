@@ -94,6 +94,13 @@ Both PKI phases additionally need the four reviewed
 signer/policy trust sources. Request planning and execution share the same
 read-only filesystem path checks; execution repeats them before writing.
 
+Authenticated stage/smoke jobs may supply the component's fixed protected htpasswd
+File, and smoke jobs its password File. Private inventory selects authentication,
+the htpasswd source and the dedicated smoke account; password lookups must preserve
+bytes (`lstrip=false, rstrip=false`). The Zot copy task suppresses htpasswd logs and
+diffs. Set the final authorization policy before requesting the first certificate:
+ordinary convergence refuses active lifecycle-bound configuration drift.
+
 1. Publish reviewed config/component revisions and bind their immutable private
    pins and an independently available operations-image digest. Qualify target
    GitLab CI expansion and protected variable/Runner access.
@@ -124,7 +131,7 @@ publishes no PKI artifacts. Source-fetch TLS trust is independent of registry CA
 trust. Mutation jobs use the existing shared writer lock; finish all plans/reads
 before mutation and exclude out-of-band work. Cancellation is not rollback.
 
-The filesystem lane is issue-only. Active certificate renewal, authenticated
-registry credential delivery, image publication, RKE2 worker pulls and production
+The filesystem lane is issue-only. Active certificate renewal, registry credential
+rotation, image publication, RKE2 worker pulls and production
 qualification need their own reviewed procedures. Offline tests do not establish
 the fresh VM, GitLab permissions, transfer access or live service acceptance.

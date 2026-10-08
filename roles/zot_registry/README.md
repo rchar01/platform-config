@@ -31,6 +31,11 @@ Set `zot_registry_ui_enabled: true` to enable Zot's web UI on the same HTTPS lis
 
 Certificate private keys, htpasswd files, and any real CA material must stay outside public Git. Public examples should use documentation-safe paths and values only.
 
+Htpasswd copying suppresses task logs and diffs, including check mode. The fixed
+registry CI component can stage an optional protected htpasswd File for stage and
+smoke post-checks; private inventory still selects its source and authentication
+policy. See [Registry Operations](../../docs/registry-operations.md).
+
 When `zot_registry_firewalld_manage` is true and firewalld is installed but stopped, the role manages permanent rules offline. The focused registry playbook installs the standard firewalld tooling and Python bindings before this role runs.
 
 Example:

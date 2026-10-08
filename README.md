@@ -238,6 +238,8 @@ storage, dormant Zot, client trust, directory-based PKI and acceptance through
 plan/manual GitLab jobs. Private keys remain on the registry host; offline
 approval/signing separates request export from certificate activation. Full
 registry smoke writes test artifacts. The filesystem lane is initial-issue only.
+Authenticated staging and smoke can use protected CI htpasswd/password Files;
+inventory owns the policy, and htpasswd copying suppresses logs and diffs.
 
 ### Monitoring
 

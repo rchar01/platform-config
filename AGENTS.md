@@ -52,6 +52,10 @@
   bound into the signed expiry. Smoke writes artifacts and requires a manual
   action; post-check is zero-change. See
   [Registry Operations](docs/registry-operations.md).
+- Registry htpasswd copying must suppress logs and diffs in check and apply mode.
+  CI's optional fixed htpasswd/smoke-password Files do not select authentication;
+  private inventory owns policy and exact-byte password lookups. Keep active
+  configuration-drift refusal and temporary client-authentication cleanup.
 
 ## Monitoring Boundary
 

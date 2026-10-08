@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -165,6 +166,39 @@ def test_zot_tls_defaults_remove_inventory_custody_and_fix_lifecycle_inputs(
     assert defaults["zot_registry_tls_host_local_zot_config_path"] == (
         "/etc/zot/config.json"
     )
+
+
+def test_htpasswd_copy_hides_content_in_check_and_apply(
+    repo_root, command_runner, isolated_test_dir,
+) -> None:
+    source = isolated_test_dir / "source.htpasswd"
+    destination = isolated_test_dir / "target.htpasswd"
+    content = "smoke:fixture-hash-must-not-appear-in-output\n"
+    source.write_text(content)
+    task = next(task for task in _load_yaml(repo_root / "roles/zot_registry/tasks/main.yml")
+                if task.get("name") == "Copy Zot htpasswd file")
+    # Exercise the real copy and output controls with fixture ownership and no service action.
+    task["ansible.builtin.copy"].update(owner=str(os.getuid()), group=str(os.getgid()))
+    task.pop("notify")
+    playbook = isolated_test_dir / "htpasswd.yml"
+    _write_playbook(playbook, {
+        "name": "Exercise protected htpasswd copying",
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            "zot_registry_auth_enabled": True,
+            "zot_registry_auth_htpasswd_src": str(source),
+            "zot_registry_auth_htpasswd_path": str(destination),
+        },
+        "tasks": [task],
+    })
+    for flags in (["--check", "--diff"], ["--diff"]):
+        result = command_runner.run(["ansible-playbook", "-i", "localhost,", playbook, *flags])
+        result.assert_success()
+        assert content.strip() not in result.stdout + result.stderr
+        if "--check" in flags:
+            assert not destination.exists()
+    assert destination.read_text() == content
+    assert destination.stat().st_mode & 0o777 == 0o640
 
 
 def test_zot_tls_tasks_derive_custody_without_error_fallback(repo_root: Path) -> None:

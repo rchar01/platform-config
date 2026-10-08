@@ -128,6 +128,8 @@
     group: root
     mode: "0640"
   register: zot_registry_htpasswd_result
+  no_log: true
+  diff: false
   notify: Restart Zot registry
   when: zot_registry_auth_enabled | bool
 
