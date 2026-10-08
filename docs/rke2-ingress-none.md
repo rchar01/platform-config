@@ -105,6 +105,29 @@ before planning. External traffic dependencies cannot all be discovered from
 Kubernetes objects. Retire their use of the Traefik NodePorts separately. The
 API VIP is distinct from the workload ingress frontend.
 
+## Restart-Time Changes to Unrelated HelmCharts
+
+RKE2 `v1.35.5+rke2r2` injects cluster-global `spec.set` values into local
+HelmChart sources during server startup, including custom charts added after the
+previous startup. The source watcher then reconciles those files. This can also
+make an existing `createNamespace: false` source field explicit in a live object
+that previously omitted it.
+
+The initial migration authenticates current preserved-object and source hashes;
+it does not predict all such startup rewrites. A ready plan can therefore stop
+after the first restart with `preserved-resource-drift` or subsequent
+`manifest-drift`. This was observed with later-added deployment-Runner charts.
+Qualification required a separately reviewed restoration of exactly the affected
+source/live definitions to their original journal hashes, followed by the
+unchanged forward-recovery route. It was not an unattended apply success.
+
+Before using this migration on another cluster, qualify its custom HelmChart
+restart behavior. Automatic admission of these rewrites requires further
+preflight hardening. If interrupted, retain the original journals and helper
+pins, compare the exact changes, and review recovery independently. Do not
+discard `spec.set` broadly, rebase preserved hashes, or retry ordinary
+convergence to bypass the preservation gate.
+
 ## Fixed CI Operations
 
 | Operation | Behavior |

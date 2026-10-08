@@ -160,6 +160,9 @@
   DaemonSet zero defaults; never broadly ignore spec drift or change baseline hashes.
   Controller detection excludes only the exact global-ingress-default argument
   of native Helm installers; preserve object hashes and controller parent-UID checks.
+  Later-added HelmCharts can acquire other globals at restart and trip preserved
+  hashes after a ready plan. Qualify those rewrites before future migrations;
+  retained-state restoration needs separate review with original bindings intact.
   Preserve Gateway definitions according to the stored
   Helm manifest; no generic uninstall/finalizer stripping or automatic rollback.
   Recovery is forward-only; partial journal establishment requires review. Status
