@@ -9,9 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import ssl
 import stat
+import subprocess
 import sys
 import tarfile
 import threading
@@ -26,6 +28,9 @@ MODULE = "library/platform_rke2_kube_bench.py"
 URL = "https://mirror.example.test/kube-bench.tar.gz"
 BENCHMARK = "rke2-cis-1.9"
 PRIVATE = "RAW_PRIVATE_FINDING_DO_NOT_LOG"
+CREDENTIAL = "SYNTHETIC_CREDENTIAL_CONTENT_MUST_NOT_LEAVE_NODE"
+CONTROLLER = "kube-controller-manager"
+CALICO = "/usr/bin/kube-controllers --datastore=kubernetes"
 # Independent fixture of the v0.16.0 YAML contract; no expected IDs are taken
 # from the implementation being tested.
 SECTIONS = {
@@ -484,6 +489,58 @@ def test_native_commands_have_no_inherited_credentials_or_config(native, monkeyp
     assert observed == native.ENV
 
 
+def module_result(module, monkeypatch, operation, check=True):
+    """Exercise the real module entry point, retaining its exact public payload."""
+    from types import SimpleNamespace
+
+    class Result(BaseException):
+        def __init__(self, failed, payload):
+            self.failed, self.payload = failed, payload
+
+    def finish(failed, payload):
+        raise Result(failed, payload)
+
+    monkeypatch.setattr(module, "AnsibleModule", lambda **kwargs: SimpleNamespace(
+        params=dict(operation=operation, node="server-01", node_role="server", policies=True, archive_url=URL),
+        check_mode=check,
+        exit_json=lambda **payload: finish(False, payload),
+        fail_json=lambda **payload: finish(True, payload),
+    ))
+    with pytest.raises(Result) as result:
+        module.main()
+    return result.value
+
+
+def test_module_failure_codes_never_trust_generic_exception_text_or_attributes(native, monkeypatch):
+    spoofed = RuntimeError(PRIVATE)
+    setattr(spoofed, "validation_code", "KUBERNETES_PROCESS_MISSING")
+    for error, code in (
+        (ValueError("Missing or unsupported Kubernetes process"), "VALIDATION_FAILED"),
+        (spoofed, "VALIDATION_FAILED"),
+        (native.ValidationError(PRIVATE), "VALIDATION_FAILED"),
+        (FileNotFoundError(CREDENTIAL), "MISSING_PATH"),
+        (PermissionError(CREDENTIAL), "PERMISSION_DENIED"),
+        (subprocess.CalledProcessError(23, [CREDENTIAL], output=PRIVATE, stderr=PRIVATE), "NATIVE_COMMAND_FAILED"),
+        (subprocess.TimeoutExpired([CREDENTIAL], 1, output=PRIVATE, stderr=PRIVATE), "NATIVE_COMMAND_FAILED"),
+        (native.NativeTimeoutError(PRIVATE), "NATIVE_COMMAND_FAILED"),
+        (native.urllib.error.URLError(CREDENTIAL), "SOURCE_DOWNLOAD_FAILED"),
+        (native.ValidationError("Missing or unsupported Kubernetes process"), "KUBERNETES_PROCESS_MISSING"),
+    ):
+        def reject(role):
+            raise error
+
+        monkeypatch.setattr(native, "prerequisites", reject)
+        for operation in ("validate", "prepare"):
+            result = module_result(native, monkeypatch, operation)
+            assert result.failed
+            assert result.payload == dict(
+                changed=False, validation_code=code,
+                msg="kube-bench prerequisite, source or installation validation failed",
+            )
+            assert PRIVATE not in json.dumps(result.payload)
+            assert CREDENTIAL not in json.dumps(result.payload)
+
+
 def test_installed_release_pins_are_not_inventory_selectors(native):
     assert native.VERSION == "0.16.0"
     assert native.ROOT == Path("/opt/platform-kube-bench/0.16.0")
@@ -646,6 +703,8 @@ def make_native_kubelet(host):
                      "if (host / 'missing-process').exists(): sys.exit(1)\n"
                      "if 'pid=' in sys.argv: print('102'); sys.exit(0)\n"
                      "component = sys.argv[2] if sys.argv[1] in ['-C', '-fC'] else 'kube-apiserver'\n"
+                     "if component == 'kube-controller-manager' and (host / 'controller-processes').exists():\n"
+                     "    print((host / 'controller-processes').read_text(), end=''); sys.exit(0)\n"
                      "print(component + ' --synthetic-arguments --encryption-provider-config=' + str(host / 'encryption.json'))\n")
 
 
@@ -749,7 +808,7 @@ def sandbox(repo_root, isolated_test_dir, command_runner, native, https_source):
         for file in files:
             path = host / "data" / file
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("SYNTHETIC_CREDENTIAL_CONTENT_MUST_NOT_LEAVE_NODE")
+            path.write_text(CREDENTIAL)
         hosts[name] = {"ansible_connection": "local", "ansible_become": False,
                        "ansible_python_interpreter": sys.executable, "fixture_root": str(host),
                        "rke2_kube_bench_archive_url": https_source[1]}
@@ -772,6 +831,180 @@ def sandbox(repo_root, isolated_test_dir, command_runner, native, https_source):
 
 def installed(root, name):
     return root / name / "opt/platform-kube-bench/0.16.0"
+
+
+def test_native_prerequisites_select_exact_controller_among_comm_colliders(sandbox, monkeypatch):
+    root, hosts, source, _ = sandbox
+    host = root / "server-01"
+    monkeypatch.setenv("KUBE_BENCH_FIXTURE", str(host))
+    module = load_module(root / ROLE / MODULE)
+    # ps -C may return both live names because Linux comm is only 15 bytes.
+    for commands, valid in (
+        ([CONTROLLER + " --token=" + PRIVATE, CALICO], True),
+        ([CALICO, "/usr/local/bin/" + CONTROLLER + " --kubeconfig=" + CREDENTIAL], True),
+        ([CALICO], False),
+        ([], False),
+        ([CONTROLLER + "-decoy --token=" + PRIVATE, CALICO], False),
+        (["[kube-controller] <defunct>", CALICO], False),
+    ):
+        (host / "controller-processes").write_text("\n".join(commands) + "\n")
+        if valid:
+            assert module.prerequisites("server") == "v1.35.5+rke2r2"
+        else:
+            with pytest.raises(ValueError, match="Kubernetes process"):
+                module.prerequisites("server")
+    assert source["calls"] == 0
+    assert not any(installed(root, name).exists() for name in hosts)
+
+
+@pytest.mark.skipif(shutil.which("ps") is None, reason="native comm collision proof requires procps in the test container")
+def test_native_procps_comm_collision_requires_exact_controller(sandbox, monkeypatch):
+    assert os.environ.get("PLATFORM_CONFIG_CONTAINER_PROFILE") == "test"
+    assert Path("/run/.containerenv").is_file(), "Native process proof requires the disposable Podman container"
+    root, hosts, source, _ = sandbox
+    host = root / "server-01"
+    monkeypatch.setenv("KUBE_BENCH_FIXTURE", str(host))
+    module = load_module(root / ROLE / MODULE)
+    ps = shutil.which("ps")
+    assert ps and b"procps" in module.run([ps, "--version"])
+    # Use native procps for this selector; retain synthetic observations for all
+    # other RKE2 processes, paths and services in the real prerequisite function.
+    fixture_ps = host / "bin/ps"
+    write_executable(fixture_ps, "import os,sys\n"
+                     f"if sys.argv[1:3] == ['-C', {CONTROLLER!r}]: os.execv({ps!r}, [{ps!r}, *sys.argv[1:]])\n"
+                     + fixture_ps.read_text().split("\n", 1)[1])
+    child = ("import ctypes,signal,sys; "
+             "assert ctypes.CDLL(None).prctl(15, sys.argv[1].encode(), 0, 0, 0) == 0; "
+             "print('ready', flush=True); signal.pause()")
+    processes = []
+    try:
+        for name in (CONTROLLER, "kube-controllers"):
+            process = subprocess.Popen(["/synthetic/" + name, "-c", child, name], executable=sys.executable,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            processes.append(process)
+            assert process.stdout is not None
+            assert select.select([process.stdout], [], [], 5)[0], "Process did not become ready"
+            assert process.stdout.readline() == b"ready\n"
+            assert Path(f"/proc/{process.pid}/comm").read_text().strip() == "kube-controller"
+        observed = module.run([ps, "-C", CONTROLLER, "-o", "cmd", "--no-headers"]).decode().splitlines()
+        assert {line.split()[0] for line in observed} == {
+            "/synthetic/kube-controller-manager", "/synthetic/kube-controllers",
+        }
+        assert all(process.poll() is None for process in processes)
+        assert module.prerequisites("server") == "v1.35.5+rke2r2"
+        processes[0].terminate()
+        processes[0].wait(timeout=3)
+        assert processes[1].poll() is None
+        with pytest.raises(ValueError, match="Kubernetes process"):
+            module.prerequisites("server")
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=3)
+    assert source["calls"] == 0
+    assert not any(installed(root, name).exists() for name in hosts)
+
+
+@pytest.mark.parametrize("processes,valid", [
+    (["/usr/local/bin/" + CONTROLLER + " --token=" + PRIVATE, CALICO], True),
+    ([CALICO], False),
+    ([], False),
+], ids=["exact-plus-calico", "calico-only", "missing"])
+def test_real_controller_process_check_preserves_all_host_barrier(sandbox, processes, valid):
+    root, hosts, source, run = sandbox
+    (root / "server-01/controller-processes").write_text("\n".join(processes) + "\n")
+    before = {name: snapshot(root / name) for name in hosts}
+    result = run(check=True)
+    if valid:
+        result.assert_success()
+        assert result.stdout.count("changed=1") == 2, result.diagnostics()
+    else:
+        result.assert_failure()
+        assert "Reject kube-bench validation: KUBERNETES_PROCESS_MISSING" in result.stdout
+        assert "Prepare the exact supplemental kube-bench installation]" not in result.stdout
+        applied = run().assert_failure()
+        assert "Reject kube-bench validation: KUBERNETES_PROCESS_MISSING" in applied.stdout
+        assert "Prepare the exact supplemental kube-bench installation]" not in applied.stdout
+    assert PRIVATE not in result.stdout + result.stderr
+    assert CREDENTIAL not in result.stdout + result.stderr
+    assert source["calls"] == 0
+    assert not any(installed(root, name).exists() for name in hosts)
+    assert {name: snapshot(root / name) for name in hosts} == before
+
+
+def test_real_module_success_codes_preserve_validate_and_prepare_check_changes(sandbox, monkeypatch):
+    root, hosts, source, _ = sandbox
+    monkeypatch.setenv("KUBE_BENCH_FIXTURE", str(root / "server-01"))
+    module = load_module(root / ROLE / MODULE)
+    for operation, changed in (("validate", False), ("prepare", True)):
+        result = module_result(module, monkeypatch, operation)
+        assert not result.failed
+        assert result.payload == dict(changed=changed, validation_code="OK")
+    assert source["calls"] == 0
+    assert not any(installed(root, name).exists() for name in hosts)
+
+
+@pytest.mark.parametrize("entry", ["validate", "prepare"])
+def test_real_task_entries_reject_missing_or_tampered_result_codes(sandbox, command_runner, entry):
+    root, hosts, source, _ = sandbox
+    # Batch hostile module results through each shipped entry and the shared
+    # public-code boundary. Never derive task names from these protected values.
+    payloads = {
+        "missing": {},
+        "null": {"validation_code": None},
+        "boolean": {"validation_code": True},
+        "list": {"validation_code": [PRIVATE]},
+        "mapping": {"validation_code": {PRIVATE: CREDENTIAL}},
+        "unsupported": {"validation_code": "UNSUPPORTED_CODE"},
+        "tampered": {"validation_code": "OK\n" + PRIVATE},
+    }
+    (root / ROLE / MODULE).write_text(
+        "from ansible.module_utils.basic import AnsibleModule\n"
+        "m = AnsibleModule(argument_spec={key: {'type': 'raw'} for key in "
+        "('operation', 'archive_url', 'node', 'node_role', 'policies')}, supports_check_mode=True)\n"
+        f"payloads = {payloads!r}\n"
+        f"m.exit_json(changed=False, msg={PRIVATE!r}, stdout={CREDENTIAL!r}, stderr={PRIVATE!r}, "
+        "**payloads[m.params['node']])\n"
+    )
+    inventory = root / "result-inventory.yml"
+    inventory.write_text(yaml.safe_dump({"all": {"children": {"rke2_servers": {"hosts": {
+        name: {"ansible_connection": "local", "ansible_python_interpreter": sys.executable}
+        for name in payloads
+    }}}}}))
+    play = root / "result-play.yml"
+    play.write_text(yaml.safe_dump([dict(
+        hosts="rke2_servers", gather_facts=False, any_errors_fatal=True, strategy="linear", tasks=[
+            {"name": "Inspect protected module result", "ansible.builtin.import_role": {
+                "name": "rke2_kube_bench", "tasks_from": entry,
+            }},
+            {"name": "Must never cross a rejected validation boundary", "ansible.builtin.file": {
+                "path": str(root / "unexpected-advance"), "state": "touch", "mode": "0600",
+            }},
+        ],
+    )]))
+    result = command_runner.run(["ansible-playbook", "-i", inventory, play],
+                                environment={"ANSIBLE_ROLES_PATH": str(root / "roles")}, timeout=60).assert_failure()
+    assert "Reject kube-bench validation: VALIDATION_FAILED" in result.stdout
+    assert result.stdout.count("failed=1") == len(payloads), result.diagnostics()
+    assert PRIVATE not in result.stdout + result.stderr
+    assert CREDENTIAL not in result.stdout + result.stderr
+    assert "UNSUPPORTED_CODE" not in result.stdout + result.stderr
+    assert not (root / "unexpected-advance").exists()
+    assert source["calls"] == 0
+    assert not any(installed(root, name).exists() for name in hosts)
+
+
+def test_real_prepare_failure_exposes_only_archive_code_and_never_installs(sandbox):
+    root, hosts, source, run = sandbox
+    source["data"] = (PRIVATE + CREDENTIAL).encode()
+    result = run().assert_failure()
+    assert "Prepare the exact supplemental kube-bench installation]" in result.stdout
+    assert "Reject kube-bench validation: ARCHIVE_INVALID" in result.stdout
+    assert PRIVATE not in result.stdout + result.stderr
+    assert CREDENTIAL not in result.stdout + result.stderr
+    assert source["calls"] == len(hosts)
+    assert not any(installed(root, name).exists() for name in hosts)
 
 
 def test_real_two_node_prepare_check_replay_and_assessment(sandbox):
@@ -818,6 +1051,7 @@ def test_real_last_node_prerequisite_failure_blocks_every_install(sandbox):
     root, hosts, source, run = sandbox
     (root / "agent-01/version").write_text("v1.34.0+rke2r1")
     result = run().assert_failure()
+    assert "Reject kube-bench validation: RKE2_VERSION_UNSUPPORTED" in result.stdout
     assert "Prepare the exact supplemental kube-bench installation]" not in result.stdout
     assert not any(installed(root, name).exists() for name in hosts)
     assert source["calls"] == 0

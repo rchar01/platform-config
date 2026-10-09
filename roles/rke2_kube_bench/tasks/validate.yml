@@ -6,4 +6,11 @@
     node: "{{ inventory_hostname }}"
     node_role: "{{ 'server' if inventory_hostname in groups['rke2_servers'] else 'agent' }}"
     policies: "{{ inventory_hostname == groups['rke2_servers'][0] }}"
+  register: rke2_kube_bench_validation
+  failed_when: false
   no_log: true
+  diff: false
+
+- name: Reject invalid prerequisites before any host installation
+  ansible.builtin.include_tasks: validation_failure.yml
+  when: rke2_kube_bench_validation.validation_code | default('VALIDATION_FAILED') != 'OK'

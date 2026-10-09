@@ -60,6 +60,13 @@ version, its standard paths/native process layout, and the host tools documented
 in the [role](../roles/rke2_kube_bench/README.md). No new account, sudo rule,
 package, service action or trust-store change is part of this workflow.
 
+Component discovery filters `ps -C` candidates by the **exact basename of
+`argv[0]`** and requires the requested component to be present. Linux's truncated
+process name can make `kube-controller-manager` also select Calico's
+`kube-controllers`; the latter neither invalidates a present controller nor
+counts as the controller when it is absent. Prefix matches are not accepted.
+Native command failures still fail validation.
+
 First preparation downloads the exact 16,844,101-byte archive on each target:
 
 ```text
@@ -74,6 +81,34 @@ Scanner binary and configuration hashes are checked on installation and every
 assessment. A protected kubelet-only PATH entry points to the verified installed
 and running RKE2 kubelet; filesystem-wide executable discovery is not used.
 Retained drift fails without repair; there is no upgrade route.
+
+### Preparation Failure Codes
+
+Validation and preparation keep module output and diffs protected. A failure
+publishes only a fixed code in the task name, for example
+`Reject kube-bench validation: KUBERNETES_PROCESS_MISSING`. The same name appears
+under **Observed failed tasks** in the operation summary, with the affected
+host. Native stdout/stderr, command arguments, URLs and credential contents are
+not included in the code. Assessment findings remain in private reports.
+
+| Code category | Operator review |
+| --- | --- |
+| `KUBERNETES_PROCESS_MISSING` | Verify that every required component has an exact executable-basename match; a name-colliding process alone is insufficient. |
+| `RKE2_NOT_RUNNING`, `RKE2_VERSION_UNSUPPORTED`, `KUBELET_VERSION_UNSUPPORTED` | Check the native unit state and pinned RKE2/downstream kubelet versions. |
+| `RKE2_IDENTITY_INVALID`, `KUBELET_IDENTITY_INVALID` | Review the standard launch arguments, runtime links and running/installed executable identity. |
+| `DEPENDENCY_MISSING`, `DEPENDENCY_UNREADABLE`, `MISSING_PATH` | Check required native tools and standard readable RKE2 files. `MISSING_PATH` is a coarse filesystem-error category. |
+| `PERMISSION_DENIED`, `UNSAFE_METADATA` | Review access, ownership, modes and file/link metadata; the workflow does not repair unsafe state. |
+| `NATIVE_COMMAND_FAILED` | Review target-local command availability, exit status, deadline or output-limit failures through a protected diagnostic session. |
+| `UNSUPPORTED_PLATFORM`, `API_SOURCE_PRESENT` | Check root/Linux AMD64 execution and the required absence of API clients and Pod service-account sources. |
+| `INVALID_INPUT`, `INVALID_SOURCE`, `SOURCE_DOWNLOAD_FAILED`, `ARCHIVE_INVALID` | Review inventory inputs, the credential-free HTTPS source, target trust/reachability and exact archive/member identity. Plans do not download. |
+| `INSTALLATION_DRIFT` | Review retained scanner bytes, file set and source URL, or concurrent installation changes; do not treat this as an upgrade/repair route. |
+| `VALIDATION_FAILED` | Unclassified failure or missing, unsupported or malformed module result code. Review protected execution diagnostics and the module/controller revision. |
+
+Only fixed module conditions and coarse exception categories select public codes;
+arbitrary exception text is never published. Both task entries require an explicit
+`OK` result. A rejection in the all-host validation phase stops at the read-only
+barrier, before installation on any host. Preparation retains its normal changed result,
+real zero-change second apply and zero-change post-check requirements.
 
 ## Reports and Interpretation
 
