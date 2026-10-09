@@ -14,15 +14,20 @@ import pytest
 
 from test_rke2_kube_bench import (
     BENCHMARK,
+    CALICO,
+    CREDENTIAL,
     MODULE,
     POLICY_NOT_ASSESSED,
     PRIVATE,
     ROLE,
     https_source,  # noqa: F401
+    installed,
     load_module,
     native,  # noqa: F401
     native_report,
     sandbox,  # noqa: F401
+    snapshot,
+    write_executable,
 )
 
 
@@ -446,13 +451,10 @@ def test_no_trustworthy_operation_scope_retains_reports_and_reports_failure(coll
     assert retained_reports(directory) == before
 
 
-def test_real_role_reports_and_callbacks_pass_through_fixed_launcher_and_collector(
-    sandbox, repo_root, command_runner, monkeypatch,
-):
-    """Only native I/O/byte pins are synthetic; reports and evidence are not rewritten."""
+@pytest.fixture
+def real_operation(sandbox, repo_root, command_runner):
     root, hosts, source, run_role = sandbox
-    run_role().assert_success()  # Real preparation also writes the local two-node inventory.
-    assert source["calls"] == 2
+    run_role(check=True).assert_success()  # Write the local inventory without installing.
     scripts = root / "scripts"
     scripts.mkdir()
     for name in ("platform-config-operation", "platform-config-operation-summary", "platform-config-kube-bench-report"):
@@ -466,9 +468,53 @@ def test_real_role_reports_and_callbacks_pass_through_fixed_launcher_and_collect
     # synthetic archive/file pins are authenticated without changing report bytes.
     environment = {"ANSIBLE_ROLES_PATH": str(root / "roles"), "KUBE_BENCH_FIXTURE": str(root / "server-01"),
                    "PLATFORM_CONFIG_KUBE_BENCH_REPORT_DIR": str(directory)}
-    command = [scripts / "platform-config-operation", ASSESS, "--inventory", root / "inventory.yml",
-               "--controller-vars", variables]
-    result = command_runner.run(command, environment=environment, timeout=90).assert_success()
+
+    def run(operation=ASSESS):
+        return command_runner.run([
+            scripts / "platform-config-operation", operation, "--inventory", root / "inventory.yml",
+            "--controller-vars", variables,
+        ], environment=environment, timeout=90)
+
+    return root, hosts, source, run_role, run
+
+
+@pytest.mark.parametrize("fault,code", [
+    ("controller", "KUBERNETES_PROCESS_MISSING"),
+    ("native-command", "NATIVE_COMMAND_FAILED"),
+    ("missing-path", "MISSING_PATH"),
+])
+def test_real_prepare_rejection_code_reaches_operation_summary_without_native_details(real_operation, fault, code):
+    root, hosts, source, _, run = real_operation
+    if fault == "controller":
+        (root / "server-01/controller-processes").write_text(CALICO + " --token=" + PRIVATE + "\n")
+    elif fault == "native-command":
+        write_executable(root / "agent-01/bin/systemctl",
+                         f"import sys\nprint({CREDENTIAL!r})\nprint({PRIVATE!r}, file=sys.stderr)\nsys.exit(23)\n")
+    else:
+        (root / "agent-01/data/agent/kubelet.kubeconfig").unlink()
+    before = {name: snapshot(root / name) for name in hosts}
+    result = run("rke2-kube-bench-prepare").assert_failure()
+    summary = result.stdout.split("=== PLATFORM CONFIG OPERATION SUMMARY ===", 1)[1]
+    failures = summary.split("Observed failed tasks:", 1)[1].split("Unreachable tasks:", 1)[0]
+    host = "server-01" if fault == "controller" else "agent-01"
+    assert f"rke2_kube_bench : Reject kube-bench validation: {code}: {host}" in failures
+    assert "Overall: FAIL" in summary and "Overall: PASS" not in summary
+    assert "kube-bench-prepare-check" in summary
+    assert "Prepare the exact supplemental kube-bench installation]" not in result.stdout
+    assert PRIVATE not in result.stdout + result.stderr
+    assert CREDENTIAL not in result.stdout + result.stderr
+    assert not any(installed(root, name).exists() for name in hosts)
+    assert {name: snapshot(root / name) for name in hosts} == before
+    assert source["calls"] == 0
+
+
+def test_real_role_reports_and_callbacks_pass_through_fixed_launcher_and_collector(real_operation, monkeypatch):
+    """Only native I/O/byte pins are synthetic; reports and evidence are not rewritten."""
+    root, hosts, source, run_role, run = real_operation
+    run_role().assert_success()
+    assert source["calls"] == 2
+    directory = root / "reports"
+    result = run().assert_success()
     report, readable = read_summary(directory, result)
     assert report["expected_nodes"] == report["completed_nodes"] == 2
     assert report["execution_status"] == "complete" and report["errors"] == []
@@ -494,7 +540,7 @@ def test_real_role_reports_and_callbacks_pass_through_fixed_launcher_and_collect
     assert source["calls"] == 2
     before = {path: artifact_state(path) for path in directory.iterdir()}
     scans = {host: artifact_state(root / host / "scan-called") for host in hosts}
-    rerun = command_runner.run(command, environment=environment, timeout=30).assert_failure()
+    rerun = run().assert_failure()
     assert "empty directory" in rerun.stderr and "Overall: PASS" not in rerun.stdout
     assert PRIVATE not in rerun.stdout + rerun.stderr
     assert {path: artifact_state(path) for path in directory.iterdir()} == before

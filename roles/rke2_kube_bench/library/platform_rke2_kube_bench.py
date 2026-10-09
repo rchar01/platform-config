@@ -23,6 +23,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -74,6 +75,10 @@ EXAMPLES = r"""
   no_log: true
 """
 RETURN = r"""
+validation_code:
+  description: OK or a fixed public rejection code, without native diagnostics.
+  returned: When validating or preparing.
+  type: str
 report:
   description: Private schema-1 report envelope, only for assessment.
   returned: When assessing, including execution failure.
@@ -131,6 +136,73 @@ STATUSES = ("PASS", "FAIL", "WARN", "INFO")
 POLICY_API_CHECKS = ("5.1.1", "5.1.3", "5.1.5", "5.1.6")
 POLICY_SCOPE_REASON = "Cluster policy API inspection not performed."
 ERROR = "Node assessment did not produce a complete validated report."
+# Only our literal validation conditions may select a public reason. Never
+# classify an arbitrary ValueError by its text (URLs and native errors can leak).
+VALIDATION_CODES = {
+    "Invalid report node name": "INVALID_INPUT",
+    "Policies require a server": "INVALID_INPUT",
+    "Invalid source URL": "INVALID_SOURCE",
+    "Invalid source port": "INVALID_SOURCE",
+    "Source did not return HTTP 200": "SOURCE_DOWNLOAD_FAILED",
+    "Archive size mismatch": "ARCHIVE_INVALID",
+    "Archive digest mismatch": "ARCHIVE_INVALID",
+    "Archive identity mismatch": "ARCHIVE_INVALID",
+    "Unsafe archive path": "ARCHIVE_INVALID",
+    "Invalid pinned archive member": "ARCHIVE_INVALID",
+    "Unreadable pinned archive member": "ARCHIVE_INVALID",
+    "Pinned member digest mismatch": "ARCHIVE_INVALID",
+    "Missing pinned archive members": "ARCHIVE_INVALID",
+    "Unsafe installation metadata": "UNSAFE_METADATA",
+    "Installed file too large": "INSTALLATION_DRIFT",
+    "Installed file digest mismatch": "INSTALLATION_DRIFT",
+    "Installation file set mismatch": "INSTALLATION_DRIFT",
+    "Installed source URL drift": "INSTALLATION_DRIFT",
+    "Installation appeared during preparation": "INSTALLATION_DRIFT",
+    "Installation verification failed": "INSTALLATION_DRIFT",
+    "Unsafe kubelet link metadata": "KUBELET_IDENTITY_INVALID",
+    "Unexpected kubelet link target": "KUBELET_IDENTITY_INVALID",
+    "Unexpected RKE2 data root": "KUBELET_IDENTITY_INVALID",
+    "Unexpected RKE2 runtime bin target": "KUBELET_IDENTITY_INVALID",
+    "Native kubelet is not executable": "KUBELET_IDENTITY_INVALID",
+    "Require one running native kubelet": "KUBELET_IDENTITY_INVALID",
+    "Running kubelet differs from installed binary": "KUBELET_IDENTITY_INVALID",
+    "Unsupported actual kubelet version": "KUBELET_VERSION_UNSUPPORTED",
+    "Native command output limit exceeded": "NATIVE_COMMAND_FAILED",
+    "Native command failed": "NATIVE_COMMAND_FAILED",
+    "Unexpected Pod service-account mount": "API_SOURCE_PRESENT",
+    "API clients must be absent from the scanner PATH": "API_SOURCE_PRESENT",
+    "Require root on Linux amd64": "UNSUPPORTED_PLATFORM",
+    "Missing native read dependency": "DEPENDENCY_MISSING",
+    "Unsupported actual RKE2 version": "RKE2_VERSION_UNSUPPORTED",
+    "RKE2 unit is not running": "RKE2_NOT_RUNNING",
+    "Unsupported RKE2 launch arguments": "RKE2_IDENTITY_INVALID",
+    "Running RKE2 differs from installed binary": "RKE2_IDENTITY_INVALID",
+    "Unsupported RKE2 process arguments": "RKE2_IDENTITY_INVALID",
+    "Missing or unsupported Kubernetes process": "KUBERNETES_PROCESS_MISSING",
+    "Unreadable benchmark dependency": "DEPENDENCY_UNREADABLE",
+}
+
+
+class ValidationError(ValueError):
+    """A fixed literal condition from this module, not an external exception."""
+
+
+class NativeTimeoutError(TimeoutError):
+    """The bounded native command exceeded its deadline."""
+
+
+def validation_code(error):
+    if isinstance(error, ValidationError) and len(error.args) == 1 and isinstance(error.args[0], str):
+        return VALIDATION_CODES.get(error.args[0], "VALIDATION_FAILED")
+    if isinstance(error, FileNotFoundError):
+        return "MISSING_PATH"
+    if isinstance(error, PermissionError):
+        return "PERMISSION_DENIED"
+    if isinstance(error, (NativeTimeoutError, subprocess.SubprocessError)):
+        return "NATIVE_COMMAND_FAILED"
+    if isinstance(error, urllib.error.URLError):
+        return "SOURCE_DOWNLOAD_FAILED"
+    return "VALIDATION_FAILED"
 
 
 class AuditError(ValueError):
@@ -143,7 +215,7 @@ class AuditError(ValueError):
 
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise ValidationError(message)
 
 
 def source_url(value, redirect=False):
@@ -205,7 +277,7 @@ def unpack(data):
                     and 0 < member.size <= FILE_LIMIT, "Invalid pinned archive member")
             stream = archive.extractfile(member)
             if stream is None:
-                raise ValueError("Unreadable pinned archive member")
+                raise ValidationError("Unreadable pinned archive member")
             with stream:
                 content = stream.read(FILE_LIMIT + 1)
             require(len(content) == member.size and hashlib.sha256(content).hexdigest() == PINS[name],
@@ -350,7 +422,7 @@ def run(argv, timeout=10, limit=OUTPUT_LIMIT, scanner=False):
             while selector.get_map():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise TimeoutError("Native command deadline exceeded")
+                    raise NativeTimeoutError("Native command deadline exceeded")
                 for key, _ in selector.select(min(remaining, 0.2)):
                     chunk = os.read(key.fd, 65536)
                     if not chunk:
@@ -389,12 +461,12 @@ def prerequisites(role):
     for name in DEPENDENCIES:
         executable = shutil.which(name, path=ENV["PATH"])
         if executable is None:
-            raise ValueError("Missing native read dependency")
+            raise ValidationError("Missing native read dependency")
         protected(Path(executable).resolve().stat())
     version = run([RKE2, "--version"]).decode("utf-8").splitlines()
     match = re.fullmatch(r"rke2 version (v\S+) \([^\r\n]+\)", version[0] if version else "")
     if match is None or match[1] != RKE2_VERSION:
-        raise ValueError("Unsupported actual RKE2 version")
+        raise ValidationError("Unsupported actual RKE2 version")
     state = run([SYSTEMCTL, "show", "rke2-" + role + ".service",
                  "--property=LoadState,ActiveState,SubState,MainPID,ExecStart"]).decode("utf-8")
     fields = dict(line.split("=", 1) for line in state.splitlines())
@@ -427,8 +499,10 @@ def prerequisites(role):
                   DATA / "server/cred/scheduler.kubeconfig", DATA / "server/cred/controller.kubeconfig"]
     for component in components:
         commands = run([PS, "-C", component, "-o", "cmd", "--no-headers"]).decode("utf-8").splitlines()
-        require(commands and all(line.split() and os.path.basename(line.split()[0]) == component for line in commands),
-                "Missing or unsupported Kubernetes process")
+        # ps -C can also select unrelated processes sharing Linux's truncated
+        # comm (e.g. Calico kube-controllers). Only exact argv[0] basenames count.
+        commands = [line for line in commands if line.split() and os.path.basename(line.split()[0]) == component]
+        require(commands, "Missing or unsupported Kubernetes process")
     # Check readability without reading or returning kubeconfig/credential bytes.
     for path in files:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -574,14 +648,15 @@ def main():
             source_url(params["archive_url"])
             prerequisites(params["node_role"])
             if params["operation"] == "prepare":
-                module.exit_json(changed=prepare(params["archive_url"], check=module.check_mode))
+                module.exit_json(changed=prepare(params["archive_url"], check=module.check_mode), validation_code="OK")
             installation(params["archive_url"])
-    except Exception:
+    except Exception as error:
         # Neither exception strings nor native stdout/stderr are safe log fields.
         if report is not None:
             module.fail_json(changed=False, msg=ERROR, report=report)
-        module.fail_json(changed=False, msg="kube-bench prerequisite, source or installation validation failed")
-    module.exit_json(changed=False, **({"report": report} if report is not None else {}))
+        module.fail_json(changed=False, msg="kube-bench prerequisite, source or installation validation failed",
+                         validation_code=validation_code(error))
+    module.exit_json(changed=False, **({"report": report} if report is not None else {"validation_code": "OK"}))
 
 
 if __name__ == "__main__":

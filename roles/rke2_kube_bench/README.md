@@ -31,6 +31,10 @@ without downloading or writing. Normal prepare authenticates the archive and
 each selected regular member before publishing an immutable directory. Exact
 replay is zero-change. Existing byte, source-URL, file-set or metadata drift is
 rejected without repair. Changing a mirror URL after preparation is drift too.
+Validation and preparation expose only allowlisted rejection codes in failed task
+names and operation summaries; see the [failure-code guide](../../docs/rke2-kube-bench.md#preparation-failure-codes).
+Component discovery requires exact executable basenames among `ps -C` candidates,
+so truncated-name collisions cannot replace or invalidate a present component.
 
 The fixed launcher runs a fresh check, preparation, a second real preparation and
 a final check. The latter two must report zero changes on every host. Exclude
@@ -93,6 +97,14 @@ PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 300s \
   python -m pytest -n 0 -x --durations=10 \
   tests/python/test_rke2_kube_bench.py::test_pinned_native_release_policies_and_yaml_contract
 ```
+
+`test_native_procps_comm_collision_requires_exact_controller` additionally uses
+live disposable processes with `prctl` names and native procps to reproduce the
+controller/Calico truncated-name collision through the real prerequisites. Run
+it in a sanitized disposable Podman test container with `procps` installed; it
+skips when `ps` is absent from the tooling image. The synthetic fixtures cover
+both names together, collider-only/missing-controller rejection, the real Ansible
+pre-write barrier, protected failure codes and the actual operation summary.
 
 These tests cover the actual scanner, synthetic host observations and real Ansible
 orchestration, not live SSH or scans of real RKE2 nodes. The older benchmark inspects the

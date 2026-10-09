@@ -1,0 +1,21 @@
+---
+- name: Select a public kube-bench rejection code without protected details
+  ansible.builtin.set_fact:
+    rke2_kube_bench_rejection_code: >-
+      {{ rke2_kube_bench_validation.validation_code
+         if rke2_kube_bench_validation.validation_code | default('') in
+           ['INVALID_INPUT', 'INVALID_SOURCE', 'SOURCE_DOWNLOAD_FAILED', 'ARCHIVE_INVALID',
+            'UNSAFE_METADATA', 'INSTALLATION_DRIFT', 'KUBELET_IDENTITY_INVALID',
+            'KUBELET_VERSION_UNSUPPORTED', 'NATIVE_COMMAND_FAILED', 'API_SOURCE_PRESENT',
+            'UNSUPPORTED_PLATFORM', 'DEPENDENCY_MISSING', 'RKE2_VERSION_UNSUPPORTED',
+            'RKE2_NOT_RUNNING', 'RKE2_IDENTITY_INVALID', 'KUBERNETES_PROCESS_MISSING',
+            'DEPENDENCY_UNREADABLE', 'MISSING_PATH', 'PERMISSION_DENIED']
+         else 'VALIDATION_FAILED' }}
+  no_log: true
+
+# The operation callback retains task names, not module messages.
+- name: "Reject kube-bench validation: {{ rke2_kube_bench_rejection_code }}"
+  ansible.builtin.fail:
+    msg: >-
+      kube-bench validation failed ({{ rke2_kube_bench_rejection_code }}).
+      Review the prerequisite and failure-code guidance in docs/rke2-kube-bench.md.
