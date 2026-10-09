@@ -1,0 +1,9 @@
+---
+- name: Prepare the exact supplemental kube-bench installation
+  platform_rke2_kube_bench:
+    operation: prepare
+    archive_url: "{{ rke2_kube_bench_archive_url }}"
+    node: "{{ inventory_hostname }}"
+    node_role: "{{ 'server' if inventory_hostname in groups['rke2_servers'] else 'agent' }}"
+    policies: "{{ inventory_hostname == groups['rke2_servers'][0] }}"
+  no_log: true

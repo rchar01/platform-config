@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Collect fixed per-node reports; findings never substitute for execution evidence."""
+
+import argparse
+import contextlib
+from datetime import datetime, timezone
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import subprocess
+import sys
+from types import SimpleNamespace
+
+
+ROOT = Path(__file__).resolve().parent.parent
+LIBRARY = ROOT / "roles/rke2_kube_bench/library"
+NOTICE = (
+    "Supplemental rke2-cis-1.9 assessment, not CIS 2.0 compliance. "
+    "FAIL findings are report-only. WARN requires review; INFO is not a pass. "
+    "Cluster policy API inspection is not performed. The four API-dependent "
+    "policy checks are explicitly skipped. Review the RKE2 CIS 2.0 checklist, "
+    "effective kubelet drop-ins and CNI paths separately."
+)
+
+
+def read_report(path):
+    details = path.lstat()
+    if (not stat.S_ISREG(details.st_mode) or details.st_uid != os.geteuid()
+            or stat.S_IMODE(details.st_mode) != 0o600 or details.st_nlink != 1
+            or details.st_size > 10 * 1024 * 1024):
+        raise ValueError("Unsafe report")
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if (opened.st_dev, opened.st_ino) != (details.st_dev, details.st_ino):
+            raise ValueError("Report changed during collection")
+        data = stream.read(10 * 1024 * 1024 + 1)
+    if len(data) > 10 * 1024 * 1024:
+        raise ValueError("Report too large")
+    return data
+
+
+def publish(path, content):
+    # Reports are never reused across invocations. Refuse retained summaries.
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        stream.write(content)
+
+
+def source_identity():
+    command = ["git", "-c", "core.fsmonitor=false", "-C", str(ROOT)]
+    environment = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    revision = subprocess.run([*command, "rev-parse", "--verify", "HEAD"], env=environment,
+                              capture_output=True, text=True, timeout=10)
+    status = subprocess.run([*command, "status", "--porcelain", "--untracked-files=all"], env=environment,
+                            capture_output=True, text=True, timeout=10)
+    sha = revision.stdout.strip()
+    return {"revision": sha if revision.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None,
+            "dirty": bool(status.stdout) if status.returncode == 0 else None}
+
+
+def summarize(directory, events):
+    native = runpy.run_path(str(LIBRARY / "platform_rke2_kube_bench.py"))
+    operation = runpy.run_path(str(ROOT / "scripts/platform-config-operation-summary"))
+    errors = []
+    hosts = {}
+    try:
+        name, _, hosts, _ = operation["parse_records"](events)
+        if name != "rke2-kube-bench-assess":
+            hosts = {}
+            raise ValueError("Wrong operation")
+        # Use the same evidence validation as the launcher, without echoing task data.
+        with contextlib.redirect_stdout(io.StringIO()):
+            evidence = operation["command_render"](SimpleNamespace(input=events, status=0, through=None))
+        if evidence != 0:
+            errors.append("incomplete-operation-evidence")
+    except (OSError, ValueError, operation["SummaryError"]):
+        errors.append("invalid-operation-evidence")
+    if not hosts:
+        errors.append("no-established-node-scope")
+
+    if {path.name for path in directory.iterdir()} - {host + ".json" for host in hosts}:
+        errors.append("unexpected-report-files")
+    rows = []
+    grand = dict.fromkeys(native["STATUSES"], 0)
+    policy_nodes = []
+    for host, role in sorted(hosts.items()):
+        row = {"node": host, "role": role, "execution_status": "error"}
+        path = directory / (host + ".json")
+        try:
+            report = json.loads(read_report(path), object_pairs_hook=native["unique_object"])
+            if (not isinstance(report, dict) or type(report.get("schema")) is not int or report["schema"] != 1
+                    or report.get("node") != host or report.get("role") != role
+                    or report.get("scanner_version") != native["VERSION"]
+                    or report.get("benchmark") != native["BENCHMARK"]
+                    or report.get("archive_sha256") != native["ARCHIVE_SHA256"]):
+                raise ValueError("Wrong report identity")
+            if report.get("execution_status") != "complete":
+                row["error"] = "node-execution-failed"
+            else:
+                targets = report.get("targets")
+                policies = isinstance(targets, list) and "policies" in targets
+                if (targets != native["targets_for"](role, policies)
+                        or report.get("rke2_version") != native["RKE2_VERSION"]
+                        or report.get("not_assessed") != native["envelope"](host, role, policies)["not_assessed"]):
+                    raise ValueError("Wrong assessment scope")
+                raw = native["parse_results"](json.dumps(report["results"]), targets)
+                counts = {key: raw["Totals"]["total_" + key.lower()] for key in grand}
+                row.update(execution_status="complete", counts=counts, targets=targets,
+                           rke2_version=report["rke2_version"])
+                for key, value in counts.items():
+                    grand[key] += value
+                if policies:
+                    policy_nodes.append(host)
+        except FileNotFoundError:
+            row["error"] = "missing-node-report"
+        except (OSError, ValueError, KeyError, TypeError):
+            row["error"] = "invalid-node-report"
+        rows.append(row)
+    if len(policy_nodes) != 1:
+        errors.append("incomplete-policy-checklist-coverage")
+    completed = sum(row["execution_status"] == "complete" for row in rows)
+    complete = bool(hosts) and completed == len(hosts) and not errors
+    provenance = {}
+    for name, pattern in (("CI_COMMIT_SHA", r"[0-9a-f]{40}"), ("CI_PIPELINE_ID", r"[0-9]+"), ("CI_JOB_ID", r"[0-9]+")):
+        value = os.environ.get(name, "")
+        if value and re.fullmatch(pattern, value):
+            provenance[name.lower()] = value
+    report = {
+        "schema": 1, "execution_status": "complete" if complete else "incomplete", "mode": "report-only",
+        "generated_at": datetime.now(timezone.utc).isoformat(), "notice": NOTICE,
+        "scanner_version": native["VERSION"], "benchmark": native["BENCHMARK"],
+        "archive_sha256": native["ARCHIVE_SHA256"], "file_sha256": native["PINS"],
+        "config_source": source_identity(), "ci": provenance,
+        "expected_nodes": len(hosts), "completed_nodes": completed, "counts": grand,
+        "errors": sorted(set(errors)), "nodes": rows,
+    }
+    lines = ["# RKE2 Kube-Bench Assessment", "", NOTICE, "",
+             f"Execution: **{report['execution_status']}**; node coverage: **{completed}/{len(hosts)}**.", "",
+             "| Node | Role | Execution | PASS | FAIL | WARN | INFO |",
+             "| --- | --- | --- | ---: | ---: | ---: | ---: |"]
+    for row in rows:
+        counts = row.get("counts", {})
+        values = " | ".join(str(counts.get(key, "—")) for key in grand)
+        lines.append(f"| [{row['node']}]({row['node']}.json) | {row['role']} | "
+                     f"{row.get('error', row['execution_status'])} | {values} |")
+    if errors:
+        lines.extend(["", "Collection errors: " + ", ".join(sorted(set(errors))) + "."])
+    publish(directory / "summary.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
+    publish(directory / "summary.md", "\n".join(lines) + "\n")
+    print(f"kube-bench report: {completed}/{len(hosts)} nodes; execution={report['execution_status']}; "
+          + ", ".join(f"{key}={value}" for key, value in grand.items()))
+    return 0 if complete else 2
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("check-directory", "summarize"))
+    parser.add_argument("--directory", required=True)
+    parser.add_argument("--events", type=Path)
+    args = parser.parse_args()
+    try:
+        validate = runpy.run_path(str(LIBRARY / "platform_kube_bench_report_directory.py"))["validate_directory"]
+        validate(args.directory, empty=args.command == "check-directory")
+        if args.command == "check-directory":
+            return 0
+        if args.events is None:
+            raise ValueError("Events required")
+        return summarize(Path(args.directory), args.events)
+    except Exception:
+        print("kube-bench report validation or publication failed", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

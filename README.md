@@ -104,6 +104,9 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
 
 ### RKE2
 
+- **Security assessment:** fixed [kube-bench preparation and assessment](docs/rke2-kube-bench.md)
+  routes run the pinned scanner on every node and collect private report-only
+  findings. Incomplete execution fails; the older RKE2 CIS profile is supplemental.
 - **Ingress selection:** `platform_ingress_controller: none` installs neither
   bundled Traefik nor platform Kong. Existing bundled Traefik uses the fixed
   [plan/manual removal and explicit recovery routes](docs/rke2-ingress-none.md),
