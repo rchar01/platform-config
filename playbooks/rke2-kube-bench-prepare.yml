@@ -1,0 +1,20 @@
+---
+- name: Prepare the pinned supplemental RKE2 kube-bench scanner
+  hosts: rke2_cluster
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Require the complete coherent RKE2 assessment scope
+      ansible.builtin.import_tasks: tasks/rke2-kube-bench-scope.yml
+
+    - name: Validate every node before installing on any node
+      ansible.builtin.import_role:
+        name: rke2_kube_bench
+        tasks_from: validate
+  tasks:
+    - name: Install only the pinned scanner and benchmark files
+      ansible.builtin.import_role:
+        name: rke2_kube_bench
+        tasks_from: prepare

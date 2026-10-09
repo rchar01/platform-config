@@ -140,6 +140,17 @@
 
 ## RKE2 Runner Boundary
 
+- Kube-bench uses separate fixed `rke2-kube-bench-prepare-plan/prepare/assess`
+  routes over the complete disjoint RKE2 cohort. Keep target-native pinned
+  binary/configuration, all-host pre-write checks, read-only preparation check,
+  real zero-change second prepare and post-check. Assessment never prepares or
+  repairs; require private fresh per-node reports and complete phase/control
+  coverage. Findings are report-only; execution/coverage errors fail. The pinned
+  `rke2-cis-1.9` is supplemental to RKE2 1.35 CIS 2.0. Explicitly skip the four
+  API policy checks as not assessed; do not acquire API credentials or add a
+  Kubernetes workload. Exclude concurrent lifecycle/out-of-band changes. See
+  [Kube-Bench](docs/rke2-kube-bench.md).
+
 - `platform_ingress_controller` accepts exactly `traefik`, `kong`, `none`, with
   the existing Traefik default. None has task-only all-server pre-role guards and
   active absence smoke; ordinary convergence never removes retained ingress.

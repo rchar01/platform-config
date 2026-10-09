@@ -1,0 +1,17 @@
+---
+- name: Require full cluster selection and disjoint RKE2 roles
+  ansible.builtin.assert:
+    that:
+      - groups.get('rke2_servers', []) | length > 0
+      - groups.get('rke2_servers', []) | intersect(groups.get('rke2_agents', [])) | length == 0
+      - >-
+        groups.get('rke2_cluster', []) | sort ==
+        (groups.get('rke2_servers', []) + groups.get('rke2_agents', [])) | unique | sort
+      - ansible_play_hosts_all | sort == groups.get('rke2_cluster', []) | sort
+      - inventory_hostname is match('^[A-Za-z0-9][A-Za-z0-9_.-]{0,249}\Z')
+      - >-
+        rke2_node_role | default('server' if inventory_hostname in groups['rke2_servers'] else 'agent') ==
+        ('server' if inventory_hostname in groups['rke2_servers'] else 'agent')
+    fail_msg: >-
+      kube-bench requires the complete nonempty rke2_cluster, a nonempty server
+      group, exactly one matching server or agent role per host, and safe report filenames.

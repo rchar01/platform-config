@@ -9,6 +9,7 @@ usage() {
     'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
     'CI-only stopped OpenBao HAProxy local preparation: openbao-haproxy-local-prepare-plan, openbao-haproxy-local-prepare' \
     'CI-only RKE2 ingress removal: rke2-ingress-none-plan, rke2-ingress-none-apply, rke2-ingress-none-status, rke2-ingress-none-recover' \
+    'Fixed RKE2 kube-bench operations: rke2-kube-bench-prepare-plan, rke2-kube-bench-prepare, rke2-kube-bench-assess' \
     'CI-only initial OpenBao deployment: openbao-pki-prepare-plan, openbao-pki-prepare, openbao-pki-request-plan, openbao-pki-request, openbao-pki-install-plan, openbao-pki-install, openbao-pki-test-plan, openbao-pki-test, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
     'Fixed operations: storage-check, storage-apply, openbao-storage-check, openbao-storage-apply, rke2-host-aliases-plan, rke2-host-aliases-apply, rke2-bootstrap-plan, rke2-converge-plan, rke2-bootstrap, rke2-deploy, rke2-deployment-runners-smoke, openbao-status, openbao-restart-plan, openbao-restart, openbao-converge-plan, openbao-deploy, openbao-haproxy-plan, openbao-haproxy-activate, openbao-keepalived-plan, openbao-keepalived-activate, openbao-smoke, openbao-vip-smoke, openbao-haproxy-failover-plan, openbao-haproxy-failover, openbao-haproxy-failover-recover' >&2
 }
@@ -94,6 +95,7 @@ case "$operation" in
   registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
   rke2-host-aliases-plan | rke2-host-aliases-apply) ;;
+  rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
   rke2-deployment-runners-smoke) ;;
   openbao-haproxy-failover-plan | openbao-haproxy-failover | openbao-haproxy-failover-recover) ;;
@@ -103,6 +105,9 @@ esac
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 summary_tool="$repo_root/scripts/platform-config-operation-summary"
+kube_bench_report_tool="$repo_root/scripts/platform-config-kube-bench-report"
+kube_bench_report_dir=
+kube_bench_report_validated=false
 summary_dir=
 summary_events=
 active_pid=
@@ -148,6 +153,7 @@ finish() {
   local cleanup_status=0
   local write_status=0
   local rendered_summary=
+  local report_summary=
   local summary=
 
   trap - EXIT HUP INT TERM
@@ -157,6 +163,22 @@ finish() {
     active_pid=
   fi
   if [[ -n $summary_events && -f $summary_events ]]; then
+    if [[ $operation == rke2-kube-bench-assess && $kube_bench_report_validated == true ]]; then
+      # Collect partial assessment evidence on failure as well as success, before
+      # cleanup and final rendering. The collector emits only sanitized counts/IDs.
+      if report_summary=$(
+        "$kube_bench_report_tool" summarize --directory "$kube_bench_report_dir" \
+          --events "$summary_events" 2>/dev/null
+      ); then
+        :
+      else
+        [[ $status -ne 0 ]] || status=2
+        printf '%s\n' 'platform-config-operation: kube-bench report summarization failed' >&2
+      fi
+      if [[ -n $report_summary ]] && ! printf '%s\n' "$report_summary"; then
+        [[ $status -ne 0 ]] || status=2
+      fi
+    fi
     if rendered_summary=$(
       "$summary_tool" render --input "$summary_events" --status "$status"
     ); then
@@ -277,7 +299,7 @@ if [[ $operation == storage-apply || $operation == openbao-storage-check || $ope
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
 fi
-if [[ $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
+if [[ $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
   "$summary_tool" transport-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" ||
     fail "$operation controller-vars must be transport-only JSON"
@@ -312,13 +334,21 @@ case "$operation" in
   *) [[ -z $plan ]] || fail "--plan is only accepted by edge plan/activation or failover plan/test routes" ;;
 esac
 
+if [[ $operation == rke2-kube-bench-assess ]]; then
+  kube_bench_report_dir=${PLATFORM_CONFIG_KUBE_BENCH_REPORT_DIR:-}
+  [[ -n $kube_bench_report_dir ]] || fail "PLATFORM_CONFIG_KUBE_BENCH_REPORT_DIR is required for assessment"
+  "$kube_bench_report_tool" check-directory --directory "$kube_bench_report_dir" >/dev/null 2>&1 ||
+    fail "kube-bench report directory must be an absolute existing owner-only (0700) empty directory"
+  kube_bench_report_validated=true
+fi
+
 export ANSIBLE_CONFIG="$repo_root/ansible.cfg"
 
 extra_vars=(--extra-vars "@$controller_vars")
 summary_host_args=()
 if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   summary_host_args=(--node "$node")
-elif [[ $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-deployment-runners-smoke ]]; then
+elif [[ $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
   summary_host_args=(--controller-vars "$controller_vars")
   [[ $operation != openbao-pki-* ]] || summary_host_args+=(--node "$node")
 fi
@@ -485,6 +515,26 @@ case "$operation" in
 esac
 
 case "$operation" in
+  rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess)
+    require_phase_evidence inventory
+    ping_group connectivity rke2_cluster
+    require_phase_evidence connectivity
+    if [[ $operation == rke2-kube-bench-assess ]]; then
+      run_playbook kube-bench-assess playbooks/rke2-kube-bench-assess.yml rke2_cluster
+      require_phase_evidence kube-bench-assess
+    else
+      run_playbook kube-bench-prepare-check playbooks/rke2-kube-bench-prepare.yml rke2_cluster --check --diff
+      require_phase_evidence kube-bench-prepare-check
+      if [[ $operation == rke2-kube-bench-prepare ]]; then
+        run_playbook kube-bench-prepare playbooks/rke2-kube-bench-prepare.yml rke2_cluster
+        require_phase_evidence kube-bench-prepare
+        run_playbook kube-bench-prepare-idempotence playbooks/rke2-kube-bench-prepare.yml rke2_cluster
+        require_phase_evidence kube-bench-prepare-idempotence
+        run_playbook kube-bench-prepare-post-check playbooks/rke2-kube-bench-prepare.yml rke2_cluster --check --diff
+        require_phase_evidence kube-bench-prepare-post-check
+      fi
+    fi
+    ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover)
     require_phase_evidence inventory
     ping_group connectivity rke2_cluster

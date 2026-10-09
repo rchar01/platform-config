@@ -1,0 +1,62 @@
+---
+- name: Require a normal invocation for assessment
+  ansible.builtin.assert:
+    that: not ansible_check_mode
+    fail_msg: kube-bench assessment is report-only but requires a non-check invocation.
+
+- name: Validate the empty private controller report directory before scanning
+  platform_kube_bench_report_directory:
+    directory: "{{ lookup('ansible.builtin.env', 'PLATFORM_CONFIG_KUBE_BENCH_REPORT_DIR') }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  no_log: true
+
+- name: Run the bounded native assessment without logging raw findings
+  platform_rke2_kube_bench:
+    operation: assess
+    archive_url: "{{ rke2_kube_bench_archive_url }}"
+    node: "{{ inventory_hostname }}"
+    node_role: "{{ 'server' if inventory_hostname in groups['rke2_servers'] else 'agent' }}"
+    policies: "{{ inventory_hostname == groups['rke2_servers'][0] }}"
+  register: rke2_kube_bench_scan
+  failed_when: false
+  ignore_unreachable: true
+  no_log: true
+
+- name: Publish a private per-node report including execution errors
+  ansible.builtin.copy:
+    dest: "{{ lookup('ansible.builtin.env', 'PLATFORM_CONFIG_KUBE_BENCH_REPORT_DIR') }}/{{ inventory_hostname }}.json"
+    mode: "0600"
+    force: false
+    content: >-
+      {{ rke2_kube_bench_scan.report | default({
+        'schema': 1,
+        'node': inventory_hostname,
+        'role': ('server' if inventory_hostname in groups['rke2_servers'] else 'agent'),
+        'scanner_version': '0.16.0',
+        'benchmark': 'rke2-cis-1.9',
+        'archive_sha256': '82dbc7e598740dc9344d41f8ad0b8210d57c4c00bdb2c5f1d8a69a2b98baddcf',
+        'not_assessed': ([
+          {'test_number': '5.1.1', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.1.3', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.1.5', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.1.6', 'reason': 'Cluster policy API inspection not performed.'}
+        ] if inventory_hostname == groups['rke2_servers'][0] else []),
+        'execution_status': 'error',
+        'error': 'Node assessment did not produce a complete validated report.'
+      }) | to_nice_json }}
+  delegate_to: localhost
+  become: false
+  register: rke2_kube_bench_publication
+  no_log: true
+  diff: false
+
+- name: Require a complete validated report from every node
+  ansible.builtin.assert:
+    that:
+      - rke2_kube_bench_scan.report is defined
+      - rke2_kube_bench_scan.report.execution_status | default('error') == 'complete'
+      - rke2_kube_bench_publication is changed
+    fail_msg: Node assessment failed; review the private report artifacts.
+    quiet: true

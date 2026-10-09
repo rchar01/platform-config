@@ -104,6 +104,12 @@ OPERATIONS = {
         "inventory", "connectivity", "registry-preflight", "registry-smoke", "registry-smoke-post-check",
     ),
     "rke2-host-aliases-plan": ("inventory", "connectivity", "host-aliases-check"),
+    "rke2-kube-bench-prepare-plan": ("inventory", "connectivity", "kube-bench-prepare-check"),
+    "rke2-kube-bench-prepare": (
+        "inventory", "connectivity", "kube-bench-prepare-check", "kube-bench-prepare",
+        "kube-bench-prepare-idempotence", "kube-bench-prepare-post-check",
+    ),
+    "rke2-kube-bench-assess": ("inventory", "connectivity", "kube-bench-assess"),
     "rke2-ingress-none-plan": ("inventory", "connectivity", "ingress-none-plan"),
     "rke2-ingress-none-status": ("inventory", "connectivity", "ingress-none-status"),
     "rke2-ingress-none-apply": ("inventory", "connectivity", "ingress-none-apply", "ingress-none-post-check"),
@@ -228,6 +234,7 @@ FAILOVER_RESULTS = {
 }
 FAILOVER_TIMES = {"failover_elapsed_seconds", "transaction_elapsed_seconds"}
 ALIAS_OPERATIONS = frozenset({"rke2-host-aliases-plan", "rke2-host-aliases-apply"})
+KUBE_BENCH_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-kube-bench-"))
 INGRESS_NONE_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-ingress-none-"))
 REGISTRY_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("registry-"))
 OPENBAO_PREPARATION_OPERATIONS = frozenset({
@@ -239,7 +246,7 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
@@ -269,6 +276,8 @@ UNCHANGED_PHASES = frozenset(
         "failover-plan",
         "host-aliases-post-check",
         "host-aliases-verify",
+        "kube-bench-prepare-idempotence",
+        "kube-bench-prepare-post-check",
         "ingress-none-plan",
         "ingress-none-status",
         "ingress-none-post-check",
@@ -888,6 +897,8 @@ def parse_records(path: Path) -> tuple[str, tuple[str, ...], dict[str, str], lis
             allowed_roles = {"registry", "registry-client"}
         if operation in OPENBAO_PROBE_CA_OPERATIONS:
             allowed_roles = {"openbao-probe"}
+        if operation in KUBE_BENCH_OPERATIONS:
+            allowed_roles = {"server", "agent"}
         if role not in allowed_roles or host in hosts:
             raise SummaryError
         hosts[host] = role
@@ -1059,7 +1070,7 @@ def command_render(args: argparse.Namespace) -> int:
                     if (
                         recap["failures"] > 0
                         or recap["unreachable"] > 0
-                        or (operation in ALIAS_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
+                        or (operation in ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)
@@ -1105,6 +1116,7 @@ def command_render(args: argparse.Namespace) -> int:
         and (operation not in OPENBAO_OPERATIONS or len(hosts) == (1 if operation in OPENBAO_PKI_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS else 3))
         and (operation != "storage-apply" or len(hosts) == 1)
         and (operation not in OPENBAO_STORAGE_OPERATIONS or len(hosts) == 1)
+        and (operation not in KUBE_BENCH_OPERATIONS or "server" in hosts.values())
         and (not any(phase.startswith("rke2-deployment-runners-") for phase in phases)
              or "server" in hosts.values())
         and all(role != "N/A" for role in hosts.values())

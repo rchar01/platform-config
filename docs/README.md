@@ -90,6 +90,8 @@ and other secrets belong outside Git.
   image, and chart sources; dynamic fetch boundaries; and mirror requirements.
 - [RKE2 Host Aliases](rke2-host-aliases.md): Whole-cluster aliases-only preparation,
   all-node guards, zero-change post-check, and node NSS verification.
+- [RKE2 Kube-Bench](rke2-kube-bench.md): Pinned node-native preparation and manual
+  report-only cluster assessment, private artifacts and explicit coverage limits.
 - [RKE2 Without Platform Ingress](rke2-ingress-none.md): Fresh `none` installation
   and fixed existing-Traefik removal, status and forward recovery.
 - [RKE2 Storage Check and Apply](storage-check.md): Single-node storage plans,
