@@ -133,6 +133,11 @@ address; duplicate names, conflicting entries, and Kubernetes, reverse or
 localhost namespace overrides are rejected. Select the same list and cluster
 domain on every cluster member. Keep node aliases for host/containerd access.
 
+For an external OpenBao service, declare its reviewed service hostname and address
+in private cluster inventory when using static DNS. This provides Pod name
+resolution only; the secret-integration controller still needs separately
+configured CA trust, network access and OpenBao authentication.
+
 This optional configuration is qualified for **RKE2 `v1.35.5+rke2r2` and its
 bundled `rke2-coredns` chart `1.45.212`**, using standard data paths and active
 services. Other versions require review of the packaged chart contract. The
