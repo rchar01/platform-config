@@ -113,20 +113,53 @@ previous startup. The source watcher then reconciles those files. This can also
 make an existing `createNamespace: false` source field explicit in a live object
 that previously omitted it.
 
-The initial migration authenticates current preserved-object and source hashes;
-it does not predict all such startup rewrites. A ready plan can therefore stop
-after the first restart with `preserved-resource-drift` or subsequent
-`manifest-drift`. This was observed with later-added deployment-Runner charts.
-Qualification required a separately reviewed restoration of exactly the affected
-source/live definitions to their original journal hashes, followed by the
-unchanged forward-recovery route. It was not an unattended apply success.
+The original migration authenticated current hashes without detecting those
+pending rewrites. A ready plan stopped after the first restart with
+`preserved-resource-drift`. That run required separately reviewed restoration of
+the affected Runner source/live definitions to their original journal hashes,
+followed by the unchanged forward-recovery route.
 
-Before using this migration on another cluster, qualify its custom HelmChart
-restart behavior. Automatic admission of these rewrites requires further
-preflight hardening. If interrupted, retain the original journals and helper
-pins, compare the exact changes, and review recovery independently. Do not
-discard `spec.set` broadly, rebase preserved hashes, or retry ordinary
-convergence to bypass the preservation gate.
+Fresh plan and apply now run an additional **read-only, all-server startup guard
+before any journal or configuration write**. It uses the existing observations:
+
+- Unrelated local HelmCharts must be direct, single-document sources. List-shaped
+  manifests and multi-document chart files are outside this admission contract.
+- Every source field must agree with the live object after the existing narrow
+  normalization. In particular, explicit source `createNamespace: false` requires
+  an actual live boolean false. Additional API-defaulted live fields remain bound
+  by the original complete preservation hashes.
+- Injection-enabled `.yaml`/`.yml` charts must already contain the exact string
+  globals for the pinned native IPv4 defaults: cluster CIDR `10.42.0.0/16`, service
+  CIDR `10.43.0.0/16`, DNS `10.43.0.10`, domain `cluster.local`, data directory
+  `/var/lib/rancher/rke2`, Prime false and empty default registry. The IPv6 CIDR
+  and two registry globals may be absent or empty strings. Merely having all
+  global keys is insufficient; conflicting values and wrong types are rejected.
+- When any preserved chart is injection-enabled, every server must use the
+  ordinary rendered configuration fields plus, optionally, those exact scalar
+  defaults and boolean `prime: false` / `disable-agent: false`. Each `node-ip`
+  must match its canonical inventory IPv4. Additional or appended configuration
+  keys, non-default networks, domains and registries are rejected rather than
+  reproducing native flag/default resolution.
+- The canonical annotation `rke2.cattle.io/inject-cluster-config: "false"` opts a
+  chart out of injection comparison; source/live comparison still applies. Only
+  absent, `"true"` and `"false"` annotation values are admitted. Native injection
+  does not scan `.json` sources; those still require source/live agreement.
+- Injectable sources must not contain ownership or kubectl-prefixed metadata
+  that native export removes but the existing preservation hashes retain.
+  The intended ingress-global change remains the sole ignored chart-value delta.
+
+Failures report a bounded reason and host/chart or source identity, without chart
+contents. Resolve rejected inputs through separately reviewed preparation; the
+guard does not rewrite sources, add opt-outs, restart nodes, or rebase hashes.
+Its fixed input contract follows the pinned
+[RKE2 injector](https://github.com/rancher/rke2/blob/a779b949d9a7987fc51e7c71c146db4160d0e3bf/pkg/bootstrap/bootstrap.go)
+and [K3s defaults](https://github.com/k3s-io/k3s/blob/7632c79a8a39/pkg/cli/server/server.go).
+
+Status remains observational. Retained recovery and completed replay use their
+original bindings; the three journal-bound helpers are byte-identical. If an
+operation is interrupted, retain its journals and pins and review recovery
+independently. This guard qualifies a bounded injection/source-replay case, not
+all possible native package or controller changes at restart.
 
 ## Fixed CI Operations
 

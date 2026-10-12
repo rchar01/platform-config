@@ -19,6 +19,13 @@
       register: rke2_ingress_none_decision
       no_log: true
 
+    - name: Reject unqualified HelmChart startup changes before a fresh migration
+      platform_rke2_ingress_none_startup:
+        mode: "{{ rke2_ingress_none_mode }}"
+      when:
+        - rke2_ingress_none_mode in ['plan', 'apply']
+        - rke2_ingress_none_decision.status == 'ready'
+
     - name: Report read-only migration state without exposing target evidence
       ansible.builtin.debug:
         msg:

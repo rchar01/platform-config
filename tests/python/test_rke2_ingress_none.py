@@ -25,6 +25,14 @@ HOSTS = ["server1", "server2", "server3", "agent1"]
 SERVERS = HOSTS[:3]
 GROUPS = {"rke2_cluster": HOSTS, "rke2_servers": SERVERS, "rke2_agents": HOSTS[3:]}
 HELPERS = {"target": "a" * 64, "validator": "b" * 64}
+# Native default IPv4 startup values, independently represented as observed YAML
+# strings. The three empty globals may be absent in native exported documents.
+NATIVE_GLOBALS = {
+    "global.clusterCIDR": "10.42.0.0/16", "global.clusterCIDRv4": "10.42.0.0/16",
+    "global.clusterDNS": "10.43.0.10", "global.clusterDomain": "cluster.local",
+    "global.rke2DataDir": "/var/lib/rancher/rke2", "global.serviceCIDR": "10.43.0.0/16",
+    "global.prime.enabled": "false", "global.systemDefaultIngressClass": "traefik",
+}
 
 
 def obj(kind, name, spec=None, namespace="", **kwargs):
@@ -125,6 +133,7 @@ def example():
     nodes = [obj("Node", host, status={"nodeInfo": {"kubeletVersion": v.VERSION}, "conditions": [{"type": "Ready", "status": "True"}]}) for host in HOSTS]
     other = [obj("Namespace", "kube-system"), obj("HelmChart", "application", {"chart": "https://example.test/application.tgz", "set": {"global.systemDefaultIngressClass": "traefik"}}, "kube-system"),
              obj("Deployment", "application", {"replicas": 1, "template": {"spec": {"containers": [{"name": "app", "image": "example.test/app:1"}]}}}, "default")]
+    other[1]["metadata"]["annotations"] = {"rke2.cattle.io/inject-cluster-config": "false"}
     snapshot = {"objects": [*native, *crds, *charts, *addons, hcc, *nodes, *other],
                 "custom_resources": {value["metadata"]["name"]: [] for value in crds},
                 "releases": [stored_release("rke2-traefik", native), stored_release("rke2-traefik-crd", crds)],
@@ -188,6 +197,178 @@ def test_valid_plan_and_native_manifest_contract(evidence):
     assert len(decision["baseline"]["removed"]) == len(v.TRAEFIK_CRDS) + 10
     assert len(decision["baseline"]["releases"]) == 2
     assert evidence[2][SERVERS[0]]["record"] is None
+
+
+@pytest.fixture
+def startup_guard():
+    spec = importlib.util.spec_from_file_location("ingress_none_startup", ROOT / "plugins/action/platform_rke2_ingress_none_startup.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def application_sources(evidence, values=None, policy="false", source_change=None, live_change=None):
+    for host in SERVERS:
+        observation = evidence[2][host]
+        chart = next(value for value in observation["cluster"]["objects"] if value["kind"] == "HelmChart" and value["metadata"]["name"] == "application")
+        if values is not None:
+            chart["spec"]["set"] = copy.deepcopy(values)
+        if policy == "absent":
+            chart["metadata"].pop("annotations", None)
+        else:
+            chart["metadata"].setdefault("annotations", {})["rke2.cattle.io/inject-cluster-config"] = policy
+        source = copy.deepcopy(chart)
+        if live_change:
+            live_change(chart)
+        if source_change:
+            source_change(source)
+        observation["manifests"]["application.yaml"] = yaml.safe_dump(source)
+
+
+def test_startup_guard_keeps_original_helper_bindings():
+    pins = {
+        "roles/rke2/files/ingress_none_target.py": "9409bc5d0348293b62a27edb3705fa6f3868e4fc4558aa8422af366861013bc9",
+        "plugins/module_utils/platform_rke2_ingress_none.py": "d2e6ffe30de1b53d1b9280eccc6b9846af074c5022bb5f8290979026e2c80ccd",
+        "plugins/action/platform_rke2_ingress_none.py": "ba31ca12241741788816faf6e8437852c420348f748ea455378fe566b4f7632d",
+    }
+    assert {path: v.sha((ROOT / path).read_bytes()) for path in pins} == pins
+
+
+@pytest.mark.parametrize("policy", ["false", "true", "absent"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_startup_guard_qualified_sources_are_readonly(evidence, startup_guard, policy, empty):
+    values = dict(NATIVE_GLOBALS, **{"application.flag": True})
+    if empty:
+        values.update({"global.clusterCIDRv6": "", "global.systemDefaultRegistry": "", "global.cattle.systemDefaultRegistry": ""})
+    application_sources(evidence, values, policy, source_change=lambda chart: chart["spec"].update(createNamespace=False),
+                        live_change=lambda chart: chart["spec"].update(createNamespace=False, driver="secret", failurePolicy="reinstall"))
+    assert preflight(evidence)["status"] == "ready"
+    before = copy.deepcopy(evidence)
+    startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+    assert evidence == before
+
+
+@pytest.mark.parametrize("key,value", [
+    ("global.clusterCIDR", "10.99.0.0/16"), ("global.clusterCIDRv4", "10.99.0.0/16"),
+    ("global.clusterCIDRv6", "fd00::/56"), ("global.clusterDNS", "10.43.0.11"),
+    ("global.clusterDomain", "other.test"), ("global.rke2DataDir", "/other"),
+    ("global.serviceCIDR", "10.99.0.0/16"), ("global.prime.enabled", "true"),
+    ("global.systemDefaultRegistry", "registry.example.test"), ("global.cattle.systemDefaultRegistry", "registry.example.test"),
+    ("global.prime.enabled", False), ("global.clusterCIDRv6", None), ("global.clusterDNS", 0),
+])
+def test_startup_guard_rejects_present_but_wrong_globals(evidence, startup_guard, key, value):
+    application_sources(evidence, {**NATIVE_GLOBALS, key: value}, "absent")
+    assert preflight(evidence)["status"] == "ready"
+    with pytest.raises(startup_guard.Rejected, match="unqualified-chart-globals"):
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+@pytest.mark.parametrize("policy", [None, False, "False", "0", "no", ""])
+def test_startup_guard_requires_canonical_injection_policy(evidence, startup_guard, policy):
+    application_sources(evidence, NATIVE_GLOBALS, policy)
+    with pytest.raises(startup_guard.Rejected, match="unqualified-injection-policy"):
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+@pytest.mark.parametrize("extra", [
+    {"prime": True}, {"prime": "false"}, {"cluster-cidr": "10.99.0.0/16"},
+    {"cluster-cidr": ["10.42.0.0/16"]}, {"cluster-cidr+": "10.42.0.0/16"},
+    {"cluster-dns": None}, {"system-default-registry": "registry.example.test"},
+    {"node-ip+": "2001:db8::1"}, {"d": "/other"}, {"unqualified-flag": False},
+])
+def test_startup_guard_rejects_unresolved_config_on_last_peer(evidence, startup_guard, extra):
+    application_sources(evidence, NATIVE_GLOBALS, "absent")
+    for collection, key in ((evidence[1], "config"), (evidence[2], "config")):
+        collection[SERVERS[-1]][key] += yaml.safe_dump(extra)
+    assert preflight(evidence)["status"] == "ready"
+    with pytest.raises(startup_guard.Rejected, match="unqualified-chart-startup-config") as error:
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+    assert error.value.host == SERVERS[-1]
+
+
+def test_startup_guard_accepts_exact_explicit_defaults(evidence, startup_guard):
+    application_sources(evidence, NATIVE_GLOBALS, "absent")
+    extra = {"cluster-cidr": "10.42.0.0/16", "service-cidr": "10.43.0.0/16", "cluster-dns": "10.43.0.10",
+             "cluster-domain": "cluster.local", "system-default-registry": "", "prime": False, "disable-agent": False}
+    evidence[1][SERVERS[-1]]["config"] += yaml.safe_dump(extra)
+    evidence[2][SERVERS[-1]]["config"] += yaml.safe_dump(extra)
+    assert preflight(evidence)["status"] == "ready"
+    startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+@pytest.mark.parametrize("change", [
+    lambda chart: chart["spec"].update(createNamespace=False),
+    lambda chart: chart["spec"].update(createNamespace=0),
+    lambda chart: chart["spec"].update(createNamespace=None),
+    lambda chart: chart["spec"].update(chart="https://different.example.test/chart.tgz"),
+    lambda chart: chart["metadata"]["annotations"].update(extra="source-only"),
+])
+def test_startup_guard_opt_out_still_requires_source_live_agreement(evidence, startup_guard, change):
+    application_sources(evidence, source_change=change)
+    assert preflight(evidence)["status"] == "ready"
+    with pytest.raises(startup_guard.Rejected, match="chart-source-live-mismatch"):
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+def test_startup_guard_rejects_false_versus_zero(evidence, startup_guard):
+    application_sources(evidence, source_change=lambda chart: chart["spec"].update(createNamespace=False),
+                        live_change=lambda chart: chart["spec"].update(createNamespace=0))
+    with pytest.raises(startup_guard.Rejected, match="chart-source-live-mismatch"):
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+def test_startup_guard_does_not_inject_json_or_opted_out_sources(evidence, startup_guard):
+    application_sources(evidence, policy="absent")
+    for host in SERVERS:
+        files = evidence[2][host]["manifests"]
+        files["application.json"] = json.dumps(yaml.safe_load(files.pop("application.yaml")))
+    assert preflight(evidence)["status"] == "ready"
+    startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+    application_sources(evidence)
+    for host in SERVERS:
+        evidence[2][host]["manifests"].pop("application.json")
+    startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+@pytest.mark.parametrize("kind", ["List", "HelmChartList", "ConfigMap"])
+def test_startup_guard_rejects_list_shaped_sources(evidence, startup_guard, kind):
+    chart = obj("HelmChart", "nested-application", {"chart": "https://example.test/nested.tgz"}, "kube-system")
+    evidence[2][SERVERS[-1]]["manifests"]["nested.yaml"] = yaml.safe_dump({"apiVersion": "v1", "kind": kind, "items": [chart]})
+    assert preflight(evidence)["status"] == "ready"
+    with pytest.raises(startup_guard.Rejected, match="unqualified-list-manifest"):
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+@pytest.mark.parametrize("field,value", [
+    ("ownerReferences", [{"kind": "ConfigMap", "apiVersion": "v1", "name": "parent", "uid": "parent"}]),
+    ("labels", {"kubectl.kubernetes.io/exported": "true"}),
+    ("annotations", {"kubectl.kubernetes.io/exported": "true"}),
+])
+def test_startup_guard_rejects_native_export_metadata_loss(evidence, startup_guard, field, value):
+    def change(chart):
+        chart["metadata"][field] = value
+    application_sources(evidence, NATIVE_GLOBALS, "absent", source_change=change, live_change=change)
+    assert preflight(evidence)["status"] == "ready"
+    with pytest.raises(startup_guard.Rejected, match="unqualified-chart-export"):
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+def test_startup_guard_allows_export_changes_already_excluded_from_baseline(evidence, startup_guard):
+    def change(chart):
+        chart["metadata"].setdefault("annotations", {})["kubectl.kubernetes.io/last-applied-configuration"] = "{}"
+    application_sources(evidence, NATIVE_GLOBALS, "absent", source_change=change, live_change=change)
+    assert preflight(evidence)["status"] == "ready"
+    startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
+
+
+def test_startup_guard_rejects_shared_chart_files(evidence, startup_guard):
+    application_sources(evidence, NATIVE_GLOBALS, "absent")
+    evidence[2][SERVERS[-1]]["manifests"]["application.yaml"] += "---\n" + yaml.safe_dump(
+        obj("ConfigMap", "other", namespace="default", data={"key": "value"}))
+    assert preflight(evidence)["status"] == "ready"
+    with pytest.raises(startup_guard.Rejected, match="unqualified-chart-source"):
+        startup_guard.check(evidence[2], v.inventory(GROUPS, evidence[0], HOSTS))
 
 
 @pytest.mark.parametrize("style", ["absolute-title", "bare-title", "absolute-argv", "bare-argv"])
@@ -705,6 +886,7 @@ def scenario(isolated_test_dir, namespace_root_runner):
         if subdir.endswith("action"):
             text = text.replace("range(36)", "range(3)").replace("attempt == 35", "attempt == 2").replace("time.sleep(5)", "time.sleep(0)")
         (root / subdir / "platform_rke2_ingress_none.py").write_text(text)
+    shutil.copy(ROOT / "plugins/action/platform_rke2_ingress_none_startup.py", root / "plugins/action")
     shutil.copy(ROOT / "roles/rke2/files/ingress_none_target.py", root / "roles/rke2/files/ingress_none_target.py")
     for directory, pattern in (("playbooks", "rke2-ingress-none-*.yml"), ("migrations", "2026-10-rke2-traefik-to-none*.yml")):
         for path in (ROOT / directory).glob(pattern):
@@ -738,7 +920,7 @@ def scenario(isolated_test_dir, namespace_root_runner):
     # /proc reads and native systemctl/kubectl/RKE2 process I/O. Journals, atomic
     # publication, mode checks and every production controller validator are real.
     module = r'''
-import builtins, copy, io, json, os, pathlib, sys, types
+import builtins, copy, io, json, os, pathlib, sys, types, yaml
 from ansible.module_utils.basic import AnsibleModule
 ROOT = pathlib.Path(ROOT_LITERAL)
 module = AnsibleModule(argument_spec={'argv': {'type':'list','elements':'str'}, 'stdin': {'type':'str'}, 'stdin_add_newline': {'type':'bool'}, 'expand_argument_vars': {'type':'bool'}}, supports_check_mode=True)
@@ -775,6 +957,34 @@ def call(argv, data=None, timeout=30, optional=False):
         state['hosts'][host]['service'].update(ActiveState='active', InvocationID='after-'+host)
         for name in ('rke2-traefik.yaml', 'rke2-traefik-crd.yaml'):
             (target / 'var/lib/rancher/rke2/server/manifests' / name).unlink(missing_ok=True)
+        # Model the observed native startup rewrite and forced source replay,
+        # including explicit false. This must not be a no-op I/O double.
+        for manifest in (target / 'var/lib/rancher/rke2/server/manifests').rglob('*'):
+            if manifest.suffix not in ('.yaml', '.yml', '.json'):
+                continue
+            docs = list(yaml.safe_load_all(manifest.read_text()))
+            changed = False
+            for chart in docs:
+                if chart.get('kind') != 'HelmChart':
+                    continue
+                if manifest.suffix != '.json' and chart['metadata'].get('annotations', {}).get('rke2.cattle.io/inject-cluster-config') != 'false':
+                    values = chart['spec'].setdefault('set', {})
+                    for key, value in dict(NATIVE_GLOBALS_LITERAL, **{'global.systemDefaultIngressClass': 'none'}).items():
+                        if values.get(key, '') != value:
+                            values[key] = value
+                            changed = True
+                for actual in state['cluster']['objects']:
+                    if (actual['kind'], actual['metadata'].get('namespace'), actual['metadata']['name']) == (chart['kind'], chart['metadata'].get('namespace'), chart['metadata']['name']):
+                        actual['spec'].update(copy.deepcopy(chart['spec']))
+            if changed:
+                for chart in docs:
+                    chart['metadata'].pop('ownerReferences', None)
+                    for field in ('labels', 'annotations'):
+                        values = chart['metadata'].get(field, {})
+                        for key in list(values):
+                            if key.startswith('kubectl.kubernetes.io/'):
+                                values.pop(key)
+                manifest.write_text(yaml.safe_dump_all(docs))
         if not state.get('masked_uninstall'):
             record = json.loads((target / 'var/lib/platform-config/migrations/2026-10-rke2-traefik-to-none.json').read_text())
             state['cluster']['objects'] = [value for value in state['cluster']['objects'] if '/'.join((value['kind'], value['metadata'].get('namespace',''), value['metadata']['name'])) not in record['baseline']['removed']]
@@ -870,7 +1080,7 @@ except Exception as error:
     with (ROOT / 'io-errors').open('a') as stream:
         stream.write(repr(error)+'\n')
     module.exit_json(changed=False, rc=1, stdout=json.dumps({'error': str(error)}))
-'''.replace("ROOT_LITERAL", repr(str(root)))
+'''.replace("ROOT_LITERAL", repr(str(root))).replace("NATIVE_GLOBALS_LITERAL", repr(NATIVE_GLOBALS))
     (root / "library/command.py").write_text(module)
 
     def run(mode="plan", check=False, limit="rke2_cluster", ci=True, restart_only=False):
@@ -880,8 +1090,9 @@ except Exception as error:
             # Exercise the real preflight/staging and exactly one shipped restart
             # chain. Broader rollout/cleanup is covered by its existing tests.
             play = yaml.safe_load((root / "playbooks/rke2-ingress-none-common.yml").read_text())[0]
-            stage = play['tasks'][4]['block'][:2]
-            play['tasks'] = play['tasks'][:3] + stage + [{
+            boundary = next(index for index, task in enumerate(play['tasks']) if 'block' in task)
+            stage = play['tasks'][boundary]['block'][:2]
+            play['tasks'] = play['tasks'][:boundary] + stage + [{
                 'ansible.builtin.import_tasks': '../roles/rke2/tasks/ingress_none_restart.yml',
             }]
             play['vars'] = {'rke2_ingress_none_mode': mode, 'rke2_ingress_none_restart_host': SERVERS[0]}
@@ -999,6 +1210,61 @@ def test_real_apply_replay_and_completed_check_status(scenario):
     assert "changed=0" in run("verify").assert_success().stdout
 
 
+def test_real_startup_guard_accepts_qualified_native_rewrites(scenario):
+    run, root, state_path = scenario
+    evidence = example()
+    application_sources(evidence, NATIVE_GLOBALS, "absent")
+    update_state(state_path, cluster=evidence[2][SERVERS[0]]["cluster"])
+    for host in SERVERS:
+        source = root / "targets" / host / "var/lib/rancher/rke2/server/manifests/application.yaml"
+        source.write_text(evidence[2][host]["manifests"]["application.yaml"])
+    run("apply").assert_success()
+    for host in SERVERS:
+        source = root / "targets" / host / "var/lib/rancher/rke2/server/manifests/application.yaml"
+        assert yaml.safe_load(source.read_text())["spec"]["set"]["global.systemDefaultIngressClass"] == "none"
+        assert json.loads(journal(root, host).read_text())["stage"] == "complete"
+
+
+def test_real_startup_guard_preserves_pre_guard_recovery_and_replay(scenario):
+    run, root, state_path = scenario
+    evidence = example()
+    # Historical records intentionally contain a state the fresh guard rejects.
+    application_sources(evidence, policy="absent")
+    decision = pending(evidence, "restarted")
+    uninstall(evidence, decision)
+    helpers = {"target": v.sha((root / "roles/rke2/files/ingress_none_target.py").read_bytes()),
+               "validator": v.sha((root / "plugins/module_utils/platform_rke2_ingress_none.py").read_bytes()),
+               "action": v.sha((root / "plugins/action/platform_rke2_ingress_none.py").read_bytes())}
+    for host in SERVERS:
+        observation = evidence[2][host]
+        observation["record"]["helpers"] = helpers
+        observation["service"]["InvocationID"] = "after-" + host
+        record = journal(root, host)
+        record.parent.mkdir(parents=True, mode=0o700)
+        record.write_text(json.dumps(observation["record"]))
+        record.chmod(0o600)
+        (root / "targets" / host / "etc/rancher/rke2/config.yaml").write_text(evidence[1][host]["config"])
+        manifests = root / "targets" / host / "var/lib/rancher/rke2/server/manifests"
+        for name in ("rke2-traefik.yaml", "rke2-traefik-crd.yaml"):
+            (manifests / name).unlink()
+        (manifests / "application.yaml").write_text(observation["manifests"]["application.yaml"])
+    state = json.loads(state_path.read_text())
+    for host in SERVERS:
+        state["hosts"][host]["service"] = evidence[2][host]["service"]
+    update_state(state_path, hosts=state["hosts"], cluster=evidence[2][SERVERS[0]]["cluster"])
+    run("recover").assert_success()
+    assert json.loads(state_path.read_text())["events"] == ["delete:HelmChartConfig", "delete:Addon"]
+    for host in SERVERS:
+        expected = dict(evidence[2][host]["record"], stage="complete")
+        assert json.loads(journal(root, host).read_text()) == expected
+    before = {str(path): (path.read_bytes(), path.stat().st_mtime_ns)
+              for path in (root / "targets").rglob("*") if path.is_file()}
+    for mode in ("plan", "apply", "status", "verify"):
+        assert "changed=0" in run(mode, check=mode in ("plan", "status", "verify")).assert_success().stdout
+    assert before == {str(path): (path.read_bytes(), path.stat().st_mtime_ns)
+                      for path in (root / "targets").rglob("*") if path.is_file()}
+
+
 def test_real_restart_failure_status_and_forward_recovery(scenario):
     run, root, state = scenario
     update_state(state, fail_restart=SERVERS[0])
@@ -1029,6 +1295,45 @@ def test_real_late_server_failure_barrier_and_ci_guards(scenario):
     run("apply").assert_failure()
     assert not any(journal(root, host).exists() for host in HOSTS)
     assert json.loads(state.read_text())["events"] == []
+
+
+@pytest.mark.parametrize("hazard,reason", [
+    ("injection", "unqualified-chart-globals"),
+    ("source-default", "chart-source-live-mismatch"),
+    ("list", "unqualified-list-manifest"),
+    ("export", "unqualified-chart-export"),
+    ("shared-file", "unqualified-chart-source"),
+])
+def test_real_late_chart_guard_precedes_all_writes(scenario, hazard, reason):
+    run, root, state_path = scenario
+    chart = obj("HelmChart", "late-application", {"chart": "https://example.test/late.tgz"}, "kube-system")
+    if hazard == "source-default":
+        chart["metadata"]["annotations"] = {"rke2.cattle.io/inject-cluster-config": "false"}
+    if hazard in ("export", "shared-file"):
+        chart["spec"]["set"] = dict(NATIVE_GLOBALS)
+    if hazard == "export":
+        chart["metadata"]["labels"] = {"kubectl.kubernetes.io/exported": "true"}
+    state = json.loads(state_path.read_text())
+    state["cluster"]["objects"].append(copy.deepcopy(chart))
+    update_state(state_path, cluster=state["cluster"])
+    if hazard == "source-default":
+        chart["spec"]["createNamespace"] = False
+    if hazard == "list":
+        chart = {"apiVersion": "v1", "kind": "List", "items": [chart]}
+    source = root / "targets/server3/var/lib/rancher/rke2/server/manifests/late-application.yaml"
+    source.write_text(yaml.safe_dump(chart))
+    if hazard == "shared-file":
+        source.write_text(source.read_text() + "---\n" + yaml.safe_dump(obj("ConfigMap", "other", namespace="default")))
+    source.chmod(0o644)
+    before = {str(path): (path.read_bytes(), path.stat().st_mtime_ns)
+              for path in (root / "targets").rglob("*") if path.is_file()}
+    for mode, check in (("plan", False), ("plan", True), ("apply", False)):
+        result = run(mode, check=check).assert_failure()
+        assert reason in result.stdout and "late-application" in result.stdout
+        assert before == {str(path): (path.read_bytes(), path.stat().st_mtime_ns)
+                          for path in (root / "targets").rglob("*") if path.is_file()}
+        assert not any(journal(root, host).exists() for host in HOSTS)
+        assert json.loads(state_path.read_text())["events"] == []
 
 
 def test_real_failed_inspection_is_not_absence(scenario):
