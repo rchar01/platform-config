@@ -104,25 +104,29 @@
       - _dr.helper_image is match('^docker\.io/gitlab/gitlab-runner-helper:x86_64-v18\.11\.3@sha256:[0-9a-f]{64}\Z')
       - _dr.job_image is string
       - _dr.job_image is match('^[a-z0-9][a-z0-9.-]*(?::[1-9][0-9]{0,4})?/[a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z')
+      - _dr.apps_additional_job_images | type_debug == 'list'
       - _dr.platform_additional_job_images | type_debug == 'list'
       - _dr.egress | type_debug == 'list'
       - _dr.egress | length > 0
     fail_msg: Require chart 0.88.3, pinned Runner 18.11.3 images, a reviewed digest tool image with kubectl/sh/git, and explicit IPv4 TCP egress.
 
-- name: Validate additional platform job image references
+- name: Validate additional job image references
   ansible.builtin.assert:
     that:
       - item is string
       - item is match('^[a-z0-9][a-z0-9.-]*(?::[1-9][0-9]{0,4})?/[a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z')
       - item != _dr.job_image
-    fail_msg: Additional platform job images must be exact digest references distinct from the default job image.
-  loop: "{{ _dr.platform_additional_job_images }}"
+    fail_msg: Additional job images must be exact digest references distinct from the default job image.
+  loop: "{{ _dr.apps_additional_job_images + _dr.platform_additional_job_images }}"
 
-- name: Require unique additional platform job images
+- name: Require unique additional job images per profile
+  vars:
+    _dr_additional_images: "{{ _dr[item ~ '_additional_job_images'] }}"
   ansible.builtin.assert:
     that: >-
-      _dr.platform_additional_job_images | unique(case_sensitive=true) | length
-      == _dr.platform_additional_job_images | length
+      _dr_additional_images | unique(case_sensitive=true) | length
+      == _dr_additional_images | length
+  loop: [apps, platform]
 
 - name: Validate exact IPv4 egress schema
   ansible.builtin.assert:

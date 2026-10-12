@@ -12,14 +12,18 @@ from pathlib import Path
 import pytest
 import yaml
 
-from test_rke2_gitlab_deployment_runners import EXTRA_IMAGES, PREFIX, ROLE, image_allowlists, variables
+from test_rke2_gitlab_deployment_runners import (
+    APPS_EXTRA_IMAGES, EXTRA_IMAGES, PREFIX, ROLE, image_allowlists, variables,
+)
 
 
 @pytest.mark.parametrize('profile', ['apps', 'platform'])
 @pytest.mark.parametrize('pull_policy', ['always', 'if-not-present'])
-@pytest.mark.parametrize('additional_images', [[], EXTRA_IMAGES], ids=['default-image', 'platform-extra'])
+@pytest.mark.parametrize('apps_images,platform_images', [([], []), ([], EXTRA_IMAGES),
+                                                       (APPS_EXTRA_IMAGES, []), (APPS_EXTRA_IMAGES, EXTRA_IMAGES)],
+                         ids=['default-image', 'platform-extra', 'apps-extra', 'both-profiles'])
 def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_dir, command_runner, profile,
-                                                    pull_policy, additional_images):
+                                                    pull_policy, apps_images, platform_images):
     helm = os.environ.get('PLATFORM_CONFIG_TEST_HELM')
     chart = os.environ.get('PLATFORM_CONFIG_TEST_GITLAB_RUNNER_CHART')
     if not helm and not chart:
@@ -36,7 +40,8 @@ def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_d
     defaults = yaml.safe_load((role / 'defaults/main.yml').read_text())
     config = variables(root)
     config[PREFIX + 'pull_policy'] = pull_policy
-    config[PREFIX + 'platform_additional_job_images'] = additional_images
+    config[PREFIX + 'apps_additional_job_images'] = apps_images
+    config[PREFIX + 'platform_additional_job_images'] = platform_images
     dr = {key.removeprefix(PREFIX): value for key, value in (defaults | config).items() if key.startswith(PREFIX)}
     runner = next(item for item in config[ROLE] if item['profile'] == profile)
     release = 'rke2-gitlab-' + profile
@@ -78,7 +83,7 @@ def test_chart_0883_real_render_matches_manager_smoke(repo_root, isolated_test_d
     assert executor['service_account'] == release + '-job'
     assert executor['automount_service_account_token'] is True
     assert executor['image'] == dr['job_image']
-    assert executor['allowed_images'] == [dr['job_image']] + (additional_images if profile == 'platform' else [])
+    assert executor['allowed_images'] == [dr['job_image']] + (apps_images if profile == 'apps' else platform_images)
     assert executor['helper_image'] == dr['helper_image']
     assert executor['pull_policy'] == executor['allowed_pull_policies'] == [pull_policy]
 

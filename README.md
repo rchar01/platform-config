@@ -150,8 +150,9 @@ For a temporary registry-free job image, use the documented
 with the private `if-not-present` exception; the public pull-policy default stays `always`.
 An optional [job-Pod DNS lookup order](roles/rke2_gitlab_deployment_runners/README.md#optional-job-pod-dns-lookup-order)
 setting lets private inventory select `ndots` without changing cluster DNS or network policy.
-Optional [additional platform job images](roles/rke2_gitlab_deployment_runners/README.md#additional-platform-job-images)
-extend only the platform build-image allowlist with exact digest references.
+Optional [additional apps job images](roles/rke2_gitlab_deployment_runners/README.md#additional-apps-job-images)
+and [platform job images](roles/rke2_gitlab_deployment_runners/README.md#additional-platform-job-images)
+extend their respective build-image allowlists with exact digest references.
 
 See the [legacy in-cluster Runner](roles/rke2_gitlab_runner/README.md) for private
 Helm repository and checkout-origin overrides, and the docs index for

@@ -9,9 +9,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Added optional digest-pinned platform Runner build images, with matching
-  executor/admission allowlists, retained-Pod checks and smoke probes. Preserve
-  the shared default job image and the apps profile's singleton allowlist.
+- Added optional digest-pinned apps and platform Runner build images, with
+  independent executor/admission allowlists, retained-Pod checks and smoke probes.
+  Preserve the shared default job image; additional lists default to empty.
 
 ### Breaking Changes
 

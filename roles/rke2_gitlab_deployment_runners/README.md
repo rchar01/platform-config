@@ -67,6 +67,7 @@ All common settings below use the prefix **`rke2_gitlab_deployment_runner_`**:
 | `manager_image` | Legacy role's digest-pinned `alpine-v18.11.3` manager |
 | `helper_image` | Legacy role's digest-pinned `x86_64-v18.11.3` helper |
 | `job_image` | Empty and required: scheme-free `registry/repository[:tag]@sha256:<64 hex>` tool image |
+| `apps_additional_job_images` | `[]`; additional exact digest-pinned build images for the apps profile |
 | `platform_additional_job_images` | `[]`; additional exact digest-pinned build images for the platform profile |
 | `pull_policy` | `always`; exactly `always` or `if-not-present`, applied to both executor policy and its singleton allowlist |
 | `acceptance_namespace` | Empty and required: apps ConfigMap acceptance namespace |
@@ -101,18 +102,20 @@ rke2_gitlab_deployment_runner_platform_additional_job_images:
 ```
 
 The shared `job_image` remains both profiles' default. Platform jobs may explicitly
-select that image or an additional reference; apps jobs permit only `job_image`.
+select that image or a reference from `platform_additional_job_images`. Apps jobs
+have their own [additional-image list](#additional-apps-job-images).
 Additional images use the existing platform job ServiceAccount and permissions.
 Helper, init-container and service restrictions retain their existing contract.
 
 The setting must be a list of exact digest references using the same syntax as
 `job_image`. Reject tag-only references, wildcards, duplicate references and
-repetition of `job_image` before filesystem, credential or API access. Declarations
-must agree on every server. Omitted and empty lists preserve the singleton policy.
+repetition of `job_image` before filesystem, credential or API access. Each
+profile's list is validated independently, and declarations must agree on every
+server. An omitted or empty list adds no images to that profile.
 
 Runner allowlists, native admission, existing-Pod inspection and read-only smoke
 use the same profile-specific selection. Admission probes exercise each extra
-image on both profiles, requiring acceptance on platform and denial on apps,
+image on both profiles, requiring acceptance only where explicitly listed,
 plus denial of an unlisted digest. These server dry runs do not pull images.
 Qualify the selected image's tools, trust and exact worker pull/preload reference
 before enabling jobs. CI acceptance jobs may continue using the default image.
@@ -120,6 +123,20 @@ before enabling jobs. CI acceptance jobs may continue using the default image.
 Before removing an image from the list, finish and clean up jobs using it.
 Retained completed or terminating Pods with a removed image block convergence
 and smoke; the role never deletes them to make the new configuration pass.
+
+### Additional Apps Job Images
+
+Private inventory may select additional build images for the apps Runner:
+
+```yaml
+rke2_gitlab_deployment_runner_apps_additional_job_images:
+  - registry.example.test/app-deployer@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+```
+
+This list follows the validation, admission and lifecycle rules above. It extends
+only the apps build-image allowlist, using the existing apps job ServiceAccount
+and permissions. An image may appear in both lists when explicitly selected for
+both profiles. Helper, init-container and service restrictions still apply.
 
 ### Temporary Manual Image Preload
 
@@ -155,7 +172,7 @@ Before enabling jobs:
 
 Node replacement or image garbage collection can require another manual import.
 The role and CI do not transfer/import images or publish to a registry. Apply the
-same archive and exact-reference checks to each selected additional platform image.
+same archive and exact-reference checks to each selected additional job image.
 
 ### Switching to Zot
 

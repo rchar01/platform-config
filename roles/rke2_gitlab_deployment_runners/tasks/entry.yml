@@ -23,7 +23,7 @@
          | map(attribute='value'))) }}
     _dr_instances: "{{ _deployment_runner_config.rke2_gitlab_deployment_runners }}"
     _dr_job_images:
-      apps: "{{ [_dr.job_image] }}"
+      apps: "{{ [_dr.job_image] + _dr.apps_additional_job_images }}"
       platform: "{{ [_dr.job_image] + _dr.platform_additional_job_images }}"
     _dr_leader: "{{ groups.get('rke2_servers', []) | first | default('') }}"
     _dr_kubectl: [/var/lib/rancher/rke2/bin/kubectl, --kubeconfig, /etc/rancher/rke2/rke2.yaml, --request-timeout=30s]

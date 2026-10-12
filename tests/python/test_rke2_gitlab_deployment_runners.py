@@ -13,10 +13,11 @@ ROLE = 'rke2_gitlab_deployment_runners'
 PREFIX = 'rke2_gitlab_deployment_runner_'
 EXTRA_IMAGES = ['registry.example.test/extra-tools@sha256:' + 'b' * 64,
                 'registry.example.test/other-tools@sha256:' + 'c' * 64]
+APPS_EXTRA_IMAGES = ['registry.example.test/app-tools@sha256:' + 'd' * 64]
 
 
 def image_allowlists(dr):
-    return {'apps': [dr['job_image']],
+    return {'apps': [dr['job_image']] + dr.get('apps_additional_job_images', []),
             'platform': [dr['job_image']] + dr.get('platform_additional_job_images', [])}
 
 
@@ -102,15 +103,19 @@ def test_empty_defaults_both_entry_points_are_noops(harness):
     assert not list((fixture / 'manifests').iterdir())
 
 
-@pytest.mark.parametrize('pull_policy,additional_images', [(None, None), ('if-not-present', []),
-                                                          ('if-not-present', EXTRA_IMAGES)],
-                         ids=['default', 'preload', 'platform-extra'])
-def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, pull_policy, additional_images):
+@pytest.mark.parametrize('pull_policy,additional_profile,additional_images', [
+    (None, 'platform', None), ('if-not-present', 'platform', []),
+    ('if-not-present', 'platform', EXTRA_IMAGES), ('if-not-present', 'apps', APPS_EXTRA_IMAGES),
+], ids=['default', 'preload', 'platform-extra', 'apps-extra'])
+def test_real_convergence_check_idempotence_render_and_read_only_smoke(
+    harness, pull_policy, additional_profile, additional_images,
+):
     _, fixture, config, run = harness
+    additional_key = PREFIX + additional_profile + '_additional_job_images'
     if pull_policy is not None:
         config[PREFIX + 'pull_policy'] = pull_policy
     if additional_images is not None:
-        config[PREFIX + 'platform_additional_job_images'] = additional_images
+        config[additional_key] = additional_images
     expected_policy = pull_policy or 'always'
     run(check=True).assert_success()
     assert not (fixture / 'state.json').exists()
@@ -152,7 +157,7 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
         assert executor['allowed_services'] == ['!']
         assert executor['image'] == config[PREFIX + 'job_image']
         assert executor['allowed_images'] == [config[PREFIX + 'job_image']] + (
-            additional_images or [] if profile == 'platform' else [])
+            additional_images or [] if profile == additional_profile else [])
         assert executor['pull_policy'] == executor['allowed_pull_policies'] == [expected_policy]
         assert values['imagePullPolicy'] == 'Always'
         assert executor['namespace_overwrite_allowed'] == executor['service_account_overwrite_allowed'] == ''
@@ -161,7 +166,7 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
     # Admission is not retroactive. An independently shaped, already-existing
     # job exercises fresh Pod inspection and UID-bound ephemeral dry-run UPDATE.
     defaults = yaml.safe_load((fixture.parent / 'roles' / ROLE / 'defaults/main.yml').read_text())
-    job_profile = 'platform' if additional_images else 'apps'
+    job_profile = additional_profile if additional_images else 'apps'
     job_namespace = job_profile + '-jobs'
     state['pod/' + job_namespace + '/existing-job'] = {
         'apiVersion': 'v1', 'kind': 'Pod',
@@ -192,7 +197,7 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
     if additional_images:
         manifests = {p: p.read_bytes() for p in (fixture / 'manifests').iterdir()}
         calls_before = len((fixture / 'calls.jsonl').read_text().splitlines())
-        rejected = run(check=True, settings=config | {PREFIX + 'platform_additional_job_images': []}).assert_failure()
+        rejected = run(check=True, settings=config | {additional_key: []}).assert_failure()
         assert 'Require existing job pods to satisfy the fixed admission shape' in rejected.stdout
         assert (fixture / 'state.json').read_bytes() == before
         assert all(p.read_bytes() == content for p, content in manifests.items())
@@ -214,7 +219,7 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(harness, 
     assert (fixture / 'state.json').read_bytes() == before
     path.write_bytes(original)
     if additional_images:
-        path = fixture / 'manifests/rke2-gitlab-platform.yaml'
+        path = fixture / f'manifests/rke2-gitlab-{additional_profile}.yaml'
         original = path.read_bytes()
         chart = yaml.safe_load(original)
         expected_images = [config[PREFIX + 'job_image']] + additional_images
@@ -404,12 +409,13 @@ def test_invalid_inputs_fail_before_api_or_credentials(harness, command_runner):
               for value in ('never', 'Always', 'always ', '', True, ['always'], {}, None)]
     cases += [{PREFIX + 'dns_ndots': value}
               for value in (True, False, '1', ' ', 1.0, -1, 16, [], {}, None)]
-    cases += [{PREFIX + 'platform_additional_job_images': value} for value in (
-        None, False, '', EXTRA_IMAGES[0], {}, [None], [False], [{}], [[]],
-        ['registry.example.test/extra-tools:latest'], ['registry.example.test/extra-tools@sha256:bad'],
-        ['https://' + EXTRA_IMAGES[0]], ['registry.example.test/*@sha256:' + 'b' * 64],
-        [config[PREFIX + 'job_image']], [EXTRA_IMAGES[0], EXTRA_IMAGES[0]],
-    )]
+    for profile in ('apps', 'platform'):
+        cases += [{PREFIX + profile + '_additional_job_images': value} for value in (
+            None, False, '', EXTRA_IMAGES[0], {}, [None], [False], [{}], [[]],
+            ['registry.example.test/extra-tools:latest'], ['registry.example.test/extra-tools@sha256:bad'],
+            ['https://' + EXTRA_IMAGES[0]], ['registry.example.test/*@sha256:' + 'b' * 64],
+            [config[PREFIX + 'job_image']], [EXTRA_IMAGES[0], EXTRA_IMAGES[0]],
+        )]
     # Batch through the real validator task file in one Ansible process, with
     # independent expected-failure blocks; no task-position extraction.
     defaults = yaml.safe_load((root / 'roles' / ROLE / 'defaults/main.yml').read_text())
@@ -481,12 +487,14 @@ def test_complete_server_scope_and_coherence_precede_all_io(harness):
     run(settings={}, check=True).assert_failure()
     assert not (fixture / 'calls.jsonl').exists()
     del hosts['second'][PREFIX + 'acceptance_namespace']
-    hosts['second'][PREFIX + 'platform_additional_job_images'] = EXTRA_IMAGES
-    (root / 'inventory.yml').write_text(yaml.safe_dump(inventory, sort_keys=False))
-    rejected = run(settings={}, check=True).assert_failure()
-    assert 'Require identical deployment Runner declarations on every server' in rejected.stdout
-    assert not (fixture / 'calls.jsonl').exists()
-    del hosts['second'][PREFIX + 'platform_additional_job_images']
+    for profile in ('apps', 'platform'):
+        key = PREFIX + profile + '_additional_job_images'
+        hosts['second'][key] = EXTRA_IMAGES
+        (root / 'inventory.yml').write_text(yaml.safe_dump(inventory, sort_keys=False))
+        rejected = run(settings={}, check=True).assert_failure()
+        assert 'Require identical deployment Runner declarations on every server' in rejected.stdout
+        assert not (fixture / 'calls.jsonl').exists()
+        del hosts['second'][key]
     (root / 'inventory.yml').write_text(yaml.safe_dump(inventory, sort_keys=False))
     # A safe, role-owned source is still forbidden on a secondary server.
     path = fixture / 'manifests/rke2-gitlab-apps.yaml'

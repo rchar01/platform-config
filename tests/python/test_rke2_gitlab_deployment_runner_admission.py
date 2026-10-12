@@ -6,7 +6,9 @@ import json
 import pytest
 import yaml
 
-from test_rke2_gitlab_deployment_runners import EXTRA_IMAGES, PREFIX, ROLE, harness, image_allowlists  # noqa: F401
+from test_rke2_gitlab_deployment_runners import (  # noqa: F401
+    APPS_EXTRA_IMAGES, EXTRA_IMAGES, PREFIX, ROLE, harness, image_allowlists,
+)
 
 
 @pytest.fixture
@@ -15,6 +17,8 @@ def admission(harness, command_runner, request):
     selection = getattr(request, 'param', {})
     if 'images' in selection:
         config[PREFIX + 'platform_additional_job_images'] = selection['images']
+    if 'apps_images' in selection:
+        config[PREFIX + 'apps_additional_job_images'] = selection['apps_images']
     probe_profile = selection.get('profile', 'apps')
     probe_runner = next(item for item in config[ROLE] if item['profile'] == probe_profile)
     role = root / 'roles' / ROLE
@@ -56,9 +60,14 @@ def admission(harness, command_runner, request):
     return fixture, state, settings, probes, run
 
 
-@pytest.mark.parametrize('admission', [{}, {'images': []}, {'images': EXTRA_IMAGES, 'profile': 'platform'},
-                                      {'images': EXTRA_IMAGES, 'profile': 'apps'}], indirect=True,
-                         ids=['omitted', 'empty', 'platform-extra', 'apps-extra'])
+@pytest.mark.parametrize('admission', [
+    {}, {'images': [], 'apps_images': []},
+    {'images': EXTRA_IMAGES, 'profile': 'platform'}, {'images': EXTRA_IMAGES, 'profile': 'apps'},
+    {'apps_images': APPS_EXTRA_IMAGES}, {'apps_images': APPS_EXTRA_IMAGES, 'profile': 'platform'},
+    {'images': EXTRA_IMAGES, 'apps_images': APPS_EXTRA_IMAGES},
+    {'images': EXTRA_IMAGES, 'apps_images': EXTRA_IMAGES[:1]},
+], indirect=True, ids=['omitted', 'empty', 'platform-extra', 'platform-extra-denied-on-apps',
+                       'apps-extra', 'apps-extra-denied-on-platform', 'both-profiles', 'shared-extra'])
 def test_fixed_native_policy_render_contract_and_probe_cases(admission):
     _, state, settings, probes, _ = admission
     dr = settings['_dr']
@@ -105,18 +114,22 @@ def test_fixed_native_policy_render_contract_and_probe_cases(admission):
         assert policy['metadata']['labels']['app.kubernetes.io/component'] == profile
         assert binding['metadata']['labels'] == policy['metadata']['labels']
     cases = {probe['name']: probe for probe in probes}
-    extra_names = {'additional-image-' + str(i) for i in range(len(dr.get('platform_additional_job_images', [])))}
+    extra_images = list(dict.fromkeys(dr.get('apps_additional_job_images', [])
+                                     + dr.get('platform_additional_job_images', [])))
+    extra_names = {'additional-image-' + str(i) for i in range(len(extra_images))}
     assert set(cases) == {'valid-no-init', 'valid-init-permissions', 'wrong-account', 'missing-helper', 'service',
                           'unpinned-build', 'unpinned-helper', 'other-init', 'unpinned-init', 'sidecar-init'} | (
                               extra_names | {'unapproved-build'} if extra_names else set())
-    for index, image in enumerate(dr.get('platform_additional_job_images', [])):
+    for index, image in enumerate(extra_images):
         probe = cases['additional-image-' + str(index)]
         profile = probe['pod']['metadata']['namespace'].removesuffix('-jobs')
         assert probe['pod']['spec']['containers'][0]['image'] == image
-        assert probe['message'] == ('' if profile == 'platform' else 'require only pinned build and helper')
+        assert probe['message'] == ('' if image in settings['_dr_job_images'][profile]
+                                   else 'require only pinned build and helper')
     if extra_names:
         assert cases['unapproved-build']['message'] == 'require only pinned build and helper'
-        assert cases['unapproved-build']['pod']['spec']['containers'][0]['image'] not in settings['_dr_job_images']['platform']
+        for images in settings['_dr_job_images'].values():
+            assert cases['unapproved-build']['pod']['spec']['containers'][0]['image'] not in images
     assert cases['valid-no-init']['message'] == cases['valid-init-permissions']['message'] == ''
     assert cases['wrong-account']['pod']['spec']['serviceAccountName'] == 'default'
     assert len(cases['service']['pod']['spec']['containers']) == 3
@@ -143,7 +156,10 @@ def test_read_only_admission_proof_fails_closed(admission, failure):
                for call in map(json.loads, (fixture / 'calls.jsonl').read_text().splitlines()))
 
 
-@pytest.mark.parametrize('admission', [{'images': EXTRA_IMAGES, 'profile': 'platform'}], indirect=True)
+@pytest.mark.parametrize('admission', [
+    {'images': EXTRA_IMAGES, 'profile': 'platform'}, {'apps_images': APPS_EXTRA_IMAGES},
+    {'images': EXTRA_IMAGES, 'apps_images': EXTRA_IMAGES[:1] + APPS_EXTRA_IMAGES},
+], indirect=True, ids=['platform-extra', 'apps-extra', 'both-profiles-with-shared-extra'])
 def test_additional_images_read_only_admission_proof(admission):
     fixture, _, settings, _, run = admission
     before = (fixture / 'state.json').read_bytes()
@@ -151,10 +167,12 @@ def test_additional_images_read_only_admission_proof(admission):
     assert (fixture / 'state.json').read_bytes() == before
     assert not list((fixture / 'manifests').iterdir())
     probes = list(map(json.loads, (fixture / 'dry-runs.jsonl').read_text().splitlines()))
+    extra_images = set(settings['_dr'].get('apps_additional_job_images', [])
+                       + settings['_dr'].get('platform_additional_job_images', []))
     for profile in ('apps', 'platform'):
         build_images = {pod['spec']['containers'][0]['image'] for pod in probes
                         if pod['metadata']['namespace'] == profile + '-jobs'}
-        assert set(EXTRA_IMAGES) <= build_images
+        assert extra_images <= build_images
     assert all('get' in call or '--dry-run=server' in call
                for call in map(json.loads, (fixture / 'calls.jsonl').read_text().splitlines()))
 
@@ -173,9 +191,12 @@ def test_failed_admission_gate_blocks_full_role_publication(admission):
 
 
 @pytest.mark.parametrize('admission,probe_name', [({}, 'service'),
-                                                ({'images': EXTRA_IMAGES}, 'additional-image-0'),
-                                                ({'images': EXTRA_IMAGES, 'profile': 'platform'}, 'unapproved-build')],
-                         indirect=['admission'], ids=['service', 'apps-extra', 'platform-unapproved'])
+                                                 ({'images': EXTRA_IMAGES}, 'additional-image-0'),
+                                                 ({'apps_images': APPS_EXTRA_IMAGES, 'profile': 'platform'},
+                                                  'additional-image-0'),
+                                                 ({'images': EXTRA_IMAGES, 'profile': 'platform'}, 'unapproved-build')],
+                         indirect=['admission'], ids=['service', 'platform-extra-on-apps', 'apps-extra-on-platform',
+                                                     'platform-unapproved'])
 def test_existing_incompatible_job_pod_is_rejected_before_any_write(admission, probe_name):
     fixture, state, settings, probes, run = admission
     pod = next(p['pod'] for p in probes if p['name'] == probe_name)
