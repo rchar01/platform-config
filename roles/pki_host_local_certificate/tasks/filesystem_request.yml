@@ -1,67 +1,13 @@
 ---
-- name: Validate filesystem exchange paths before mutation
-  ansible.builtin.import_tasks: filesystem_preflight.yml
+- name: Prepare the fixed filesystem exchange parents
+  ansible.builtin.import_tasks: filesystem_prepare.yml
 
-- name: Create absent target-local filesystem exchange parents
-  ansible.builtin.file:
-    path: "{{ item.item }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-  loop: "{{ pki_host_local_certificate_filesystem_parent_stats.results }}"
-  loop_control:
-    label: "{{ item.item }}"
-  when: not item.stat.exists
+- name: Build the shared filesystem request arguments
+  ansible.builtin.import_tasks: filesystem_request_arguments.yml
 
 - name: Create or authenticate the filesystem schema-2 request
   ansible.builtin.command:
-    argv: >-
-      {{
-        [
-          pki_host_local_certificate_request_helper_path,
-          'request',
-          '--service', pki_host_local_certificate_service,
-          '--target', pki_host_local_certificate_target,
-          '--requester-principal', pki_host_local_certificate_requester_principal,
-          '--operation', pki_host_local_certificate_operation,
-          '--profile', pki_host_local_certificate_profile,
-          '--inventory-sha256', pki_host_local_certificate_inventory_sha256,
-          '--current-cert-sha256', pki_host_local_certificate_current_cert_sha256,
-          '--predecessor-request-id', 'none',
-          '--common-name', pki_host_local_certificate_common_name,
-          '--response-principal', pki_host_local_certificate_response_principal,
-          '--request-ttl-seconds', pki_host_local_certificate_request_ttl_seconds | string,
-          '--request-signing-key', pki_host_local_certificate_request_signing_key_path,
-          '--request-namespace', pki_host_local_certificate_request_namespace,
-          '--state-root', pki_host_local_certificate_state_root,
-          '--pending-root', pki_host_local_certificate_pending_root,
-          '--trust-binding', 'policy',
-          pki_host_local_certificate_trust_paths['policy'],
-          pki_host_local_certificate_trust_sha256['policy'],
-          '--trust-binding', 'requesters.allowed_signers',
-          pki_host_local_certificate_trust_paths['requesters.allowed_signers'],
-          pki_host_local_certificate_trust_sha256['requesters.allowed_signers'],
-          '--trust-binding', 'approvers.allowed_signers',
-          pki_host_local_certificate_trust_paths['approvers.allowed_signers'],
-          pki_host_local_certificate_trust_sha256['approvers.allowed_signers'],
-          '--trust-binding', 'responses.allowed_signers',
-          pki_host_local_certificate_trust_paths['responses.allowed_signers'],
-          pki_host_local_certificate_trust_sha256['responses.allowed_signers']
-        ]
-        + (pki_host_local_certificate_dns_sans
-           | map('regex_replace', '^', '--dns-san=') | list)
-        + (pki_host_local_certificate_ip_sans
-            | map('regex_replace', '^', '--ip-san=') | list)
-        + (
-          ['--subject-cn', pki_host_local_certificate_subject_cn,
-           '--subject-ou', pki_host_local_certificate_subject_ou,
-           '--subject-o', pki_host_local_certificate_subject_o,
-           '--subject-c', pki_host_local_certificate_subject_c]
-          if pki_host_local_certificate_profile == 'client-p384-sha384-v1'
-          else []
-        )
-      }}
+    argv: "{{ pki_host_local_certificate_filesystem_request_argv }}"
   register: pki_host_local_certificate_filesystem_request_result
   changed_when: >-
     (pki_host_local_certificate_filesystem_request_result.stdout | from_json).status

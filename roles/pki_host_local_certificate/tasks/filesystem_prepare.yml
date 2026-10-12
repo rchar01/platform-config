@@ -1,0 +1,15 @@
+---
+- name: Validate filesystem exchange paths before mutation
+  ansible.builtin.import_tasks: filesystem_preflight.yml
+
+- name: Create absent target-local filesystem exchange parents
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ pki_host_local_certificate_filesystem_parent_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists

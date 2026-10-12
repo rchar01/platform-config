@@ -259,10 +259,13 @@ def test_filesystem_transport_uses_fixed_target_paths(repo_root: Path) -> None:
     request = load_yaml(root / "filesystem_request.yml")
     response = load_yaml(root / "filesystem_response.yml")
     request_source = (root / "filesystem_request.yml").read_text(encoding="utf-8")
+    request_source += (root / "filesystem_request_arguments.yml").read_text(encoding="utf-8")
     response_source = (root / "filesystem_response.yml").read_text(encoding="utf-8")
 
     preflight = load_yaml(root / "filesystem_preflight.yml")
-    assert request[0]["ansible.builtin.import_tasks"] == "filesystem_preflight.yml"
+    assert request[0]["ansible.builtin.import_tasks"] == "filesystem_prepare.yml"
+    prepare = load_yaml(root / "filesystem_prepare.yml")
+    assert prepare[0]["ansible.builtin.import_tasks"] == "filesystem_preflight.yml"
     ancestor_check = task_named(
         preflight, "Require protected target-local filesystem exchange ancestors"
     )

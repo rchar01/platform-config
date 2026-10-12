@@ -19,7 +19,10 @@ def request_play(repo_root, isolated_test_dir, request_scenario):
     # result validation. This test isolates request creation from trust deployment
     # and exchange export; the native helper creates/signs the actual request.
     native = yaml.safe_load((role / 'tasks/filesystem_request.yml').read_text())
-    tasks = [{'ansible.builtin.import_tasks': 'validate_target_local.yml'}] + [
+    tasks = [
+        {'ansible.builtin.import_tasks': 'validate_target_local.yml'},
+        {'ansible.builtin.import_tasks': 'filesystem_request_arguments.yml'},
+    ] + [
         task for task in native if task['name'] in (
             'Create or authenticate the filesystem schema-2 request', 'Validate filesystem request result')]
     (role / 'tasks/request_publish.yml').write_text(yaml.safe_dump(tasks))

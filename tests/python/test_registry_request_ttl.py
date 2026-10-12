@@ -17,7 +17,8 @@ def registry_request_play(repo_root, isolated_test_dir, request_scenario):
     role = root / "roles/pki_host_local_certificate"
     shutil.copytree(repo_root / "roles/pki_host_local_certificate", role)
     native = yaml.safe_load((role / "tasks/filesystem_request.yml").read_text())
-    tasks = [{"ansible.builtin.import_tasks": "validate_target_local.yml"}] + [
+    tasks = [{"ansible.builtin.import_tasks": "validate_target_local.yml"},
+             {"ansible.builtin.import_tasks": "filesystem_request_arguments.yml"}] + [
         task for task in native if task["name"] in (
             "Create or authenticate the filesystem schema-2 request",
             "Validate filesystem request result",
