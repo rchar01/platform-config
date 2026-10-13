@@ -1174,6 +1174,43 @@ def update_state(path, **kwargs):
     path.write_text(json.dumps(value))
 
 
+@pytest.mark.parametrize("overrides,installed_url,ready", [
+    pytest.param({}, "https://198.51.100.1:9345", True, id="fallback"),
+    pytest.param({"rke2_bootstrap_host_address": "192.0.2.1"}, "https://192.0.2.1:9345", True, id="bootstrap-address"),
+    pytest.param({"rke2_bootstrap_host_address": "192.0.2.1", "rke2_server_url": "https://join.example.test:9345"},
+                 "https://join.example.test:9345", True, id="explicit-url"),
+    pytest.param({"rke2_bootstrap_host_address": "192.0.2.1"}, "https://192.0.2.99:9345", False, id="drift"),
+])
+def test_real_plan_preserves_join_endpoint(scenario, overrides, installed_url, ready):
+    run, root, state = scenario
+    inventory = root / "inventory.yml"
+    data = yaml.safe_load(inventory.read_text())
+    cluster = data["all"]["children"]["rke2_cluster"]
+    cluster["vars"] = overrides
+    for index, host in enumerate(HOSTS, 1):
+        group = "rke2_servers" if host in SERVERS else "rke2_agents"
+        variables = cluster["children"][group]["hosts"][host]
+        # Separate management transport from the existing node/etcd network.
+        variables["rke2_node_ip"] = variables["ansible_host"]
+        variables["ansible_host"] = f"198.51.100.{index}"
+        config = root / "targets" / host / "etc/rancher/rke2/config.yaml"
+        config.write_text(config.read_text().replace("https://192.0.2.1:9345", installed_url))
+    inventory.write_text(yaml.safe_dump(data))
+    before = {str(path): (path.read_bytes(), path.stat().st_mtime_ns)
+              for path in (root / "targets").rglob("*") if path.is_file()}
+    result = run("plan", check=True)
+    if ready:
+        result.assert_success()
+        assert "status: ready" in result.stdout and "changed=0" in result.stdout
+    else:
+        result.assert_failure()
+        assert "Authenticate the complete read-only migration boundary" in result.stdout
+    assert before == {str(path): (path.read_bytes(), path.stat().st_mtime_ns)
+                      for path in (root / "targets").rglob("*") if path.is_file()}
+    assert not any(journal(root, host).exists() for host in HOSTS)
+    assert json.loads(state.read_text())["events"] == []
+
+
 def test_real_plan_check_and_status_are_readonly(scenario):
     run, root, state = scenario
     before = {str(path): (path.read_bytes(), path.stat().st_mtime_ns) for path in (root / "targets").rglob("*") if path.is_file()}

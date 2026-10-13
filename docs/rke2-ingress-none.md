@@ -74,6 +74,11 @@ The initial migration admits only:
   and other arguments remain inspected. Object hashes and actual controller
   parent-UID ownership checks are unchanged.
 
+Join endpoints use the ordinary role's defaults: an explicit `rke2_server_url`
+takes precedence, otherwise `rke2_bootstrap_host_address` selects the address,
+falling back to the bootstrap host's `ansible_host` or inventory name. The
+installed configuration must already agree; migration changes only ingress.
+
 Native `none` removes the Traefik **CRD chart as well as its controller**.
 The route verifies Gateway definitions have `helm.sh/resource-policy: keep` in
 the **stored Helm manifest**, not only in the current live annotation. It binds
