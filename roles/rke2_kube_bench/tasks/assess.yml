@@ -16,6 +16,7 @@
   platform_rke2_kube_bench:
     operation: assess
     archive_url: "{{ rke2_kube_bench_archive_url }}"
+    config_archive_url: "{{ rke2_kube_bench_config_archive_url }}"
     node: "{{ inventory_hostname }}"
     node_role: "{{ 'server' if inventory_hostname in groups['rke2_servers'] else 'agent' }}"
     policies: "{{ inventory_hostname == groups['rke2_servers'][0] }}"
@@ -35,13 +36,28 @@
         'node': inventory_hostname,
         'role': ('server' if inventory_hostname in groups['rke2_servers'] else 'agent'),
         'scanner_version': '0.16.0',
-        'benchmark': 'rke2-cis-1.9',
+        'benchmark': 'rke2-cis-2.0',
+        'bundle_id': '0.16.0-rke2-cis-2.0-security-scan-0.10.2-v1',
         'archive_sha256': '82dbc7e598740dc9344d41f8ad0b8210d57c4c00bdb2c5f1d8a69a2b98baddcf',
+        'benchmark_source': {
+          'repository': 'rancher/security-scan',
+          'version': '0.10.2',
+          'revision': '2463e9f9e373c385c50ad4f4a254a0d7ad5149dd',
+          'archive_sha256': '4f9b4a6797d90ccb0637607f19f290a8b3aea286a4530b17919cc323c3d03c5c',
+          'adapter': 'always-pull-images-v1'
+        },
         'not_assessed': ([
           {'test_number': '5.1.1', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.1.2', 'reason': 'Cluster policy API inspection not performed.'},
           {'test_number': '5.1.3', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.1.4', 'reason': 'Cluster policy API inspection not performed.'},
           {'test_number': '5.1.5', 'reason': 'Cluster policy API inspection not performed.'},
-          {'test_number': '5.1.6', 'reason': 'Cluster policy API inspection not performed.'}
+          {'test_number': '5.1.6', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.2.2', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.2.3', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.2.4', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.2.5', 'reason': 'Cluster policy API inspection not performed.'},
+          {'test_number': '5.2.6', 'reason': 'Cluster policy API inspection not performed.'}
         ] if inventory_hostname == groups['rke2_servers'][0] else []),
         'execution_status': 'error',
         'error': 'Node assessment did not produce a complete validated report.'

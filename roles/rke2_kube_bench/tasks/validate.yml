@@ -3,6 +3,7 @@
   platform_rke2_kube_bench:
     operation: validate
     archive_url: "{{ rke2_kube_bench_archive_url }}"
+    config_archive_url: "{{ rke2_kube_bench_config_archive_url }}"
     node: "{{ inventory_hostname }}"
     node_role: "{{ 'server' if inventory_hostname in groups['rke2_servers'] else 'agent' }}"
     policies: "{{ inventory_hostname == groups['rke2_servers'][0] }}"

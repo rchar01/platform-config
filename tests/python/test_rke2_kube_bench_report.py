@@ -36,12 +36,12 @@ PHASES = ["inventory", "connectivity", "kube-bench-assess"]
 HOSTS = {**{f"server-{i:02}": "server" for i in range(1, 4)},
          **{f"agent-{i:02}": "agent" for i in range(1, 4)}}
 SERVER_TARGETS = ["master", "etcd", "controlplane", "node"]
-# Independent totals for the fixture's 95 server, 24 agent and 35 policy checks.
-# The four fixed API skips contribute INFO, never PASS.
-SERVER_COUNTS = {"PASS": 29, "FAIL": 25, "WARN": 22, "INFO": 19}
-POLICY_SERVER_COUNTS = {"PASS": 39, "FAIL": 33, "WARN": 28, "INFO": 30}
-AGENT_COUNTS = {"PASS": 8, "FAIL": 6, "WARN": 5, "INFO": 5}
-CLUSTER_COUNTS = {"PASS": 121, "FAIL": 101, "WARN": 87, "INFO": 83}
+# Independent totals for the fixture's 97 server, 25 agent and 34 policy checks.
+# The eleven fixed API skips contribute INFO, never PASS.
+SERVER_COUNTS = {"PASS": 29, "FAIL": 27, "WARN": 22, "INFO": 19}
+POLICY_SERVER_COUNTS = {"PASS": 37, "FAIL": 32, "WARN": 27, "INFO": 35}
+AGENT_COUNTS = {"PASS": 8, "FAIL": 7, "WARN": 5, "INFO": 5}
+CLUSTER_COUNTS = {"PASS": 119, "FAIL": 107, "WARN": 86, "INFO": 88}
 
 
 def write_json(path, value):
@@ -143,6 +143,9 @@ def test_complete_six_node_reports_are_report_only_with_exact_private_aggregates
     assert report["scanner_version"] == "0.16.0" and report["benchmark"] == BENCHMARK
     assert report["archive_sha256"] == native.ARCHIVE_SHA256
     assert report["file_sha256"] == native.PINS
+    assert report["source_file_sha256"] == native.SOURCE_PINS
+    assert report["bundle_id"] == native.BUNDLE_ID
+    assert report["benchmark_source"] == native.benchmark_source()
     assert report["ci"] == {"ci_commit_sha": "a" * 40, "ci_pipeline_id": "123", "ci_job_id": "456"}
     revision = command_runner.run(["git", "rev-parse", "HEAD"]).assert_success().stdout.strip()
     assert report["config_source"]["revision"] == revision
@@ -153,7 +156,7 @@ def test_complete_six_node_reports_are_report_only_with_exact_private_aggregates
     assert "WARN requires review; INFO is not a pass" in readable
     assert "Cluster policy API inspection is not performed" in readable
     assert "Execution: **complete**; node coverage: **6/6**" in readable
-    assert "execution=complete; PASS=121, FAIL=101, WARN=87, INFO=83" in result.stdout
+    assert "execution=complete; PASS=119, FAIL=107, WARN=86, INFO=88" in result.stdout
     assert [row["node"] for row in report["nodes"]] == sorted(HOSTS)
     for row in report["nodes"]:
         host = row["node"]
@@ -172,6 +175,8 @@ def test_complete_six_node_reports_are_report_only_with_exact_private_aggregates
 @pytest.mark.parametrize("field,value", [
     ("schema", True), ("schema", "1"), ("node", "foreign"), ("role", "agent"),
     ("scanner_version", "0.15.0"), ("benchmark", "cis-1.9"), ("archive_sha256", "0" * 64),
+    ("benchmark", "rke2-cis-1.9"), ("bundle_id", "0.16.0"), ("bundle_id", None),
+    ("benchmark_source", None), ("benchmark_source", {"version": "0.10.2"}),
     ("rke2_version", "v1.35.4+rke2r1"), ("rke2_version", None),
     ("not_assessed", POLICY_NOT_ASSESSED), ("not_assessed", None),
     ("targets", ["node"]), ("targets", list(reversed(SERVER_TARGETS))),
@@ -219,7 +224,7 @@ def test_invalid_missing_and_error_reports_retain_partial_results(collection, na
     report, readable = read_summary(directory, result)
     assert report["execution_status"] == "incomplete"
     assert report["expected_nodes"] == 6 and report["completed_nodes"] == 5
-    assert report["counts"] == {"PASS": 113, "FAIL": 95, "WARN": 82, "INFO": 78}
+    assert report["counts"] == {"PASS": 111, "FAIL": 100, "WARN": 81, "INFO": 83}
     row = next(row for row in report["nodes"] if row["node"] == "agent-03")
     error = {"missing": "missing-node-report", "error": "node-execution-failed"}.get(fault, "invalid-node-report")
     assert row == dict(node="agent-03", role="agent", execution_status="error", error=error)
@@ -512,14 +517,14 @@ def test_real_role_reports_and_callbacks_pass_through_fixed_launcher_and_collect
     """Only native I/O/byte pins are synthetic; reports and evidence are not rewritten."""
     root, hosts, source, run_role, run = real_operation
     run_role().assert_success()
-    assert source["calls"] == 2
+    assert source["calls"] == 4
     directory = root / "reports"
     result = run().assert_success()
     report, readable = read_summary(directory, result)
     assert report["expected_nodes"] == report["completed_nodes"] == 2
     assert report["execution_status"] == "complete" and report["errors"] == []
     assert report["mode"] == "report-only"
-    assert report["counts"] == {"PASS": 47, "FAIL": 39, "WARN": 33, "INFO": 35}
+    assert report["counts"] == {"PASS": 45, "FAIL": 39, "WARN": 32, "INFO": 40}
     assert "node coverage: **2/2**" in readable
     assert "Overall: PASS" in result.stdout
     assert result.stdout.index("kube-bench report: 2/2") < result.stdout.index("Overall: PASS")
@@ -537,7 +542,7 @@ def test_real_role_reports_and_callbacks_pass_through_fixed_launcher_and_collect
         assert (root / host / "scan-called").is_file()
         assert values["ansible_connection"] == "local"
     assert "SYNTHETIC_CREDENTIAL_CONTENT" not in result.stdout + result.stderr + json.dumps(report) + readable
-    assert source["calls"] == 2
+    assert source["calls"] == 4
     before = {path: artifact_state(path) for path in directory.iterdir()}
     scans = {host: artifact_state(root / host / "scan-called") for host in hosts}
     rerun = run().assert_failure()
@@ -545,4 +550,4 @@ def test_real_role_reports_and_callbacks_pass_through_fixed_launcher_and_collect
     assert PRIVATE not in rerun.stdout + rerun.stderr
     assert {path: artifact_state(path) for path in directory.iterdir()} == before
     assert {host: artifact_state(root / host / "scan-called") for host in hosts} == scans
-    assert source["calls"] == 2
+    assert source["calls"] == 4

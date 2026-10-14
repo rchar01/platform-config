@@ -4,10 +4,13 @@ Use these fixed operations for on-demand, report-only security configuration
 checks of an existing RKE2 cluster. Execution is node-native through the external
 Ansible controller; it needs no Helm release or privileged Kubernetes workload.
 
-The initial implementation pins kube-bench **0.16.0**, Linux AMD64, and
-**`rke2-cis-1.9`** against actual RKE2 **`v1.35.5+rke2r2`**. The benchmark is
-supplemental: RKE2's matching guidance is **CIS 2.0**, which this scanner does not
-implement. It is not a performance benchmark or a compliance certificate.
+The implementation pins kube-bench **0.16.0**, Linux AMD64, with Rancher
+**security-scan v0.10.2** configuration for **`rke2-cis-2.0`**, against actual
+RKE2 **`v1.35.5+rke2r2`**. This matches the version covered by the
+[RKE2 CIS 2.0 guide](https://docs.rke2.io/security/cis_self_assessment20).
+The assessment has explicit API exclusions and manual/effective-configuration
+review requirements; it is not a complete compliance assessment or certificate.
+Selecting this scanner bundle does not enable RKE2's runtime `profile: cis`.
 
 ## Operations
 
@@ -67,20 +70,65 @@ process name can make `kube-controller-manager` also select Calico's
 counts as the controller when it is absent. Prefix matches are not accepted.
 Native command failures still fail validation.
 
-First preparation downloads the exact 16,844,101-byte archive on each target:
+First preparation downloads two exact archives on each target. The
+16,844,101-byte Aqua release supplies only the scanner binary:
 
 ```text
 https://github.com/aquasecurity/kube-bench/releases/download/v0.16.0/kube-bench_0.16.0_linux_amd64.tar.gz
 SHA-256: 82dbc7e598740dc9344d41f8ad0b8210d57c4c00bdb2c5f1d8a69a2b98baddcf
 ```
 
-Private inventory may set `rke2_kube_bench_archive_url` to a reviewed
-credential-free HTTPS mirror serving identical bytes. System CA trust must
-already work. A plan does not download the archive or establish reachability.
-Scanner binary and configuration hashes are checked on installation and every
-assessment. A protected kubelet-only PATH entry points to the verified installed
-and running RKE2 kubelet; filesystem-wide executable discovery is not used.
-Retained drift fails without repair; there is no upgrade route.
+The 422,217-byte Rancher source archive supplies the global configuration and six
+RKE2 profile files, from the commit tagged `v0.10.2`:
+
+```text
+https://codeload.github.com/rancher/security-scan/tar.gz/2463e9f9e373c385c50ad4f4a254a0d7ad5149dd
+SHA-256: 4f9b4a6797d90ccb0637607f19f290a8b3aea286a4530b17919cc323c3d03c5c
+```
+
+Private inventory may set `rke2_kube_bench_archive_url` and
+`rke2_kube_bench_config_archive_url` to reviewed credential-free HTTPS mirrors
+serving the respective identical bytes. System CA trust must already work. A
+plan validates both URLs but does not download archives or establish reachability.
+Both archives and every selected member authenticate before installation writes.
+No Rancher runner, Sonobuoy, API client or additional helper script is installed.
+
+### Immutable Bundle and CIS 1.9 Transition
+
+The fixed bundle is installed at:
+
+```text
+/opt/platform-kube-bench/0.16.0-rke2-cis-2.0-security-scan-0.10.2-v1
+```
+
+Hosts previously prepared for CIS 1.9 **must run the normal preparation route**
+before this revision can assess them. It creates the new bundle alongside the
+retained `/opt/platform-kube-bench/0.16.0`; it neither rewrites nor removes that
+older installation and never falls back to it. Use prepare-plan, manual prepare
+with its real zero-change second apply and post-check, then a separate assessment.
+
+Scanner binary and installed configuration hashes are checked on installation
+and every assessment. Both selected source URLs are retained and compared exactly;
+changing a URL after preparation is drift. Existing bundle drift fails without
+repair. A protected kubelet-only PATH entry points to the verified installed and
+running RKE2 kubelet; filesystem-wide executable discovery is not used.
+
+### Reviewed Audit Adapter
+
+The Rancher `1.2.11` audit ends with `grep`, whose normal no-match exit makes a
+missing `AlwaysPullImages` setting an execution error. The fixed
+`always-pull-images-v1` adapter changes only that audit command: authenticate the
+upstream bytes, replace one exact source span, then authenticate the resulting
+`master.yaml` before any write. Absence remains a native **WARN**, presence can
+**PASS**, and failed process reads or grep errors remain execution failures.
+The check's predicate, scoring and remediation text are retained.
+
+The upstream `master.yaml` SHA-256 is
+`bde098f537947c38684d87e12fe4f564654a8564b5c91a03381aca0b7d6aa916`;
+the installed SHA-256 is
+`efcaa6644ada83577c1d69d7683891b3a8b18f4367c489afc9f0cc4dc37d751e`.
+All other selected files retain upstream bytes. Reports identify the adapter and
+record both source and installed file hashes.
 
 ### Preparation Failure Codes
 
@@ -114,12 +162,14 @@ real zero-change second apply and zero-change post-check requirements.
 
 The fresh directory contains one `<inventory-host>.json` per responding node,
 plus `summary.json` and `summary.md`. Files are `0600`. The summary records node
-coverage, actual versions, scanner/configuration pins, source revision/dirty
-state, available CI identity and collection errors. It retains partial results
+coverage, actual versions, immutable bundle identity, both archive identities,
+Rancher source revision/adapter, source and installed file hashes, controller
+source revision/dirty state, available CI identity and collection errors. Node
+reports must agree on the exact bundle and benchmark source. It retains partial results
 after failure. A report-only success means execution and coverage passed;
 security findings may still be present.
 
-- **PASS/FAIL:** the selected older check's result, requiring version-aware review.
+- **PASS/FAIL:** the selected check's result, subject to its documented coverage limits.
 - **WARN:** review required; not a pass.
 - **INFO:** skipped/not applicable according to the scanner; not a pass.
 - **Incomplete/error:** missing node, execution, parse, identity, coverage,
@@ -129,11 +179,32 @@ Native command errors also fail the assessment even when kube-bench encodes them
 as a FAIL/WARN result and exits zero. Structurally complete error reports are
 retained privately; they are not counted as complete node assessments.
 
-Every node receives kubelet/node checks, and every server receives control-plane
-and etcd checks. The first server also emits the policy review checklist. Four
-API-dependent policy checks (`5.1.1`, `5.1.3`, `5.1.5`, `5.1.6`) are explicitly
-`INFO`/`not_assessed`; this workflow makes no Kubernetes API policy queries.
-Manual policy items and effective kubelet/CNI configuration need separate review.
+Every node receives 25 kubelet/node checks; every server receives 97 checks
+including control-plane and etcd checks. The first server additionally emits the
+34-control policy checklist, for 131 controls on that server. Its eleven
+API-dependent policy audits (`5.1.1`–`5.1.6` and `5.2.2`–`5.2.6`) are explicitly
+`INFO`/`not_assessed`, including the upstream manual-marked `5.1.2`. This workflow
+makes no Kubernetes API policy queries. The checklist produces 23 manual WARNs
+and 11 INFO skips, not policy passes.
+
+The selector is `rke2-cis-2.0`; native control documents report `version: cis-2.0`.
+Both identities are checked explicitly. CIS 1.9 reports are not accepted by the
+new collector. Establish a new baseline: control counts, IDs and criteria changed,
+so a lower raw finding count across benchmark versions is not proof of hardening.
+
+Review these upstream limitations separately:
+
+- Kubelet checks read `00-rke2-defaults.conf`, not all effective drop-ins. Controls
+  `4.1.9`/`4.1.10` still skip kubelet configuration-file metadata using an outdated
+  no-config-file rationale.
+- `4.2.14` checks for the presence of `seccompDefault`, not that its value is true.
+  Verify the effective boolean independently even if the native check passes.
+- CNI checks retain legacy path/enumeration assumptions. Shell pipelines can mask
+  intermediate command errors; complete scanner execution is not proof of each
+  individual read or of live policy enforcement.
+- Manual controls, actual audit events, effective configuration and API policy
+  require additional evidence against the RKE2 guide.
+
 Do not suppress findings or run the suggested remediation commands automatically.
 
 Raw reports can reveal topology and configuration. Keep them in restricted

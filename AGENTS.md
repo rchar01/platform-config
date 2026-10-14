@@ -149,10 +149,15 @@
   binary/configuration, all-host pre-write checks, read-only preparation check,
   real zero-change second prepare and post-check. Assessment never prepares or
   repairs; require private fresh per-node reports and complete phase/control
-  coverage. Findings are report-only; execution/coverage errors fail. The pinned
-  `rke2-cis-1.9` is supplemental to RKE2 1.35 CIS 2.0. Explicitly skip the four
-  API policy checks as not assessed; do not acquire API credentials or add a
-  Kubernetes workload. Exclude concurrent lifecycle/out-of-band changes. See
+  coverage. Findings are report-only; execution/coverage errors fail. Pair pinned
+  kube-bench 0.16.0 with Rancher security-scan 0.10.2 `rke2-cis-2.0`; authenticate
+  both archives and upstream/installed bytes. Keep the exact `1.2.11` no-match
+  adapter, genuine command-error rejection and separate immutable bundle beside
+  retained CIS 1.9 state. Require native `cis-2.0` results and exact 131-control
+  coverage. Explicitly skip all eleven API audits (`5.1.1`–`5.1.6`, `5.2.2`–`5.2.6`)
+  as not assessed; do not acquire API credentials or add a Kubernetes workload.
+  Record benchmark provenance and preserve effective-kubelet/CNI/manual review
+  limitations, including seccomp-default truth. Exclude concurrent lifecycle/out-of-band changes. See
   [Kube-Bench](docs/rke2-kube-bench.md).
 
 - `platform_ingress_controller` accepts exactly `traefik`, `kong`, `none`, with

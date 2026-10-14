@@ -19,11 +19,11 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 LIBRARY = ROOT / "roles/rke2_kube_bench/library"
 NOTICE = (
-    "Supplemental rke2-cis-1.9 assessment, not CIS 2.0 compliance. "
+    "RKE2 CIS 2.0 node assessment, not CIS 2.0 compliance. "
     "FAIL findings are report-only. WARN requires review; INFO is not a pass. "
-    "Cluster policy API inspection is not performed. The four API-dependent "
-    "policy checks are explicitly skipped. Review the RKE2 CIS 2.0 checklist, "
-    "effective kubelet drop-ins and CNI paths separately."
+    "Cluster policy API inspection is not performed. The eleven API-dependent "
+    "policy checks are explicitly skipped. Review the manual CIS 2.0 controls, "
+    "effective kubelet drop-ins, seccomp-default truth and CNI paths separately."
 )
 
 
@@ -97,7 +97,9 @@ def summarize(directory, events):
                     or report.get("node") != host or report.get("role") != role
                     or report.get("scanner_version") != native["VERSION"]
                     or report.get("benchmark") != native["BENCHMARK"]
-                    or report.get("archive_sha256") != native["ARCHIVE_SHA256"]):
+                    or report.get("archive_sha256") != native["ARCHIVE_SHA256"]
+                    or report.get("bundle_id") != native["BUNDLE_ID"]
+                    or report.get("benchmark_source") != native["benchmark_source"]()):
                 raise ValueError("Wrong report identity")
             if report.get("execution_status") != "complete":
                 row["error"] = "node-execution-failed"
@@ -135,6 +137,8 @@ def summarize(directory, events):
         "generated_at": datetime.now(timezone.utc).isoformat(), "notice": NOTICE,
         "scanner_version": native["VERSION"], "benchmark": native["BENCHMARK"],
         "archive_sha256": native["ARCHIVE_SHA256"], "file_sha256": native["PINS"],
+        "bundle_id": native["BUNDLE_ID"], "benchmark_source": native["benchmark_source"](),
+        "source_file_sha256": native["SOURCE_PINS"],
         "config_source": source_identity(), "ci": provenance,
         "expected_nodes": len(hosts), "completed_nodes": completed, "counts": grand,
         "errors": sorted(set(errors)), "nodes": rows,

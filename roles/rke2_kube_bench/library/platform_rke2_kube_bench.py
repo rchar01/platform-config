@@ -1,7 +1,7 @@
 #!/usr/bin/python
-"""Fixed, supplemental RKE2 CIS 1.9 inspection; never a CIS 2.0 compliance claim.
+"""Fixed RKE2 CIS 2.0 node inspection; never a complete compliance claim.
 
-The four API-dependent policy audits are fixed skips; policies is a manual
+The eleven API-dependent policy audits are fixed skips; policies is a manual
 checklist with explicit not-assessed evidence, not API qualification. No config,
 credentials, services or remediation are installed or changed by assessment.
 Exclude concurrent preparation, RKE2 changes and out-of-band installation edits.
@@ -35,7 +35,7 @@ DOCUMENTATION = r"""
 module: platform_rke2_kube_bench
 short_description: Prepare or assess with the fixed supplemental RKE2 scanner
 description:
-  - Pins the archive, eight extracted files, installation metadata and coverage.
+  - Pins both source archives, eight installed files, metadata and coverage.
   - Preparation check mode predicts absent installation without network or writes.
   - Assessment returns private raw results; callers must use no_log and diff false.
 options:
@@ -46,6 +46,10 @@ options:
     required: true
   archive_url:
     description: Exact credential-free HTTPS release or inventory mirror URL.
+    type: raw
+    required: true
+  config_archive_url:
+    description: Exact credential-free HTTPS Rancher configuration archive or mirror URL.
     type: raw
     required: true
   node:
@@ -69,6 +73,7 @@ EXAMPLES = r"""
   platform_rke2_kube_bench:
     operation: validate
     archive_url: https://mirror.example.test/kube-bench_0.16.0_linux_amd64.tar.gz
+    config_archive_url: https://mirror.example.test/security-scan-0.10.2.tar.gz
     node: server-01
     node_role: server
     policies: true
@@ -86,24 +91,48 @@ report:
 """
 
 VERSION = "0.16.0"
-BENCHMARK = "rke2-cis-1.9"
+BENCHMARK = "rke2-cis-2.0"
+# Rancher's selector differs from the version declared in its control documents.
+CONTROL_VERSION = "cis-2.0"
 RKE2_VERSION = "v1.35.5+rke2r2"
 # The pinned hardened-kubernetes build embeds the RKE2 metadata in GitVersion.
 KUBELET_VERSION = "v1.35.5+rke2r2"
 ARCHIVE_SHA256 = "82dbc7e598740dc9344d41f8ad0b8210d57c4c00bdb2c5f1d8a69a2b98baddcf"
 ARCHIVE_SIZE = 16844101
-PINS = {
+CONFIG_VERSION = "0.10.2"
+CONFIG_REVISION = "2463e9f9e373c385c50ad4f4a254a0d7ad5149dd"
+CONFIG_ARCHIVE_URL = "https://codeload.github.com/rancher/security-scan/tar.gz/" + CONFIG_REVISION
+CONFIG_ARCHIVE_SHA256 = "4f9b4a6797d90ccb0637607f19f290a8b3aea286a4530b17919cc323c3d03c5c"
+CONFIG_ARCHIVE_SIZE = 422217
+CONFIG_ARCHIVE_PREFIX = "security-scan-" + CONFIG_REVISION + "/package/"
+BUNDLE_ID = "0.16.0-rke2-cis-2.0-security-scan-0.10.2-v1"
+SOURCE_PINS = {
     "kube-bench": "cdd178c8ca0c3f124c8d22b3d5cf24b18789d5a6670d48a5e709194e6b2003a0",
-    "cfg/config.yaml": "18d59f216f679c2732e409f3c4a9e377add285df32f97f1afa115bb52d6d20c6",
-    "cfg/rke2-cis-1.9/config.yaml": "a78372e70eca3d0db03158c6c59815ea4307272f4a711b94cd07f970ec22628a",
-    "cfg/rke2-cis-1.9/controlplane.yaml": "2f75d4d03f8e12310d1e15d40317efda21ed57e0324fa0671ec3fdce2f4ea658",
-    "cfg/rke2-cis-1.9/etcd.yaml": "839e4840e5a32936e16364faa9feec1db4448c5f719742695798415bc5bc0c73",
-    "cfg/rke2-cis-1.9/master.yaml": "2041f8e4abec10beedef68372d72558016f097301700d1033ea80a2c3262a5b7",
-    "cfg/rke2-cis-1.9/node.yaml": "c9e11a00ceb81337d90f380eae97a7e3ad578f0cf770a2ffe7e245350e54ae93",
-    "cfg/rke2-cis-1.9/policies.yaml": "4564e5cb203d97688054ed3f31ff6d42863431b5ecadb6d64422bbd76d1a2e5c",
+    "cfg/config.yaml": "ef93b842a4094957bcc8a234524f80c44ae271d7b8f89821b5410e5470d6e1c2",
+    "cfg/rke2-cis-2.0/config.yaml": "a78372e70eca3d0db03158c6c59815ea4307272f4a711b94cd07f970ec22628a",
+    "cfg/rke2-cis-2.0/controlplane.yaml": "88decae43ec3d125dbe0fd0f9fe0b4b981bdfa56384dea05ead250a23607e059",
+    "cfg/rke2-cis-2.0/etcd.yaml": "2423a882e3a2859d37275eec4cff82e24af6378dba72698fa20e157c4b428336",
+    "cfg/rke2-cis-2.0/master.yaml": "bde098f537947c38684d87e12fe4f564654a8564b5c91a03381aca0b7d6aa916",
+    "cfg/rke2-cis-2.0/node.yaml": "7e3196515956e5d32e38f0c223a7419ff16e52114a37746ac5ce829b6ad60989",
+    "cfg/rke2-cis-2.0/policies.yaml": "f0ea4019cd5a98696ba70d0355026d5a37acc5f74bd628e9c606ecc53e9a51a9",
 }
+# Preserve check 1.2.11's predicate while making grep's ordinary no-match a
+# finding. A failing ps or grep error must still become a native audit error.
+MASTER_CONFIG = "cfg/" + BENCHMARK + "/master.yaml"
+PULL_IMAGES_ORIGINAL = b'''        audit: "/bin/ps -fC $apiserverbin | grep -o -- '--enable-admission-plugins=AlwaysPullImages'"\n'''
+PULL_IMAGES_ADAPTED = b'''        audit: |
+          processes=$(/bin/ps -fC $apiserverbin) || exit "$?"
+          matches=$(printf '%s\\n' "$processes" | grep -o -- '--enable-admission-plugins=AlwaysPullImages')
+          result=$?
+          case "$result" in
+            0) printf '%s\\n' "$matches" ;;
+            1) printf '%s\\n' 'AlwaysPullImages is not configured' ;;
+            *) exit "$result" ;;
+          esac
+'''
+PINS = {**SOURCE_PINS, MASTER_CONFIG: "efcaa6644ada83577c1d69d7683891b3a8b18f4367c489afc9f0cc4dc37d751e"}
 BASE = Path("/opt")
-ROOT = BASE / "platform-kube-bench/0.16.0"
+ROOT = BASE / "platform-kube-bench" / BUNDLE_ID
 RKE2 = "/usr/bin/rke2"
 VAR = Path("/var")
 DATA = Path("/var/lib/rancher/rke2")
@@ -126,14 +155,15 @@ ENV = {
 DEPENDENCIES = ("sh", "ps", "cat", "stat", "grep", "sed", "find", "xargs", "head", "tail", "tr")
 # check/controls.go and these pinned YAML files define section and result IDs.
 COVERAGE = {
-    "master": {"1.1": 21, "1.2": 29, "1.3": 7, "1.4": 2},
+    "master": {"1.1": 21, "1.2": 30, "1.3": 7, "1.4": 2},
     "etcd": {"2": 7},
     "controlplane": {"3.1": 3, "3.2": 2},
-    "node": {"4.1": 10, "4.2": 13, "4.3": 1},
-    "policies": {"5.1": 13, "5.2": 13, "5.3": 2, "5.4": 2, "5.5": 1, "5.7": 4},
+    "node": {"4.1": 10, "4.2": 14, "4.3": 1},
+    "policies": {"5.1": 13, "5.2": 12, "5.3": 2, "5.4": 2, "5.5": 1, "5.6": 4},
 }
 STATUSES = ("PASS", "FAIL", "WARN", "INFO")
-POLICY_API_CHECKS = ("5.1.1", "5.1.3", "5.1.5", "5.1.6")
+POLICY_API_CHECKS = ("5.1.1", "5.1.2", "5.1.3", "5.1.4", "5.1.5", "5.1.6",
+                     "5.2.2", "5.2.3", "5.2.4", "5.2.5", "5.2.6")
 POLICY_SCOPE_REASON = "Cluster policy API inspection not performed."
 ERROR = "Node assessment did not produce a complete validated report."
 # Only our literal validation conditions may select a public reason. Never
@@ -152,6 +182,8 @@ VALIDATION_CODES = {
     "Unreadable pinned archive member": "ARCHIVE_INVALID",
     "Pinned member digest mismatch": "ARCHIVE_INVALID",
     "Missing pinned archive members": "ARCHIVE_INVALID",
+    "Unexpected benchmark adapter input": "ARCHIVE_INVALID",
+    "Adapted benchmark digest mismatch": "ARCHIVE_INVALID",
     "Unsafe installation metadata": "UNSAFE_METADATA",
     "Installed file too large": "INSTALLATION_DRIFT",
     "Installed file digest mismatch": "INSTALLATION_DRIFT",
@@ -235,9 +267,11 @@ class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url):
+def download(url, *, configuration=False):
     """No inherited proxy/auth handlers; bound the entire fetch, including DNS."""
     source_url(url)
+    size = CONFIG_ARCHIVE_SIZE if configuration else ARCHIVE_SIZE
+    digest = CONFIG_ARCHIVE_SHA256 if configuration else ARCHIVE_SHA256
 
     def expired(signum, frame):
         raise TimeoutError("Source download deadline exceeded")
@@ -252,17 +286,21 @@ def download(url):
         request = urllib.request.Request(url, headers={"User-Agent": "platform-config-kube-bench/0.16.0"})
         with opener.open(request, timeout=10) as response:
             require(response.status == 200, "Source did not return HTTP 200")
-            data = response.read(ARCHIVE_SIZE + 1)
-        require(len(data) == ARCHIVE_SIZE, "Archive size mismatch")
-        require(hashlib.sha256(data).hexdigest() == ARCHIVE_SHA256, "Archive digest mismatch")
+            data = response.read(size + 1)
+        require(len(data) == size, "Archive size mismatch")
+        require(hashlib.sha256(data).hexdigest() == digest, "Archive digest mismatch")
         return data
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
 
 
-def unpack(data):
-    require(len(data) == ARCHIVE_SIZE and hashlib.sha256(data).hexdigest() == ARCHIVE_SHA256,
+def unpack(data, *, configuration=False):
+    size = CONFIG_ARCHIVE_SIZE if configuration else ARCHIVE_SIZE
+    digest = CONFIG_ARCHIVE_SHA256 if configuration else ARCHIVE_SHA256
+    pins = {name: value for name, value in SOURCE_PINS.items() if (name != "kube-bench") == configuration}
+    prefix = CONFIG_ARCHIVE_PREFIX if configuration else ""
+    require(len(data) == size and hashlib.sha256(data).hexdigest() == digest,
             "Archive identity mismatch")
     contents = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
@@ -271,8 +309,9 @@ def unpack(data):
             path = PurePosixPath(name)
             require(not path.is_absolute() and ".." not in path.parts and "\\" not in name,
                     "Unsafe archive path")
-            if name not in PINS:
+            if not name.startswith(prefix) or name[len(prefix):] not in pins:
                 continue
+            name = name[len(prefix):]
             require(name not in contents and member.isreg() and not member.issparse()
                     and 0 < member.size <= FILE_LIMIT, "Invalid pinned archive member")
             stream = archive.extractfile(member)
@@ -280,11 +319,20 @@ def unpack(data):
                 raise ValidationError("Unreadable pinned archive member")
             with stream:
                 content = stream.read(FILE_LIMIT + 1)
-            require(len(content) == member.size and hashlib.sha256(content).hexdigest() == PINS[name],
+            require(len(content) == member.size and hashlib.sha256(content).hexdigest() == pins[name],
                     "Pinned member digest mismatch")
             contents[name] = content
-    require(contents.keys() == PINS.keys(), "Missing pinned archive members")
+    require(contents.keys() == pins.keys(), "Missing pinned archive members")
     return contents
+
+
+def adapt_configuration(contents):
+    """One reviewed byte-exact adapter, after source authentication and before writes."""
+    original = contents[MASTER_CONFIG]
+    require(original.count(PULL_IMAGES_ORIGINAL) == 1, "Unexpected benchmark adapter input")
+    adapted = original.replace(PULL_IMAGES_ORIGINAL, PULL_IMAGES_ADAPTED)
+    require(hashlib.sha256(adapted).hexdigest() == PINS[MASTER_CONFIG], "Adapted benchmark digest mismatch")
+    return {**contents, MASTER_CONFIG: adapted}
 
 
 def protected(details, directory=False, mode=None):
@@ -347,8 +395,9 @@ def native_kubelet():
     return executable
 
 
-def installation(url):
+def installation(url, config_url=CONFIG_ARCHIVE_URL):
     source_url(url)
+    source_url(config_url)
     for parent in (BASE, ROOT.parent):
         if parent == ROOT.parent and not os.path.lexists(parent):
             continue
@@ -356,7 +405,7 @@ def installation(url):
     if not os.path.lexists(ROOT):
         return False
     for directory, expected in {
-        ROOT: {"kube-bench", "cfg", "source-url", "bin"},
+        ROOT: {"kube-bench", "cfg", "source-url", "config-source-url", "bin"},
         ROOT / "bin": {"kubelet"},
         ROOT / "cfg": {"config.yaml", BENCHMARK},
         ROOT / "cfg" / BENCHMARK: {"config.yaml", *(target + ".yaml" for target in COVERAGE)},
@@ -365,19 +414,21 @@ def installation(url):
         require({item.name for item in directory.iterdir()} == expected, "Installation file set mismatch")
     protected_link(ROOT / "bin/kubelet", DATA / "bin/kubelet")
     require(read_pinned(ROOT / "source-url", mode=0o600) == (url + "\n").encode(), "Installed source URL drift")
+    require(read_pinned(ROOT / "config-source-url", mode=0o600) == (config_url + "\n").encode(), "Installed source URL drift")
     for name, digest in PINS.items():
         read_pinned(ROOT / name, digest, 0o755 if name == "kube-bench" else 0o644)
     return True
 
 
-def prepare(url, check=False):
+def prepare(url, config_url=CONFIG_ARCHIVE_URL, check=False):
     native_kubelet()
-    if installation(url):
+    if installation(url, config_url):
         return False
     if check:
         return True
     contents = unpack(download(url))
-    # No target writes until the archive and every selected member authenticate.
+    contents.update(adapt_configuration(unpack(download(config_url, configuration=True), configuration=True)))
+    # No target writes until both archives, every selected member and the adapter authenticate.
     if not ROOT.parent.exists():
         ROOT.parent.mkdir(mode=0o755)
         ROOT.parent.chmod(0o755)
@@ -388,17 +439,18 @@ def prepare(url, check=False):
             directory.mkdir(mode=0o755)
             directory.chmod(0o755)
         (stage / "bin/kubelet").symlink_to(DATA / "bin/kubelet")
-        for name, content in {**contents, "source-url": (url + "\n").encode()}.items():
+        for name, content in {**contents, "source-url": (url + "\n").encode(),
+                              "config-source-url": (config_url + "\n").encode()}.items():
             with (stage / name).open("xb") as stream:
                 stream.write(content)
-                os.fchmod(stream.fileno(), 0o755 if name == "kube-bench" else 0o600 if name == "source-url" else 0o644)
+                os.fchmod(stream.fileno(), 0o755 if name == "kube-bench" else 0o600 if name.endswith("source-url") else 0o644)
         stage.chmod(0o755)
         require(not os.path.lexists(ROOT), "Installation appeared during preparation")
         stage.rename(ROOT)
     finally:
         if stage.exists():
             shutil.rmtree(stage)
-    require(installation(url), "Installation verification failed")
+    require(installation(url, config_url), "Installation verification failed")
     return True
 
 
@@ -540,7 +592,7 @@ def parse_results(data, targets):
         require(isinstance(control, dict), "Invalid control")
         target = control.get("node_type")
         require(isinstance(target, str) and target in targets and target not in observed_targets
-                and control.get("version") == BENCHMARK and isinstance(control.get("tests"), list),
+                and control.get("version") == CONTROL_VERSION and isinstance(control.get("tests"), list),
                 "Unexpected, duplicate or wrong-version target")
         observed_targets.add(target)
         observed_sections = set()
@@ -592,9 +644,16 @@ def targets_for(role, policies):
     return (["master", "etcd", "controlplane", "node"] if role == "server" else ["node"]) + (["policies"] if policies else [])
 
 
+def benchmark_source():
+    return {"repository": "rancher/security-scan", "version": CONFIG_VERSION,
+            "revision": CONFIG_REVISION, "archive_sha256": CONFIG_ARCHIVE_SHA256,
+            "adapter": "always-pull-images-v1"}
+
+
 def envelope(node, role, policies):
     return {"schema": 1, "node": node, "role": role, "scanner_version": VERSION,
             "benchmark": BENCHMARK, "archive_sha256": ARCHIVE_SHA256,
+            "bundle_id": BUNDLE_ID, "benchmark_source": benchmark_source(),
             "not_assessed": ([{"test_number": number, "reason": POLICY_SCOPE_REASON}
                               for number in POLICY_API_CHECKS] if policies else []),
             "targets": targets_for(role, policies), "execution_status": "error", "error": ERROR}
@@ -608,8 +667,8 @@ def scanner_command(targets):
             "--json", "--exit-code=0"]
 
 
-def assess(report, url):
-    require(installation(url), "Scanner is not prepared")
+def assess(report, url, config_url=CONFIG_ARCHIVE_URL):
+    require(installation(url, config_url), "Scanner is not prepared")
     report["rke2_version"] = prerequisites(report["role"])
     require(shutil.which("kubelet", path=scanner_environment()["PATH"]) == str(ROOT / "bin/kubelet"),
             "Controlled kubelet discovery is unavailable")
@@ -620,7 +679,7 @@ def assess(report, url):
         # private error envelope; no native reason is copied to the safe message.
         report["results"] = error.results
         raise
-    require(installation(url), "Scanner changed during assessment")
+    require(installation(url, config_url), "Scanner changed during assessment")
     report.update(results=results, execution_status="complete")
     report.pop("error")
 
@@ -630,6 +689,7 @@ def main():
         argument_spec={
             "operation": {"type": "str", "choices": ["validate", "prepare", "assess"], "required": True},
             "archive_url": {"type": "raw", "required": True},
+            "config_archive_url": {"type": "raw", "required": True},
             "node": {"type": "str", "required": True},
             "node_role": {"type": "str", "choices": ["server", "agent"], "required": True},
             "policies": {"type": "bool", "default": False},
@@ -643,13 +703,15 @@ def main():
         if params["operation"] == "assess":
             report = envelope(params["node"], params["node_role"], params["policies"])
             require(not module.check_mode, "Assessment requires normal invocation")
-            assess(report, params["archive_url"])
+            assess(report, params["archive_url"], params["config_archive_url"])
         else:
             source_url(params["archive_url"])
+            source_url(params["config_archive_url"])
             prerequisites(params["node_role"])
             if params["operation"] == "prepare":
-                module.exit_json(changed=prepare(params["archive_url"], check=module.check_mode), validation_code="OK")
-            installation(params["archive_url"])
+                module.exit_json(changed=prepare(params["archive_url"], params["config_archive_url"], check=module.check_mode),
+                                 validation_code="OK")
+            installation(params["archive_url"], params["config_archive_url"])
     except Exception as error:
         # Neither exception strings nor native stdout/stderr are safe log fields.
         if report is not None:
