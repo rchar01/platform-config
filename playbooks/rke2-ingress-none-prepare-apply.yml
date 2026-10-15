@@ -1,0 +1,5 @@
+---
+- name: Separately approved native chart preparation
+  ansible.builtin.import_playbook: rke2-ingress-none-prepare-common.yml
+  vars:
+    rke2_ingress_none_prepare_mode: apply

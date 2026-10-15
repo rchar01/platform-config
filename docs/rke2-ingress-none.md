@@ -166,10 +166,72 @@ operation is interrupted, retain its journals and pins and review recovery
 independently. This guard qualifies a bounded injection/source-replay case, not
 all possible native package or controller changes at restart.
 
+## Separate Chart Preparation
+
+`rke2-ingress-none-prepare-plan` and `rke2-ingress-none-prepare-apply` prepare
+known retained chart sources before a fresh migration takes its preservation
+baseline. They reuse the existing complete-cohort observations, predecessor
+validation and unchanged startup guard. They require the installed Traefik
+predecessor, healthy nodes/quorum and **no migration journal on any host**.
+
+The fixed writable scope is the bootstrap server's `kube-vip.yaml` and the
+inventory-declared `rke2-gitlab-apps.yaml` / `rke2-gitlab-platform.yaml` under the
+standard manifest directory. Chart identity, repository/version, reviewed
+repository-CA digest, Addon ownership/checksum and source/live agreement must
+match. All remaining charts must already satisfy the startup guard. Custom
+paths, duplicate sources, other affected charts and conflicting globals fail.
+
+The preparation report is read-only in both normal and check mode. It reports
+only host/chart names, keys to add and whether source replay will make an
+existing Runner `createNamespace: false` explicit live. `ready: false` with
+proposals means preparation is needed, not that writes occurred. Raw source,
+native configuration and object evidence remain protected.
+
+Apply is a separate manual CI action:
+
+1. Repeat all read-only admission on the full cohort, including strict native
+   API VIP TLS using the existing kubeconfig when kube-vip is enabled.
+2. Add only missing **nonempty** native globals, with exact string values.
+   Existing empty fields remain exact; absent empty globals remain absent.
+   Preserve `global.systemDefaultIngressClass`, chart/application values and all
+   other source fields. Wrong values/types are refusals, not normalization.
+3. Reauthenticate protected files, config, service invocation and chart/Addon
+   bindings. Publish only fixed candidate sources, atomically per file, preserving
+   root ownership, `0644` mode and xattrs/SELinux. No packages, helper installation,
+   API patch, RKE2 restart or migration journal is part of preparation.
+4. Poll bounded read-only observations for exact prepared sources, native Addon
+   checksums and live chart specs, healthy unchanged workloads and full-cohort
+   health. Native Helm execution must bind current arguments, values hash/mounts,
+   chart/Job UIDs and the successful installer Pod. A successful Klipper revision
+   mismatch no-op does not count as reconciliation. Recheck strict API VIP TLS.
+5. Require a real second apply with zero changes, then a read-only zero-change
+   post-check with no outstanding proposal. Run a fresh migration plan separately.
+
+This is a closed profile for the repository's kube-vip and deployment-Runner
+charts, the pinned default Klipper image and no inherited installer proxy inputs,
+extra values sources, HelmChartConfig or custom Job. Declared injection opt-outs
+are outside preparation even when the ordinary startup guard admits them.
+Preparation does not adopt arbitrary HelmCharts or repair a complete source whose
+live object differs.
+
+**Native reconciliation can run Helm jobs and roll workloads.** Exclude other
+lifecycle/out-of-band operations and use the shared CI writer lock. Publication
+is atomic per file, not across charts: a failure can leave prepared sources
+behind. Retain those files and job evidence for review; no automatic rollback,
+retry or cleanup follows. Migration recovery is for retained migration journals,
+not a preparation failure. Reobserve actual state before a new approved attempt.
+
+Preparation readiness is not migration authorization or live runtime
+qualification. Publish supporting config and CI revisions, review private
+selector/pin wiring, and run the read-only report before approving environment
+writes. Existing migration-only pins do not supply these new routes.
+
 ## Fixed CI Operations
 
 | Operation | Behavior |
 | --- | --- |
+| `rke2-ingress-none-prepare-plan` | Complete inventory/transport validation, ping and zero-change chart preparation report. |
+| `rke2-ingress-none-prepare-apply` | Fresh report, guarded source preparation/native reconciliation, real zero-change second apply and read-only zero-change post-check. |
 | `rke2-ingress-none-plan` | Complete inventory/transport validation, ping, read-only native preflight. A ready plan performs no target writes. |
 | `rke2-ingress-none-apply` | Fresh all-host preflight, journal/config staging, serial server restarts, independent native teardown verification, exact customization cleanup, final checks and a separate zero-change completion check. |
 | `rke2-ingress-none-status` | Read-only observation, including known incomplete migration states. |
@@ -180,12 +242,14 @@ transport-only controller JSON paths:
 
 ```text
 scripts/platform-config-operation rke2-ingress-none-plan --inventory <absolute-inventory> --controller-vars <absolute-json>
+scripts/platform-config-operation rke2-ingress-none-prepare-plan --inventory <absolute-inventory> --controller-vars <absolute-json>
+scripts/platform-config-operation rke2-ingress-none-prepare-apply --inventory <absolute-inventory> --controller-vars <absolute-json>
 scripts/platform-config-operation rke2-ingress-none-apply --inventory <absolute-inventory> --controller-vars <absolute-json>
 scripts/platform-config-operation rke2-ingress-none-status --inventory <absolute-inventory> --controller-vars <absolute-json>
 scripts/platform-config-operation rke2-ingress-none-recover --inventory <absolute-inventory> --controller-vars <absolute-json>
 ```
 
-The launcher requires `CI=true` and `GITLAB_CI=true`; apply/recover additionally
+The launcher requires `CI=true` and `GITLAB_CI=true`; prepare-apply/apply/recover additionally
 require the native `CI_JOB_MANUAL=true` context. These environment checks are
 execution-lane guards, not an authorization mechanism independent of GitLab.
 There are no node, limit, plan-artifact, action-selector or arbitrary playbook
@@ -194,9 +258,9 @@ execution and requires complete successful evidence for every selected host at
 each phase. Missing, ignored, rescued or failed evidence blocks the next phase.
 Plan/status/post-check phases require zero changes.
 
-The public `platform-ci/templates/rke2-ingress-none.yml` component supplies the
-automatic plan and blocking manual apply, plus independent status/manual-recover
-selections. It uses the existing SSH bundle, known-hosts and source-fetch CA Files.
+The public `platform-ci/templates/rke2-ingress-none.yml` component supplies separate
+preparation and migration plan/manual-apply pairs, plus independent
+status/manual-recover selections. It uses the existing SSH bundle, known-hosts and source-fetch CA Files.
 It supplies no cluster or Runner token. Paired hostname and destination/port key
 maps ensure delegated SSH follows the actual target.
 
@@ -277,3 +341,17 @@ synthetic native I/O. They do not establish live Rocky SELinux, RKE2/Helm
 reconciliation, actual SSH loss, GitLab permissions or private pipeline wiring.
 Qualify the matching multi-server runtime before the approved live transition,
 then verify a fresh Runner job and actual telemetry delivery separately.
+
+Focused preparation coverage uses the existing relocated native-I/O fixture:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
+  timeout 300s python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_rke2_ingress_none_prepare_playbook.py \
+  tests/python/test_rke2_ingress_none_prepare_validation.py \
+  tests/python/test_rke2_ingress_none_prepare_target.py
+```
+
+This exercises the shipped read-only plan, writer, reconciliation polling and real
+zero-change replay with modeled native I/O. It does not establish actual Helm
+rollout, native SELinux, VIP TLS acceptance or private GitLab qualification.

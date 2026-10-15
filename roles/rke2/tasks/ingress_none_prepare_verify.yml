@@ -1,0 +1,23 @@
+---
+- name: Reobserve until the exact prepared state is qualified
+  when: not rke2_ingress_none_prepare_verified.ready
+  block:
+    - name: Read fresh native state on every host
+      ansible.builtin.include_tasks: ingress_none_observe.yml
+
+    - name: Authenticate exact prepared sources and current native completion
+      platform_rke2_ingress_none_prepare:
+        operation: verify
+        mode: apply
+      register: rke2_ingress_none_prepare_verification
+      no_log: true
+
+    - name: Retain verified readiness across skipped polling iterations
+      ansible.builtin.set_fact:
+        rke2_ingress_none_prepare_verified: "{{ rke2_ingress_none_prepare_verification }}"
+      no_log: true
+
+    - name: Bound the delay between read-only reconciliation checks
+      ansible.builtin.pause:
+        seconds: 5
+      when: not rke2_ingress_none_prepare_verified.ready

@@ -8,6 +8,7 @@ usage() {
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
     'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
     'CI-only stopped OpenBao HAProxy local preparation: openbao-haproxy-local-prepare-plan, openbao-haproxy-local-prepare' \
+    'CI-only RKE2 ingress chart preparation: rke2-ingress-none-prepare-plan, rke2-ingress-none-prepare-apply' \
     'CI-only RKE2 ingress removal: rke2-ingress-none-plan, rke2-ingress-none-apply, rke2-ingress-none-status, rke2-ingress-none-recover' \
     'Fixed RKE2 kube-bench operations: rke2-kube-bench-prepare-plan, rke2-kube-bench-prepare, rke2-kube-bench-assess' \
     'CI-only initial OpenBao deployment: openbao-pki-prepare-plan, openbao-pki-prepare, openbao-pki-request-plan, openbao-pki-request, openbao-pki-install-plan, openbao-pki-install, openbao-pki-test-plan, openbao-pki-test, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
@@ -96,6 +97,7 @@ case "$operation" in
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
   rke2-host-aliases-plan | rke2-host-aliases-apply) ;;
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
+  rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
   rke2-deployment-runners-smoke) ;;
   openbao-haproxy-failover-plan | openbao-haproxy-failover | openbao-haproxy-failover-recover) ;;
@@ -266,6 +268,13 @@ openbao_initial=false
 openbao_active=false
 ingress_none=false
 case "$operation" in
+  rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply)
+    [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "RKE2 ingress preparation routes require the GitLab CI lane"
+    if [[ $operation == rke2-ingress-none-prepare-apply ]]; then
+      [[ ${CI_JOB_MANUAL:-} == true ]] || fail "RKE2 ingress preparation requires a manual CI action"
+    fi
+    ingress_none=true
+    ;;
   rke2-ingress-none-*)
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "RKE2 ingress removal routes require the GitLab CI lane"
     if [[ $operation == rke2-ingress-none-apply || $operation == rke2-ingress-none-recover ]]; then
@@ -533,6 +542,23 @@ case "$operation" in
         run_playbook kube-bench-prepare-post-check playbooks/rke2-kube-bench-prepare.yml rke2_cluster --check --diff
         require_phase_evidence kube-bench-prepare-post-check
       fi
+    fi
+    ;;
+  rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply)
+    require_phase_evidence inventory
+    ping_group connectivity rke2_cluster
+    require_phase_evidence connectivity
+    run_playbook ingress-none-prepare-report playbooks/rke2-ingress-none-prepare-plan.yml rke2_cluster --check
+    require_phase_evidence ingress-none-prepare-report
+    if [[ $operation == rke2-ingress-none-prepare-apply ]]; then
+      run_playbook ingress-none-prepare-apply playbooks/rke2-ingress-none-prepare-apply.yml rke2_cluster
+      require_phase_evidence ingress-none-prepare-apply
+      # Real replay proves idempotence only after the first apply has succeeded.
+      run_playbook ingress-none-prepare-second-apply playbooks/rke2-ingress-none-prepare-apply.yml rke2_cluster
+      require_phase_evidence ingress-none-prepare-second-apply
+      run_playbook ingress-none-prepare-postcheck playbooks/rke2-ingress-none-prepare-plan.yml rke2_cluster \
+        --check --extra-vars rke2_ingress_none_prepare_require_ready=true
+      require_phase_evidence ingress-none-prepare-postcheck
     fi
     ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover)

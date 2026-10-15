@@ -45,7 +45,8 @@ if fault == 'extra':
     hosts.append('unrelated')
 with open(os.environ['PLATFORM_CONFIG_OPERATION_SUMMARY_PATH'], 'a') as out:
     for host in hosts:
-        counts = dict(ok=1, changed=int(phase in ('ingress-none-apply', 'ingress-none-recover')),
+        counts = dict(ok=1, changed=int(phase in ('ingress-none-apply', 'ingress-none-recover',
+                                               'ingress-none-prepare-apply')),
                       failures=0, unreachable=0, skipped=0, ignored=0, rescued=0)
         if host == 'server3' and fault in counts:
             counts[fault] = 0 if fault == 'ok' else 1
@@ -58,6 +59,7 @@ raise SystemExit(7 if fault == 'exit' else 0)
         script.chmod(0o755)
 
     def run(mode="apply", *, phase="", fault="", controller=None, scope="", extra=(), env=None, tamper=False):
+        log.write_text("")
         data = {"rke2_cluster": {"hosts": HOSTS}, "rke2_servers": {"hosts": HOSTS[:3]},
                 "rke2_agents": {"hosts": HOSTS[3:]}, "_meta": {"hostvars": {host: {} for host in HOSTS}}}
         if scope == "dual-role":
@@ -159,3 +161,80 @@ def test_destination_key_map_matches_actual_inventory(launcher, scope):
         assert len(calls) == 1
     else:
         result.assert_success()
+
+
+@pytest.mark.parametrize("mode", ["prepare-plan", "prepare-apply"])
+def test_prepare_fixed_calls_and_successful_complete_evidence(repo_root, launcher, mode):
+    result, calls = launcher(mode, tamper=True, env={"CI_JOB_MANUAL": str(mode == "prepare-apply").lower()})
+    result.assert_success()
+    assert "Overall: PASS" in result.stdout
+    assert "N/A" not in result.stdout
+    inventory = calls[0][2]
+    common = calls[0][-2:]
+    snapshot = Path(common[1][1:])
+    assert snapshot != Path(inventory).with_name("vars.json")
+    assert not snapshot.exists()
+    plan = ["ansible-playbook", "-i", inventory,
+            str(repo_root / "playbooks/rke2-ingress-none-prepare-plan.yml"), "--limit", "rke2_cluster"]
+    apply = ["ansible-playbook", "-i", inventory,
+             str(repo_root / "playbooks/rke2-ingress-none-prepare-apply.yml"), "--limit", "rke2_cluster"]
+    expected = [
+        ["ansible-inventory", "-i", inventory, "--list", *common],
+        ["ansible", "-i", inventory, "rke2_cluster", "-m", "ansible.builtin.ping", *common],
+        [*plan, "--check", *common],
+    ]
+    phases = ["inventory", "connectivity", "ingress-none-prepare-report"]
+    if mode == "prepare-apply":
+        expected += [
+            [*apply, *common],
+            [*apply, *common],
+            [*plan, "--check", "--extra-vars", "rke2_ingress_none_prepare_require_ready=true", *common],
+        ]
+        phases += ["ingress-none-prepare-apply", "ingress-none-prepare-second-apply", "ingress-none-prepare-postcheck"]
+    assert calls == expected
+    for host in HOSTS:
+        rows = [line.split() for line in result.stdout.splitlines() if line.startswith(host + " ")]
+        assert [row[2] for row in rows] == phases
+        assert all(row[3:] == ["PASS", str(int(row[2] == "ingress-none-prepare-apply")), "0", "0", "PASS"]
+                   for row in rows)
+
+
+def test_prepare_rejects_non_gitlab_and_nonmanual_apply_before_inventory(launcher):
+    for mode, environment in [
+        (mode, {flag: ""}) for mode in ("prepare-plan", "prepare-apply") for flag in ("CI", "GITLAB_CI")
+    ] + [("prepare-apply", {"CI_JOB_MANUAL": "false"})]:
+        result, calls = launcher(mode, env=environment)
+        result.assert_failure()
+        assert calls == [], (mode, environment)
+        message = ("requires a manual CI action" if "CI_JOB_MANUAL" in environment
+                   else "require the GitLab CI lane")
+        assert message in result.stderr
+
+
+def test_prepare_rejects_non_transport_vars_before_inventory(launcher):
+    for mode in ("prepare-plan", "prepare-apply"):
+        result, calls = launcher(mode, controller={"rke2_ingress_none_prepare_require_ready": True})
+        result.assert_failure()
+        assert calls == [], mode
+        assert "controller-vars must be transport-only JSON" in result.stderr
+
+
+def test_prepare_failed_or_incomplete_phase_stops_following_commands(launcher):
+    cases = [
+        ("prepare-plan", "ingress-none-prepare-report", "changed", 3),
+        ("prepare-plan", "ingress-none-prepare-report", "missing", 3),
+        ("prepare-apply", "connectivity", "missing", 2),
+        ("prepare-apply", "ingress-none-prepare-report", "changed", 3),
+        ("prepare-apply", "ingress-none-prepare-report", "missing", 3),
+        ("prepare-apply", "ingress-none-prepare-apply", "missing", 4),
+        ("prepare-apply", "ingress-none-prepare-second-apply", "changed", 5),
+        ("prepare-apply", "ingress-none-prepare-second-apply", "missing", 5),
+        ("prepare-apply", "ingress-none-prepare-postcheck", "changed", 6),
+        ("prepare-apply", "ingress-none-prepare-postcheck", "missing", 6),
+    ]
+    for mode, phase, fault, count in cases:
+        result, calls = launcher(mode, phase=phase, fault=fault)
+        result.assert_failure()
+        assert len(calls) == count, (mode, phase, fault)
+        assert "Overall: FAIL" in result.stdout
+        assert not Path(calls[0][-1][1:]).exists()

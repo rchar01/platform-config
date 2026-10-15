@@ -200,6 +200,21 @@
   zero-change completion checks; private CI and live qualification are separate.
   See [Ingress None](docs/rke2-ingress-none.md).
 
+- `rke2-ingress-none-prepare-plan/apply` are separate fresh-only CI routes over
+  the full cohort, with an all-host read-only barrier and absent migration journals.
+  Add only missing nonempty native globals in bootstrap-owned `kube-vip.yaml`
+  and declared `rke2-gitlab-{apps,platform}.yaml`; reject conflicts, custom paths,
+  unknown affected charts and source/live drift. Preserve ingress, application
+  values, UIDs, workload specs, file metadata and the three frozen helpers. Keep
+  check read-only, fixed-source guarded publication, native Addon/checksum and
+  current Job/Pod execution evidence (including actual Klipper apply, not its
+  successful revision-mismatch no-op), strict API VIP TLS, full-cohort health,
+  a real zero-change second apply and a zero-change post-check. No source/API
+  repair, restarts, new target journals, automatic rollback or migration chaining.
+  Retain partial writes for review; use the shared CI writer lock and exclude
+  concurrent lifecycle/out-of-band work. Offline proof is not live qualification.
+  See [Chart Preparation](docs/rke2-ingress-none.md#separate-chart-preparation).
+
 - `rke2_gitlab_deployment_runners` is a separate, empty-by-default acceptance-only
   pair (`apps`/`platform`); preserve the legacy token-free Runner unchanged.
   External Ansible owns all four executor namespaces, SAs, RBAC, NetworkPolicies

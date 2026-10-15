@@ -1,0 +1,83 @@
+---
+- name: Prepare retained chart sources before a fresh ingress migration
+  hosts: rke2_cluster
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  vars:
+    rke2_ingress_none_mode: plan
+  tasks:
+    - name: Render the ordinary migration boundary without convergence
+      ansible.builtin.import_tasks: ../roles/rke2/tasks/ingress_none_render.yml
+
+    - name: Inspect the whole cohort before any source write
+      ansible.builtin.import_tasks: ../roles/rke2/tasks/ingress_none_observe.yml
+
+    - name: Authenticate the unchanged native Traefik predecessor
+      platform_rke2_ingress_none:
+        operation: preflight
+        mode: plan
+      register: rke2_ingress_none_decision
+      no_log: true
+
+    - name: Admit only exact missing globals in fixed managed sources
+      platform_rke2_ingress_none_prepare:
+        operation: plan
+        mode: "{{ rke2_ingress_none_prepare_mode }}"
+      register: rke2_ingress_none_preparation
+      no_log: true
+
+    - name: Check protected source metadata and native ownership without writing
+      platform_rke2_ingress_none_prepare:
+        operation: check
+        mode: "{{ rke2_ingress_none_prepare_mode }}"
+      when: inventory_hostname in groups['rke2_servers']
+      no_log: true
+
+    - name: Verify the existing API VIP with native credentials and strict TLS
+      platform_rke2_ingress_none_prepare:
+        operation: vip
+        mode: "{{ rke2_ingress_none_prepare_mode }}"
+      when: inventory_hostname in groups['rke2_servers']
+      no_log: true
+
+    - name: Report only bounded chart preparation proposals
+      ansible.builtin.debug:
+        msg:
+          ready: "{{ rke2_ingress_none_preparation.ready }}"
+          proposed_changes: "{{ rke2_ingress_none_preparation.summary }}"
+
+    - name: Apply separately approved preparation after the all-host read-only barrier
+      when: rke2_ingress_none_prepare_mode == 'apply'
+      block:
+        - name: Publish only authenticated candidate sources
+          platform_rke2_ingress_none_prepare:
+            operation: apply
+            mode: apply
+          when: inventory_hostname in groups['rke2_servers']
+          no_log: true
+
+        - name: Initialize fresh reconciliation observation
+          ansible.builtin.set_fact:
+            rke2_ingress_none_prepare_verified: {ready: false}
+
+        - name: Observe bounded native reconciliation and unchanged cohort health
+          ansible.builtin.include_tasks: ../roles/rke2/tasks/ingress_none_prepare_verify.yml
+          loop: "{{ range(36) | list }}"
+
+        - name: Require actual source replay and successful native Helm completion
+          ansible.builtin.assert:
+            that:
+              - rke2_ingress_none_prepare_verified.ready is sameas true
+            quiet: true
+            fail_msg: >-
+              Preparation did not qualify; retain the sources and review the failure.
+              {{ rke2_ingress_none_prepare_verified.reason | default('unknown') }}
+
+        - name: Recheck strict API VIP readiness after chart preparation
+          platform_rke2_ingress_none_prepare:
+            operation: vip
+            mode: apply
+          when: inventory_hostname in groups['rke2_servers']
+          no_log: true

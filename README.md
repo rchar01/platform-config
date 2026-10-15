@@ -117,7 +117,9 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   [plan/manual removal and explicit recovery routes](docs/rke2-ingress-none.md),
   with all-server guards, serial restarts and verified resource absence.
   Fresh migrations reject unqualified HelmChart startup changes before journal
-  creation or configuration writes.
+  creation or configuration writes. Separate [chart preparation](docs/rke2-ingress-none.md#separate-chart-preparation)
+  reports missing native globals and offers a guarded manual update for kube-vip
+  and the declared deployment Runners before migration.
 - **Bootstrap:** both plan and apply require the shared all-node pristine/source
   preflight before host mutation: strict node-side HTTPS, RPM signing-key hash,
   and explicit registry API probes. Required node trust must already be installed.
