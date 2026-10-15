@@ -61,6 +61,9 @@ rke2_disable: []
 rke2_tls_sans: []
 rke2_extra_config: {}
 
+# Server-only Metadata auditing; RKE2 supplies the native log path and rotation.
+rke2_audit_enabled: false
+
 # Cluster-wide IPv4 records for bundled CoreDNS; no host-file inheritance.
 rke2_coredns_static_hosts: []
 

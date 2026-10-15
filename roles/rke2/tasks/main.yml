@@ -13,6 +13,9 @@
 - name: Validate RKE2 RPM source configuration
   ansible.builtin.import_tasks: validate_rpm_sources.yml
 
+- name: Validate RKE2 audit configuration
+  ansible.builtin.import_tasks: validate_audit.yml
+
 - name: Assert RKE2 inputs are configured
   ansible.builtin.assert:
     that:
@@ -913,6 +916,13 @@
     - rke2_registry_ca_src | length == 0
     - rke2_registry_mirrors | length == 0
     - rke2_registry_configs | length == 0
+
+- name: Stage RKE2 audit policy
+  ansible.builtin.import_tasks: audit.yml
+  when:
+    - rke2_audit_enabled
+    - rke2_node_role == 'server'
+    - not ansible_check_mode or rke2_config_dir_stat.stat.exists
 
 - name: Write RKE2 configuration
   ansible.builtin.template:

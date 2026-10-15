@@ -1,0 +1,46 @@
+---
+- name: Inspect RKE2 audit destinations
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - "{{ rke2_config_dir }}/audit-policy.yaml"
+    - /var/lib/rancher/rke2/server/logs
+    - /var/lib/rancher/rke2/server/logs/audit.log
+  register: rke2_audit_paths
+
+- name: Require safe RKE2 audit paths
+  ansible.builtin.assert:
+    that:
+      - >-
+        not item.stat.exists or
+        (not item.stat.islnk and item.stat.uid == 0 and item.stat.gid == 0 and
+         ((item.item in [rke2_config_dir ~ '/audit-policy.yaml', '/var/lib/rancher/rke2/server/logs/audit.log'] and
+           item.stat.isreg and item.stat.nlink == 1) or
+          (item.item == '/var/lib/rancher/rke2/server/logs' and item.stat.isdir)))
+    fail_msg: RKE2 audit destinations must be absent or direct root-owned files/directories; linked and foreign paths require review.
+  loop: "{{ rke2_audit_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Protect the native RKE2 audit log directory
+  ansible.builtin.file:
+    path: /var/lib/rancher/rke2/server/logs
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+    setype: _default
+
+- name: Install the Metadata-only RKE2 audit policy before selecting it
+  ansible.builtin.copy:
+    src: audit-policy.yaml
+    dest: "{{ rke2_config_dir }}/audit-policy.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+    setype: _default
+  notify: Restart RKE2

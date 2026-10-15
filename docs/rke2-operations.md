@@ -111,6 +111,79 @@ It records the exact qualified package, chart, and release-bundle inputs, where
 each fetch originates, and which dynamic upstream services require internal
 mirroring for a finite firewall policy.
 
+## API Audit Logging
+
+Set the strict boolean `rke2_audit_enabled: true` in private inventory to select
+the role's fixed Metadata-only audit policy on RKE2 **servers**. The public
+default is `false`; agents receive no audit policy or audit configuration. This
+uses ordinary RKE2 convergence, including its existing serial restart and
+readiness checks.
+
+The role installs `audit-policy.yaml` under `rke2_config_dir` (normally
+`/etc/rancher/rke2`) as root-owned `0600` **before** rendering the native
+`audit-policy-file` setting. It manages the selected policy's contents and
+permissions, so review any existing policy before enabling this option. Linked,
+non-regular or foreign-owned policy/log files and linked/non-directory/foreign-owned
+log directories fail before audit writes. The standard
+`/var/lib/rancher/rke2/server/logs` directory is root-owned `0700`, with the
+installed SELinux policy's default context. Policy changes notify the same
+`Restart RKE2` handler as configuration changes.
+
+The policy records all requests at `Metadata` level and omits the duplicate
+`RequestReceived` stage. This includes sensitive-resource access, workload changes,
+exec/port-forward/proxy operations and credential requests, without recording
+request or response bodies. Audit metadata remains private operational evidence.
+Setting the option back to `false` omits this role's native selection and retains
+the policy and log files; independently configured native auditing is not managed
+by this option.
+
+RKE2 `v1.35.5+rke2r2` supplies the default log path
+`/var/lib/rancher/rke2/server/logs/audit.log` and rotation arguments
+`audit-log-maxage=30`, `audit-log-maxbackup=10`, and `audit-log-maxsize=100` when
+`audit-policy-file` is selected. Managed auditing requires the standard data
+directory. Conflicting `audit-*` entries in `rke2_extra_config`, or audit flags
+inside its `kube-apiserver-arg`/`kube-apiserver-arg+` lists, are rejected. Other API
+server arguments remain available as lists of strings.
+
+For an existing cluster:
+
+1. Review the complete `rke2-converge-plan`, including the base and add-on diffs.
+   The existing deployment workflow converges those components as well as auditing.
+2. Review available space on the filesystem backing the log directory. Ten
+   100 MiB backups plus the active log can occupy approximately 1.07 GiB before
+   overhead. `maxage=30` is not a guarantee of 30 days of retained history: the
+   backup-count limit can remove younger logs. Size retention against observed
+   request volume and other filesystem consumers.
+3. Apply through the reviewed serial workflow. After each server restart, verify
+   local API readiness and cluster/etcd health. Stop on failure before advancing.
+   If convergence is interrupted after file publication but before the handler,
+   file idempotence alone does not prove the running API server adopted the policy;
+   inspect effective state and review the necessary restart before continuing.
+4. Confirm the effective audit arguments and generate an authenticated read
+   against each server's local API. Verify a matching `Metadata` event in that
+   server's protected log, including the response status and absence of request
+   and response bodies. Check native file permissions, SELinux access and log
+   growth. Do not publish raw audit events in CI output or Git.
+5. Require an unchanged post-check and rerun the existing
+   [kube-bench assessment](rke2-kube-bench.md). These changes target controls
+   `1.2.16`–`1.2.19` and `3.2.1`; policy coverage (`3.2.2`) still requires review.
+
+The fixed policy is important: RKE2 creates a `level: None` policy if its selected
+policy file is missing. Flag checks alone therefore do not establish that events
+are recorded. This option selects audit logging; it does not select `profile: cis`.
+
+Focused offline checks exercise actual Ansible file tasks and the shared config
+template, with only filesystem paths and the service action isolated:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
+  timeout 180s python -m pytest -n 0 -x --durations=5 tests/python/test_rke2_audit.py
+```
+
+These checks cover selection, validation, protected staging, restart notification,
+check mode and idempotence. Native policy acceptance, event delivery and SELinux
+behaviour require the approved live verification above.
+
 ## Static DNS for Pods
 
 VM `/etc/hosts` entries do not become pod DNS records. For environments using

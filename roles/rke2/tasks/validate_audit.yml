@@ -1,0 +1,36 @@
+---
+- name: Validate typed RKE2 audit enablement
+  ansible.builtin.assert:
+    that:
+      - rke2_audit_enabled is boolean
+    fail_msg: rke2_audit_enabled must be a boolean.
+
+- name: Validate native settings for managed RKE2 auditing
+  ansible.builtin.assert:
+    that:
+      - rke2_extra_config is mapping
+      - rke2_extra_config.keys() | reject('string') | list | length == 0
+      - rke2_extra_config.keys() | select('match', '^audit-') | list | length == 0
+      - "'data-dir+' not in rke2_extra_config"
+      - rke2_extra_config.get('data-dir', '/var/lib/rancher/rke2') == '/var/lib/rancher/rke2'
+    fail_msg: Managed RKE2 auditing requires the standard data directory and no audit overrides in rke2_extra_config.
+  when:
+    - rke2_audit_enabled
+    - rke2_node_role == 'server'
+
+- name: Reject conflicting API server audit arguments
+  ansible.builtin.assert:
+    that:
+      - rke2_audit_apiserver_args is sequence and rke2_audit_apiserver_args is not string and rke2_audit_apiserver_args is not mapping
+      - rke2_audit_apiserver_args | reject('string') | list | length == 0
+      - rke2_audit_apiserver_args | select('match', '^\s*-*audit-') | list | length == 0
+    fail_msg: Managed RKE2 auditing requires API server arguments to be lists of strings without audit overrides.
+  vars:
+    rke2_audit_apiserver_args: "{{ rke2_extra_config.get(item, []) }}"
+  loop:
+    - kube-apiserver-arg
+    - kube-apiserver-arg+
+  no_log: true
+  when:
+    - rke2_audit_enabled
+    - rke2_node_role == 'server'

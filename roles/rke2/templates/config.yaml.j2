@@ -10,6 +10,9 @@ advertise-address: {{ rke2_node_ip | to_json }}
 write-kubeconfig-mode: {{ rke2_write_kubeconfig_mode | to_json }}
 cni: {{ rke2_cni | to_json }}
 ingress-controller: {{ ('traefik' if platform_ingress_controller == 'traefik' else 'none') | to_json }}
+{% if rke2_audit_enabled | default(false) %}
+audit-policy-file: {{ ((rke2_config_dir | default('/etc/rancher/rke2')) ~ '/audit-policy.yaml') | to_json }}
+{% endif %}
 {% if inventory_hostname != rke2_bootstrap_host %}
 server: {{ rke2_server_url | to_json }}
 {% endif %}

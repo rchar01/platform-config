@@ -144,6 +144,14 @@
 
 ## RKE2 Runner Boundary
 
+- `rke2_audit_enabled` is a strict false-by-default boolean for server-only
+  Metadata auditing. Stage the fixed root-owned `0600` policy before selecting
+  it, protect the native log directory and reuse ordinary serial convergence.
+  Reject conflicting audit overrides and unsafe destinations. Keep native rotation
+  defaults, check-mode non-mutation and restart notification on policy changes.
+  File replay/flag checks do not prove event delivery or retention; verify each
+  server after rollout. See [API Audit Logging](docs/rke2-operations.md#api-audit-logging).
+
 - Kube-bench uses separate fixed `rke2-kube-bench-prepare-plan/prepare/assess`
   routes over the complete disjoint RKE2 cohort. Keep target-native pinned
   binary/configuration, all-host pre-write checks, read-only preparation check,

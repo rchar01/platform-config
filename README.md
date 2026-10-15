@@ -108,6 +108,10 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   routes run the pinned scanner on every node and collect private report-only
   findings using Rancher's pinned RKE2 CIS 2.0 configuration. Incomplete execution
   fails; API exclusions and manual/effective-configuration review remain explicit.
+- **API audit logging:** optional [Metadata-only auditing](docs/rke2-operations.md#api-audit-logging)
+  stages a protected policy before server configuration, using RKE2's native log
+  rotation and the existing serial convergence workflow. Private inventory selects
+  it with `rke2_audit_enabled: true`; verify actual events and retention capacity.
 - **Ingress selection:** `platform_ingress_controller: none` installs neither
   bundled Traefik nor platform Kong. Existing bundled Traefik uses the fixed
   [plan/manual removal and explicit recovery routes](docs/rke2-ingress-none.md),
