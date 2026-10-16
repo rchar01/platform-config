@@ -301,11 +301,15 @@ def _completion(objects, chart, startup):
     values_volume = {"name": "values", "projected": {"defaultMode": 420, "sources": [
         {"secret": {"name": "chart-values-" + release, "items": items}},
     ]}}
+    # Pinned K3s PrepareServer/setNoProxyEnv creates this even without inherited
+    # proxies. Bind it to the startup guard's defaults, not observed env values.
     expected_env = {
         "NAME": release, "CHART_NAMESPACE": "kube-system", "TARGET_NAMESPACE": spec["targetNamespace"],
         "CHART": release + "/" + spec["chart"], "REPO": spec["repo"], "VERSION": spec["version"],
         "HELM_DRIVER": "secret", "FAILURE_POLICY": "reinstall", "HELM_VERSION": spec.get("helmVersion", ""),
         "AUTH_PASS_CREDENTIALS": "false", "INSECURE_SKIP_TLS_VERIFY": "false", "PLAIN_HTTP": "false",
+        "NO_PROXY": ",".join((".svc", "." + startup.GLOBALS["global.clusterDomain"],
+                              startup.GLOBALS["global.clusterCIDR"], startup.GLOBALS["global.serviceCIDR"])),
     }
 
     def container(template):
@@ -342,9 +346,8 @@ def _completion(objects, chart, startup):
         revision = env.get("EXPECTED_RELEASE_REVISION")
         v.need(revision is None or (re.fullmatch(r"[1-9][0-9]{0,18}", revision)
                                    and int(revision) <= 9223372036854775807), "preparation-job-environment")
-        # v0.17.1 setProxyEnv skips empty/unset variables. Nonempty inherited
-        # proxies remain outside this fixed profile; no empty native entries
-        # need admitting and no arbitrary environment is normalized away.
+        # v0.17.1 setProxyEnv forwards the generated NO_PROXY. The exact map
+        # still rejects inherited prefixes, other proxies and unknown entries.
         v.need({key: value for key, value in env.items() if key != "EXPECTED_RELEASE_REVISION"} == expected_env,
                "preparation-job-environment")
         return env

@@ -71,6 +71,9 @@ def proof(snapshot, release, full=False, ca=False, message="Upgrading helm chart
         {"name": "AUTH_PASS_CREDENTIALS", "value": "false"},
         {"name": "INSECURE_SKIP_TLS_VERIFY", "value": "false"},
         {"name": "PLAIN_HTTP", "value": "false"},
+        # K3s 7632c79a8a39 PrepareServer/setNoProxyEnv runs even with no
+        # inherited proxies, before the embedded Helm controller starts.
+        {"name": "NO_PROXY", "value": ".svc,.cluster.local,10.42.0.0/16,10.43.0.0/16"},
         {"name": "FAILURE_POLICY", "value": "reinstall"},
         {"name": "EXPECTED_RELEASE_REVISION", "value": "1"},
     ]
@@ -385,6 +388,42 @@ def test_values_repo_ca_vector_and_real_install_message(preparation_module, mana
         proof(evidence[2][host]["cluster"], "kube-vip", ca=True, message="Installing helm chart\n")
     preparation, cohort = prepare(preparation_module, evidence, startup_guard)
     preparation_module.verify(published(evidence, preparation)[2], cohort, preparation, startup_guard)
+
+
+def test_native_no_proxy_is_exact_in_job_and_pod(preparation_module, managed_evidence, startup_guard):
+    baseline = objects(managed_evidence)
+    chart_id = identity("HelmChart", "kube-vip")
+    native = ".svc,.cluster.local,10.42.0.0/16,10.43.0.0/16"
+    original = copy.deepcopy(baseline)
+    preparation_module._completion(baseline, baseline[chart_id], startup_guard)
+    assert baseline == original
+    valid = {"name": "NO_PROXY", "value": native}
+    cases = {
+        "absent": [],
+        "empty": [{"name": "NO_PROXY"}],
+        "wildcard": [{"name": "NO_PROXY", "value": "*"}],
+        "inherited-prefix": [{"name": "NO_PROXY", "value": "sensitive.example," + native}],
+        "reordered": [{"name": "NO_PROXY", "value": ".cluster.local,.svc,10.42.0.0/16,10.43.0.0/16"}],
+        "wrong-cidr": [{"name": "NO_PROXY", "value": ".svc,.cluster.local,10.44.0.0/16,10.43.0.0/16"}],
+        "wrong-type": [{"name": "NO_PROXY", "value": False}],
+        "duplicate": [valid, valid],
+        "reference": [{"name": "NO_PROXY", "valueFrom": {
+            "configMapKeyRef": {"name": "sensitive", "key": "proxy"}}}],
+    }
+    for name in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "no_proxy"):
+        for value in ("", "sensitive-value"):
+            cases[name + ("-empty" if not value else "-set")] = [valid, {"name": name, "value": value}]
+    for kind in ("Job", "Pod"):
+        for case, entries in cases.items():
+            bad = copy.deepcopy(baseline)
+            suffix = "-sample" if kind == "Pod" else ""
+            obj = bad[kind + "/kube-system/helm-install-kube-vip" + suffix]
+            pod_spec = obj["spec"]["template"]["spec"] if kind == "Job" else obj["spec"]
+            helm = pod_spec["containers"][0]
+            helm["env"] = [entry for entry in helm["env"] if entry["name"] != "NO_PROXY"] + copy.deepcopy(entries)
+            with pytest.raises(preparation_module.v.Invalid, match="^preparation-job-environment$") as error:
+                preparation_module._completion(bad, bad[chart_id], startup_guard)
+            assert "sensitive" not in str(error.value), (kind, case)
 
 
 def test_stale_job_noop_pod_and_native_binding_refusals(preparation_module, managed_evidence, startup_guard):

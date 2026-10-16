@@ -211,6 +211,8 @@
   successful revision-mismatch no-op), strict API VIP TLS, full-cohort health,
   a real zero-change second apply and a zero-change post-check. No source/API
   repair, restarts, new target journals, automatic rollback or migration chaining.
+  Require the exact RKE2-generated `NO_PROXY` for the pinned network defaults;
+  reject other proxy inputs and keep Job/Pod environments equal.
   Retain partial writes for review; use the shared CI writer lock and exclude
   concurrent lifecycle/out-of-band work. Offline proof is not live qualification.
   See [Chart Preparation](docs/rke2-ingress-none.md#separate-chart-preparation).

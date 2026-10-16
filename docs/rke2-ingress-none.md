@@ -214,6 +214,15 @@ are outside preparation even when the ordinary startup guard admits them.
 Preparation does not adopt arbitrary HelmCharts or repair a complete source whose
 live object differs.
 
+With the pinned network defaults and no inherited bypass entries, RKE2/K3s
+supplies `NO_PROXY=.svc,.cluster.local,10.42.0.0/16,10.43.0.0/16` to the embedded
+Helm controller even without an operator proxy. Preparation requires that exact
+native value in both the Job and Pod, derived from the fixed domain/Pod/Service
+CIDR defaults. Missing, duplicated or referenced entries, added bypass prefixes,
+other proxy variables and Job/Pod environment drift remain refusals. See the
+pinned [K3s producer](https://github.com/k3s-io/k3s/blob/7632c79a8a39/pkg/server/server.go#L513-L527)
+and [helm-controller forwarding](https://github.com/k3s-io/helm-controller/blob/v0.17.1/pkg/controllers/chart/chart.go#L1060-L1084).
+
 **Native reconciliation can run Helm jobs and roll workloads.** Exclude other
 lifecycle/out-of-band operations and use the shared CI writer lock. Publication
 is atomic per file, not across charts: a failure can leave prepared sources
