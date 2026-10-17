@@ -55,6 +55,20 @@ Corporate proxies and internal artifact mirrors can be configured by overriding 
 
 Ansible expects `k8s_bastion_policy_src` to point at the final rendered access policy. Policy rendering and environment overlay merging happen before Ansible or outside this repository. Use `platform-bastion-policy` from `platform-tools` when you want a shared validator/renderer for that pre-render step.
 
+The user certificate lifetime is selected by policy `csr.ttl.defaultSeconds`,
+within `csr.ttl.minSeconds` and `csr.ttl.maxSeconds`. Select `3600` for a one-hour
+default and `900` for `csr.renewal.thresholdSeconds`. Explicit private policy
+values take precedence; changing role timer defaults does not rewrite policy or
+change certificates already issued. The policy renderer requires explicit timing
+values even when a newer runtime provides fallbacks.
+
+The renewal timer checks one minute after boot, every five minutes thereafter,
+with up to one minute of jitter. For shorter configured or signer-capped leaves,
+ensure the timer interval, jitter, timer accuracy, and issuance time fit inside
+the runtime's effective renewal window. The newer runtime caps that window at
+one quarter of the issued validity interval. Consume a compatible runtime
+release explicitly; the role does not advance its vendored runtime automatically.
+
 ## Managed Host Requirements
 
 Bastion hosts need:

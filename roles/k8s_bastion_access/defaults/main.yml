@@ -178,9 +178,10 @@ k8s_bastion_csr_approver_on_boot: 1min
 k8s_bastion_csr_approver_on_active: 2min
 k8s_bastion_csr_cleanup_on_boot: 10min
 k8s_bastion_csr_cleanup_on_active: 6h
-k8s_bastion_cert_renew_on_boot: 10min
-k8s_bastion_cert_renew_on_active: 30min
-k8s_bastion_cert_renew_jitter: 5min
+# Check frequently enough for a one-hour leaf with a 15-minute renewal window.
+k8s_bastion_cert_renew_on_boot: 1min
+k8s_bastion_cert_renew_on_active: 5min
+k8s_bastion_cert_renew_jitter: 1min
 k8s_bastion_cluster_status_on_boot: 30s
 k8s_bastion_cluster_status_on_active: 30s
 
