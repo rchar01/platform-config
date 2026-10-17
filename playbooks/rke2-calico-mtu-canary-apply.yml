@@ -1,0 +1,21 @@
+---
+- name: Apply and verify one reviewed single-server Calico MTU canary
+  hosts: rke2_cluster
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Admit the complete canary cohort before target access
+      ansible.builtin.import_tasks: ../roles/rke2/tasks/calico_mtu_canary_scope.yml
+
+    - name: Apply the exact reviewed canary and require real zero-change replay
+      platform_rke2_calico_mtu_canary:
+        operation: apply
+      register: rke2_calico_mtu_result
+      when: inventory_hostname == rke2_calico_mtu_node
+      no_log: true
+      failed_when: false
+
+    - name: Require complete bounded canary results
+      ansible.builtin.import_tasks: ../roles/rke2/tasks/calico_mtu_canary_result.yml

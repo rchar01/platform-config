@@ -111,6 +111,57 @@ It records the exact qualified package, chart, and release-bundle inputs, where
 each fetch originates, and which dynamic upstream services require internal
 mirroring for a finite firewall policy.
 
+## CNI Convergence Guard
+
+`rke2_cni` remains `calico` by default. Set the same canonical RKE2 selector
+string across the cluster: `calico`, `cilium`, `canal`, `flannel`, or `none`,
+optionally `multus,` followed by one of the four primary plugins. Admission of
+a selector does not qualify that plugin's installation or networking profile.
+Do not set `cni` or `cni+` through `rke2_extra_config`. Extra-config keys must be
+canonical lowercase native option names, without quotes or whitespace.
+
+Before RKE2 base roles or their dependencies, `playbooks/rke2.yml` checks every
+inventory server, even when a limit selects only an agent or one server. This
+task-only guard runs in both normal and check mode and resolves defaults without
+overwriting inventory. An installed server must already have the desired `cni`
+in its native configuration. A missing selector is not interpreted as the
+Ansible Calico default. Matching installed servers and fresh serial-join peers
+are permitted; partial installations require review.
+
+Inspection requires the standard native RPM binary, configuration, kubeconfig,
+and data paths. It checks protected, bounded files, the fixed systemd launch
+command, its environment sources (including `PassEnvironment`), and sorted
+`config.yaml.d/*.yaml` fragments.
+Duplicate YAML keys, aliases, conflicting fragment selectors, append/path
+overrides, CNI/config/data-directory environment overrides, unsafe metadata and
+pending systemd reloads fail before RKE2 mutation. Raw configuration remains
+inside the protected inspection action; only sanitized state and reason codes
+are exposed. No helper is installed and no configuration or service is changed.
+
+`cni-change-requires-migration` means ordinary convergence would change the
+installed selector. Do not bypass it by editing target configuration or deleting
+state. A separately qualified migration is required; this guard does not
+implement Calico-to-Cilium migration. Configuration agreement is not observation
+of the running dataplane, connectivity, or policy enforcement. Exclude concurrent
+out-of-band configuration and lifecycle changes during inspection and convergence.
+
+The separate [Calico-to-Cilium preparation preflight](rke2-cilium-migration.md)
+adds full-cohort native health, artifact, addressing/IPAM and policy observations.
+Its successful `observed` result is not migration authorization.
+
+The role repeats the guard before its own tasks, but role-only callers have
+already run meta dependencies. The strong pre-role barrier belongs to
+`rke2.yml`; it does not protect earlier, unrelated plays in `site.yml`.
+
+Focused offline verification uses the real guard and fixed-playbook ordering
+with relocated files and synthetic native observations:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
+  timeout 300s python -m pytest -n 0 -x --durations=5 \
+  tests/python/test_rke2_cni.py
+```
+
 ## API Audit Logging
 
 Set the strict boolean `rke2_audit_enabled: true` in private inventory to select

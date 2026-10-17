@@ -1,0 +1,18 @@
+---
+- name: Report the bounded canary outcome
+  ansible.builtin.debug:
+    msg: "{{ hostvars[rke2_calico_mtu_node].rke2_calico_mtu_result.summary }}"
+  when: inventory_hostname == rke2_calico_mtu_node
+
+- name: Require completed canary and controller evidence on every host
+  ansible.builtin.assert:
+    that:
+      - rke2_calico_mtu_scope_complete is sameas true
+      - hostvars[rke2_calico_mtu_node].rke2_calico_mtu_result.observed is sameas true
+      - hostvars[rke2_calico_mtu_node].rke2_calico_mtu_result.summary.complete is sameas true
+      - hostvars[rke2_calico_mtu_node].rke2_calico_mtu_result.summary.phase == 'complete'
+      - hostvars[rke2_calico_mtu_node].rke2_calico_mtu_result.summary.change_uncertain is sameas false
+      - hostvars[rke2_calico_mtu_node].rke2_calico_mtu_result.summary.runtime_acceptance is sameas false
+      - hostvars[rke2_calico_mtu_node].rke2_calico_mtu_result.summary.migration_authorized is sameas false
+    fail_msg: Canary action is incomplete; retain evidence for separate review without retry or automatic recovery.
+  no_log: true

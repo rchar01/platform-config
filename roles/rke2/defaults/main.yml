@@ -55,6 +55,7 @@ rke2_sysctl:
   net.bridge.bridge-nf-call-ip6tables: "1"
   net.ipv4.ip_forward: "1"
 
+# Ordinary convergence requires this to match the installed native selector.
 rke2_cni: calico
 platform_ingress_controller: traefik
 rke2_disable: []

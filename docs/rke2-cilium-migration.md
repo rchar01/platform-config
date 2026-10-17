@@ -1,0 +1,188 @@
+# Calico-to-Cilium Migration Preparation
+
+`playbooks/rke2-cilium-migration-preflight.yml` is a **read-only predecessor
+inspection**, initially for the dev qualification effort. It does not install
+Cilium, remove Calico, change desired state, restart services, or authorize a
+migration. The ordinary [CNI convergence guard](rke2-operations.md#cni-convergence-guard)
+continues to reject an installed selector change.
+
+## Run the Preflight
+
+Use the existing controller tooling with the reviewed private inventory:
+
+```bash
+make check ENV=dev \
+  PLAYBOOK=playbooks/rke2-cilium-migration-preflight.yml \
+  LIMIT=rke2_cluster
+```
+
+The playbook requires the literal `rke2_cluster` limit and its complete,
+disjoint server/agent cohort. A host list or partial limit is rejected before
+target access. Keep `rke2_cni: calico` (or its public default) and
+`platform_ingress_controller: none` during inspection. This public playbook
+does not encode private hostnames or an environment identity; select the
+approved dev inventory deliberately. There is no launcher or CI selector for
+this preflight yet, and it is not included in ordinary convergence or `site.yml`.
+
+An observed SELinux MTU-read blocker has a separate
+[single-server Calico MTU canary](rke2-calico-mtu-canary.md) with fixed GitLab
+plan/manual-action integration. Its successful-apply-only rollback does not
+authorize CNI migration or replace this full-cohort predecessor assessment.
+
+Both normal and check-mode invocation perform the same read-only observations.
+No role dependencies run. Python's standard library and the installed RKE2 tools
+are used on targets; YAML validation remains on the controller. Native calls
+are time/output bounded and use the local API with the installed kubeconfig.
+Collection rejects incomplete pagination rather than treating a partial list as
+the complete cluster. The supported bound is 500 items per resource list and
+32 MiB of total native evidence per node. No helper, journal or report file is
+installed or written. Exclude concurrent lifecycle work and out-of-band changes.
+
+## What Is Observed
+
+The initial profile is deliberately narrow: Rocky 10, x86_64, native RPM
+RKE2 `v1.35.5+rke2r2`, IPv4, Calico `v3.32.0`, VXLAN, Calico IPAM with strict
+affinity, and kube-proxy retained. It requires healthy active/enabled native
+services, the exact inventory node identities, and coherent network declarations.
+
+The preflight checks:
+
+- **Every node:** native configuration and version, service/process identity,
+  platform/kernel observations, and the protected Calico CNI conflist at
+  `/etc/cni/net.d/10-calico.conflist`. This fixed profile does not discover or
+  fall back to alternative CNI directories.
+- **Every server:** local API readiness, exact Ready node cohort and version,
+  embedded-etcd member identity, local endpoint status, and common quorum/leader.
+  The two etcd observations execute the installed `etcdctl` in the existing
+  static Pod; they do not create a workload or change etcd data.
+- **Ingress:** the existing task-only guard verifies current platform ingress
+  absence and rejects unfinished or malformed ingress migration records.
+  Records must be absent on all servers or observed complete on all servers.
+  Historical completion is recognized independently of current absence; this is
+  not a replay of old ingress hashes against later configuration. Existing
+  ingress helpers and journals are unchanged.
+- **Calico artifacts:** exact embedded chart archives, fixed local source/live
+  HelmChart specification agreement, native AddOn ownership, owned completed
+  installation Jobs with the pinned native owner-reference contract below, and
+  the pinned 32-CRD API identity/ownership set. A missing or failed API is not an
+  empty resource list.
+- **Calico health:** current-generation Installation status, TigeraStatus,
+  operator/Node/Typha/kube-controller rollout and expected image references.
+- **Addressing:** configured Pod/Service/DNS ranges, ServiceCIDR API agreement,
+  node PodCIDRs, actual pools and IPAM blocks, Service addresses and active Pod
+  addresses. Calico block allocation is **not assumed to match node PodCIDRs**;
+  the report counts blocks outside their owner's Kubernetes PodCIDR for review.
+- **Review blockers:** competing fixed CNI artifacts, HelmChartConfig
+  customization, and Calico-specific policy, BGP, host-endpoint, network-set,
+  reservation, staged-policy and optional operator-feature resources.
+
+Kubernetes NetworkPolicies are counted separately, including policies with
+`ipBlock` peers. Their existence is not automatically a blocker, and successful
+inspection does not establish Cilium's equivalent allow/deny behavior. Native
+Tier/Felix configuration and allocation details still require migration design
+review. Raw configurations, policy bodies, workload environment and chart
+payloads stay inside protected processing; only bounded summaries and static
+reason codes are reported. Treat report output as private operational evidence.
+
+## Artifact Provenance
+
+The Calico chart-content SHA-256 pins were extracted from the released
+`docker.io/rancher/rke2-runtime:v1.35.5-rke2r2` Linux/amd64 manifest
+`sha256:0dd44dd0469146ae7ba81893ee9791425dcb56d53713fb03c54e1df2bda9d1e1`
+and its digest-verified layer
+`sha256:4d61235bd89a11b7026f391505bed68463c76cbe534688eaa756aca14decd87b`.
+
+| Embedded chart | Version | Decoded archive SHA-256 |
+| --- | --- | --- |
+| `rke2-calico` | `v3.32.003` | `6ca1befae58b0c72284099a1f6cb554e32dc06c4563513308e5b864cea00139b` |
+| `rke2-calico-crd` | `v3.32.003` | `6ae47951f97230e4b01e263e80b22bfb63b7f402f8aea571b510f3207d0fdfd0` |
+
+Both releases use Helm namespace `kube-system`; the operator Deployment lives
+in `tigera-operator`. The workload owner is `Installation/default`, while the
+operator and CRDs have their respective Helm release ownership. The packaged
+operator is `v1.42.0`. The CRD chart serves legacy `crd.projectcalico.org/v1`,
+`operator.tigera.io/v1`, and `policy.networking.k8s.io/v1alpha2`, including
+`ClusterNetworkPolicy`. It does not contain `projectcalico.org/v3` CRDs.
+
+The [pinned RKE2 dependency graph](https://github.com/rancher/rke2/blob/v1.35.5%2Brke2r2/go.mod#L76-L85)
+selects Helm-controller `v0.17.1` and Wrangler `v3.4.0`. Its
+[K3s Helm-controller registration](https://github.com/k3s-io/k3s/blob/7632c79a8a39/pkg/server/server.go#L241-L252)
+uses `WithSetOwnerReference(false, false)`, and
+[Wrangler emits both boolean pointers](https://github.com/rancher/wrangler/blob/v3.4.0/pkg/apply/desiredset_process.go#L120-L128).
+Each Calico installation Job must therefore have exactly one six-field owner
+reference: `apiVersion: helm.cattle.io/v1`, `kind: HelmChart`, its exact chart
+`name` and live chart `uid`, and explicitly boolean `controller: false` and
+`blockOwnerDeletion: false`. Missing, extra, conflicting or malformed references
+fail closed, including omitted flags, strings and numeric zero. These flags are
+specific to Helm installation Jobs; operator-owned Calico workloads retain their
+separate controller-reference checks. Owner UID binding and completed Job status
+remain separate checks, and neither establishes Helm release freshness.
+
+The operator's pinned
+[`DefaultCNIDirectories`](https://github.com/tigera/operator/blob/d52eb950de28b06f90623544ee09f322d931651b/pkg/render/node.go#L1890-L1907)
+uses `/etc/cni/net.d` for RKE2, and its
+[installer environment](https://github.com/tigera/operator/blob/d52eb950de28b06f90623544ee09f322d931651b/pkg/render/node.go#L1304-L1314)
+selects `10-calico.conflist`. The chart's
+[values](https://github.com/rancher/rke2-charts/blob/bc30727a56141bd1bdc16607655136129382635a/charts/rke2-calico/rke2-calico/v3.32.003/values.yaml)
+and [Installation template](https://github.com/rancher/rke2-charts/blob/bc30727a56141bd1bdc16607655136129382635a/charts/rke2-calico/rke2-calico/v3.32.003/templates/crs/custom-resources.yaml)
+do not override that directory. Source defaults establish the profile expectation;
+the preflight must still observe each node's protected file.
+
+The [RKE2 build](https://github.com/rancher/rke2/blob/v1.35.5%2Brke2r2/charts/build-chart.sh)
+modifies chart metadata before embedding. Public chart-repository archive
+digests are therefore not substitutes for these native pins. A different runtime
+requires a new review even when version labels match. These are predecessor
+identity pins, not a recommendation to deploy an unreviewed software version.
+Version/advisory review and immutable Cilium image selection remain prerequisites
+for a later migration implementation.
+
+## Interpret the Result
+
+- **`status: blocked`:** a required observation failed, evidence disagreed, or a
+  reported customization needs review. The playbook fails; it does not repair
+  anything. `observations_complete` distinguishes completed inspection with
+  review blockers from missing/unqualified evidence.
+- **`status: observed`:** the bounded predecessor observations succeeded without
+  those blockers. Every host must finish with zero changes.
+- **`migration_authorized: false`:** always. Neither state is permission to
+  change CNI or proof that an in-place conversion will succeed.
+
+Collector failures report `node-observation-<stage>-<reason>`, using fixed
+allowlists on both sides of the transport. For example,
+`node-observation-cni-missing-cni-directory` identifies the missing expected
+directory. Unexpected exceptions use `inspection-failed` within the known stage;
+module loading is covered by `source-load`. Missing, malformed, oversized or
+unrecognized failure envelopes remain `node-observation-unavailable`. Native
+stderr and arbitrary exception text never become report diagnostics.
+
+The report keeps explicit remaining review items for Calico teardown ordering,
+old sandbox retirement, outage/backup/recovery arrangements, actual NetworkPolicy
+traffic tests, kernel/MTU/image qualification, and Helm release/job freshness.
+An owned completed Helm Job alone does not prove that its installed release
+matches every current value. This preflight deliberately does not read Helm
+release Secrets or assert full stored-release equivalence.
+
+RKE2 documents changing the primary CNI on a running cluster as unsupported and
+untested. The intended in-place, planned-outage conversion therefore still needs
+a separately implemented and rehearsed transition and recovery procedure.
+
+## Offline Verification
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
+  timeout 600s python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_rke2_cilium_preflight.py \
+  tests/python/test_rke2_cilium_preflight_target.py
+```
+
+These tests exercise the shipped playbook, existing guards, all-host barriers,
+real validators and native typed-list/file readers with synthetic I/O. They also
+check check-mode behavior, unchanged target files, original ingress helper pins,
+and token/policy suppression under verbose diff output. Generated-probe tests
+execute the complete wrapper with relocated native I/O, including the operator's
+CNI layout, module-load failures and sanitized rejection envelopes. They do not establish
+live dev acceptance, Cilium connectivity, migration reversibility, or a deployment-specific
+rollout qualification.
+The Job ownership matrix covers both Calico charts, strict native boolean flags,
+foreign UID/name/GVK, incomplete or additional references, and the shipped
+playbook's sanitized rejection of a foreign Job on the final server.

@@ -9,6 +9,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added fixed CI-only Calico MTU canary plan/apply and successful-apply-only
+  rollback routes, with selected-server scope, source-bound private artifacts,
+  native SELinux transaction guards and zero-change replay/post-check. Offline
+  tests cover target logic and the GitLab/controller handoff; live qualification
+  and Cilium migration remain separate.
 - Added optional digest-pinned apps and platform Runner build images, with
   independent executor/admission allowlists, retained-Pod checks and smoke probes.
   Preserve the shared default job image; additional lists default to empty.

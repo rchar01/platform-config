@@ -1,7 +1,7 @@
 """Real ingress task chains, with relocated target files and audited native I/O.
 
-The ordinary playbook uses mutation sentinels for base roles. All ingress and
-CoreDNS includes and both complete smoke playbooks are the shipped sources.
+The ordinary playbook uses mutation sentinels for base roles. All ingress,
+CoreDNS and CNI guards and both complete smoke playbooks are the shipped sources.
 """
 
 from __future__ import annotations
@@ -54,10 +54,17 @@ def scenario(repo_root, isolated_test_dir, command_runner):
         shutil.copytree(repo_root / "roles/rke2" / directory, role / directory)
     plugins = root / "plugins/module_utils"
     plugins.mkdir(parents=True)
-    helper = (repo_root / "plugins/module_utils/platform_rke2_ingress.py").read_text()
-    helper = helper.replace('ROOT = Path("/")', 'ROOT = Path(os.environ.get("FIXTURE_ROOT", "/"))')
-    helper = helper.replace("metadata.st_uid != 0", "metadata.st_uid != os.geteuid()")
-    (plugins / "platform_rke2_ingress.py").write_text(helper)
+    for name in ("platform_rke2_ingress.py", "platform_rke2_cni.py"):
+        helper = (repo_root / "plugins/module_utils" / name).read_text()
+        helper = helper.replace('ROOT = Path("/")', 'ROOT = Path(os.environ.get("FIXTURE_ROOT", "/"))')
+        helper = helper.replace("metadata.st_uid != 0", "metadata.st_uid != os.geteuid()")
+        helper = helper.replace("metadata.st_uid == 0", "metadata.st_uid == os.geteuid()")
+        (plugins / name).write_text(helper)
+    actions = root / "plugins/action"
+    actions.mkdir()
+    (actions / "platform_rke2_cni.py").write_text(
+        (repo_root / "plugins/action/platform_rke2_cni.py").read_text().replace("/usr/bin/python3", sys.executable)
+    )
     # Only relocate the host filesystem and owner in tests, not its checks.
     inspect = role / "tasks/ingress_inspect.yml"
     tasks = yaml.safe_load(inspect.read_text())
@@ -72,6 +79,15 @@ def scenario(repo_root, isolated_test_dir, command_runner):
         "== hostvars[item].test_root ~ '/etc/rancher/rke2/rke2.yaml'",
     )
     validate.write_text(text)
+    inspect = role / "tasks/cni_inspect.yml"
+    tasks = yaml.safe_load(inspect.read_text())
+    tasks[0]["environment"] = {"FIXTURE_ROOT": "{{ hostvars[rke2_cni_source_host].test_root }}"}
+    inspect.write_text(yaml.safe_dump(tasks, sort_keys=False))
+    validate = role / "tasks/cni_preflight.yml"
+    validate.write_text(validate.read_text().replace(
+        "== '/etc/rancher/rke2/rke2.yaml'",
+        "== hostvars[item].test_root ~ '/etc/rancher/rke2/rke2.yaml'",
+    ))
     inspect = role / "tasks/coredns_inspect.yml"
     tasks = yaml.safe_load(inspect.read_text().replace("item.stat.uid == 0", f"item.stat.uid == {os.getuid()}"))
     prefix = "{{ hostvars[rke2_coredns_source_host].test_root }}"
@@ -85,7 +101,10 @@ def scenario(repo_root, isolated_test_dir, command_runner):
     (role / "tasks/ordinary_main.yml").write_text(yaml.safe_dump(original_main, sort_keys=False))
     # Keep the real ordering of all preflight imports; stop before host mutation.
     (role / "tasks/main.yml").write_text(yaml.safe_dump([
-        *original_main[:2], {"name": "BASE MUTATION SENTINEL", "ansible.builtin.debug": {"msg": "base reached"}},
+        *(task for task in original_main if task.get("ansible.builtin.import_tasks") in {
+            "coredns_preflight.yml", "ingress_preflight.yml", "cni_preflight.yml",
+        }),
+        {"name": "BASE MUTATION SENTINEL", "ansible.builtin.debug": {"msg": "base reached"}},
     ], sort_keys=False))
     for dependency in ("rocky_repository_policy", "registry_ca_trust", "firewalld"):
         tasks_dir = root / "roles" / dependency / "tasks"
@@ -112,11 +131,19 @@ class CallbackModule(CallbackBase):
     bin_dir.mkdir()
     systemctl = bin_dir / "systemctl"
     systemctl.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
+from pathlib import Path
 state = json.load(open(os.environ["FIXTURE_STATE"]))
 if sys.argv[1:2] == ["is-active"]:
     print("active")
 elif sys.argv[1:3] == ["show", "rke2-server.service"]:
-    print(state.get("unit", "LoadState=loaded\\nExecStart={ path=/usr/bin/rke2 ; argv[]=/usr/bin/rke2 server ; ignore_errors=no ; }\\nEnvironment=\\nEnvironmentFiles=/etc/sysconfig/rke2-server (ignore_errors=yes)"))
+    default = "LoadState=loaded\\nExecStart={ path=/usr/bin/rke2 ; argv[]=/usr/bin/rke2 server ; ignore_errors=no ; }\\nEnvironment=\\nEnvironmentFiles=/etc/sysconfig/rke2-server (ignore_errors=yes)"
+    if not (Path(os.environ["FIXTURE_ROOT"]) / "usr/bin/rke2").exists():
+        default = "LoadState=not-found\\nExecStart=\\nEnvironment=\\nEnvironmentFiles="
+    print(state.get("unit", default))
+    if "--property=NeedDaemonReload" in sys.argv:
+        print("NeedDaemonReload=" + state.get("reload", "no"))
+    if "--property=PassEnvironment" in sys.argv:
+        print("PassEnvironment=" + state.get("pass_environment", ""))
 else:
     sys.exit("unexpected systemctl command: " + repr(sys.argv))
 ''')
@@ -180,12 +207,13 @@ else:
         return destination
 
     def installed(host, selector="none"):
-        write(host, CONFIG, yaml.safe_dump({"ingress-controller": selector}))
+        write(host, CONFIG, yaml.safe_dump({"ingress-controller": selector, "cni": "calico"}))
         write(host, "etc/rancher/rke2/rke2.yaml", "synthetic kubeconfig\n")
         write(host, "usr/bin/rke2", "synthetic package\n", 0o755)
         (targets[host] / MANIFESTS).mkdir(parents=True, exist_ok=True)
 
-    def run(*, play="preflight", check=False, limit=None, state=None, variables=None, peer=None, omit_selector=False, subset=False):
+    def run(*, play="preflight", check=False, limit=None, state=None, variables=None, peer=None, omit_selector=False, subset=False,
+            verbose=False):
         supplied = {
             "ansible_connection": "local", "ansible_python_interpreter": sys.executable,
             "platform_ingress_controller": "none", "rke2_kubectl": str(kubectl),
@@ -209,8 +237,9 @@ else:
         (root / "state.json").write_text(json.dumps(state or {}))
         for log in (root / "calls", root / "events"):
             log.write_text("")
-        if play in ("preflight", "role", "absence"):
-            source = {"preflight": "ingress_preflight.yml", "role": "ordinary_main.yml", "absence": "ingress_absence.yml"}[play]
+        if play in ("preflight", "role", "absence", "cni"):
+            source = {"preflight": "ingress_preflight.yml", "role": "ordinary_main.yml",
+                      "absence": "ingress_absence.yml", "cni": "cni_preflight.yml"}[play]
             plays = [{"hosts": "server1", "gather_facts": False, "environment": {
                 "FIXTURE_STATE": str(root / "state.json"), "FIXTURE_CALLS": str(root / "calls"),
                 "PATH": str(bin_dir) + ":" + os.environ["PATH"],
@@ -219,6 +248,12 @@ else:
                 plays[0]["tasks"].append({"ansible.builtin.assert": {"that": [
                     "platform_ingress_controller is not defined", "rke2_ingress_selection == 'traefik'",
                 ]}})
+            if play == "cni":
+                plays[0]["tasks"].append({"ansible.builtin.debug": {"var": "rke2_cni_inspection"}})
+                if "rke2_cni" not in supplied:
+                    plays[0]["tasks"].append({"ansible.builtin.assert": {"that": [
+                        "rke2_cni is not defined", "rke2_cni_selection == 'calico'",
+                    ]}})
             if play == "absence":
                 # A migration caller may supply an include/play variable rather
                 # than a host fact; exercise that exact task-only interface.
@@ -230,8 +265,11 @@ else:
         return command_runner.run([
             "ansible-playbook", "-i", inventory_file, playbook,
             *(["--check"] if check else []), *(["--limit", limit] if limit else []),
+            *(["-vvv", "--diff"] if verbose else []),
         ], cwd=root, environment={
             "ANSIBLE_ROLES_PATH": str(root / "roles"), "FIXTURE_EVENTS": str(root / "events"),
+            "ANSIBLE_ACTION_PLUGINS": str(root / "plugins/action") + ":" + str(repo_root / "plugins/action"),
+            "ANSIBLE_MODULE_UTILS": str(plugins) + ":" + str(repo_root / "plugins/module_utils"),
             "ANSIBLE_CALLBACK_PLUGINS": str(callbacks), "ANSIBLE_CALLBACKS_ENABLED": "ingress_audit",
         }, timeout=90)
 

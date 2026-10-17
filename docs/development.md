@@ -5,6 +5,11 @@ Python packages, Ansible collections, and linters out of the host environment.
 See the [Testing Guide](testing.md) for the reusable Python and Bash test model,
 container isolation design, execution lanes, and dependency-pinning details.
 
+The [Calico MTU canary checks](rke2-calico-mtu-canary.md#bounds-and-verification)
+exercise native transaction logic, artifact custody, real Ansible entry points
+and fixed launcher evidence offline. The separate `platform-ci` actual-owner
+fixture joins rendered CI shell to these entry points without managed-host access.
+
 ```bash
 make deps
 make shell

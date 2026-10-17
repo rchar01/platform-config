@@ -105,10 +105,35 @@ def scenario(repo_root, isolated_test_dir, command_runner):
         text = text.replace("retries: 60", "retries: 1").replace("delay: 5", "delay: 0")
         text = text.replace("--timeout=300s", "--timeout=0s")
         (role / "tasks" / path.name).write_text(text)
-    # The fixed playbook also runs the real task-only ingress validator. Its
+    # The fixed playbook also runs real task-only ingress and CNI validators. Their
     # namespaced defaults are supplied by the defaults directory copied above.
-    for name in ("ingress_preflight.yml", "ingress_validate.yml", "ingress_inspect.yml", "ingress_absence.yml"):
+    for name in ("ingress_preflight.yml", "ingress_validate.yml", "ingress_inspect.yml", "ingress_absence.yml",
+                 "cni_inspect.yml"):
         shutil.copyfile(repo_root / "roles/rke2/tasks" / name, role / "tasks" / name)
+    cni_preflight = (repo_root / "roles/rke2/tasks/cni_preflight.yml").read_text()
+    cni_preflight = cni_preflight.replace("/etc/rancher/rke2/rke2.yaml", str(target / "kubeconfig"))
+    cni_preflight = cni_preflight.replace("/var/lib/rancher/rke2", str(target / "var/lib/rancher/rke2"))
+    (role / "tasks/cni_preflight.yml").write_text(cni_preflight)
+    # Keep the real action and validation; only native target probe I/O is doubled.
+    action_plugins = root / "action_plugins"
+    action_plugins.mkdir()
+    (action_plugins / "platform_rke2_cni.py").write_text(f"""import importlib.util
+import json
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location('real_rke2_cni', {str(repo_root / 'plugins/action/platform_rke2_cni.py')!r})
+real = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(real)
+
+class ActionModule(real.ActionModule):
+    def _execute_module(self, module_name, module_args, **kwargs):
+        assert module_name == 'ansible.legacy.command'
+        assert module_args == {{
+            'argv': ['/usr/bin/python3', '-c', Path(real.validation.__file__).read_text()],
+            'expand_argument_vars': False,
+        }}
+        return {{'rc': 0, 'stdout': json.dumps({{'fresh': False, 'configs': ['cni: calico\\n']}})}}
+""")
     inspection = role / "tasks/coredns_inspect.yml"
     tasks = yaml.safe_load(inspection.read_text())
     target_expr = "{{ hostvars[rke2_coredns_source_host].test_target_root | default(" + json.dumps(str(target)) + ") }}"
@@ -267,6 +292,7 @@ sys.exit(99)
             "ansible-playbook", "-i", inventory, playbook, *(["--check", "--diff"] if check else []),
         ], cwd=root, environment={
             "ANSIBLE_ROLES_PATH": str(root / "roles"),
+            "ANSIBLE_ACTION_PLUGINS": str(action_plugins),
             "ANSIBLE_CALLBACK_PLUGINS": str(callbacks), "ANSIBLE_CALLBACKS_ENABLED": "coredns_actions",
         }, timeout=85)
 

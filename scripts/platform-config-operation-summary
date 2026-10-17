@@ -119,6 +119,10 @@ OPERATIONS = {
     "rke2-ingress-none-status": ("inventory", "connectivity", "ingress-none-status"),
     "rke2-ingress-none-apply": ("inventory", "connectivity", "ingress-none-apply", "ingress-none-post-check"),
     "rke2-ingress-none-recover": ("inventory", "connectivity", "ingress-none-recover", "ingress-none-post-check"),
+    "rke2-calico-mtu-canary-plan": ("inventory", "calico-mtu-canary-plan"),
+    "rke2-calico-mtu-canary-apply": ("inventory", "calico-mtu-canary-apply"),
+    "rke2-calico-mtu-canary-rollback-plan": ("inventory", "calico-mtu-canary-rollback-plan"),
+    "rke2-calico-mtu-canary-rollback": ("inventory", "calico-mtu-canary-rollback"),
     "rke2-host-aliases-apply": (
         "inventory", "connectivity", "host-aliases-check", "host-aliases-apply",
         "host-aliases-post-check", "host-aliases-verify",
@@ -241,6 +245,7 @@ FAILOVER_TIMES = {"failover_elapsed_seconds", "transaction_elapsed_seconds"}
 ALIAS_OPERATIONS = frozenset({"rke2-host-aliases-plan", "rke2-host-aliases-apply"})
 KUBE_BENCH_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-kube-bench-"))
 INGRESS_NONE_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-ingress-none-"))
+CALICO_MTU_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-calico-mtu-canary-"))
 REGISTRY_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("registry-"))
 OPENBAO_PREPARATION_OPERATIONS = frozenset({
     "openbao-host-plan", "openbao-host-apply", "openbao-stage-plan", "openbao-stage-apply",
@@ -251,7 +256,7 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
@@ -289,6 +294,8 @@ UNCHANGED_PHASES = frozenset(
         "ingress-none-plan",
         "ingress-none-status",
         "ingress-none-post-check",
+        "calico-mtu-canary-plan",
+        "calico-mtu-canary-rollback-plan",
         "storage-idempotence",
         "storage-verify",
         "rke2-post-check",
@@ -704,7 +711,7 @@ def command_hosts(args: argparse.Namespace) -> None:
                 raise SummaryError
         records.append({"schema": 1, "kind": "host", "host": node,
                         "role": "server" if node in servers else "agent"})
-    elif node is not None and operation not in OPENBAO_PKI_OPERATIONS:
+    elif node is not None and operation not in OPENBAO_PKI_OPERATIONS | CALICO_MTU_OPERATIONS:
         raise SummaryError
     elif operation in OPENBAO_PROBE_CA_OPERATIONS:
         if getattr(args, "controller_vars", None) is None:
@@ -808,6 +815,8 @@ def command_hosts(args: argparse.Namespace) -> None:
         selected = group_hosts(inventory, "rke2_cluster")
         servers = group_hosts(inventory, "rke2_servers")
         agents = group_hosts(inventory, "rke2_agents")
+        if operation in CALICO_MTU_OPERATIONS and (not isinstance(node, str) or node not in servers):
+            raise SummaryError
         if operation in TRANSPORT_OPERATIONS:
             if not servers or not selected or servers & agents or selected != servers | agents:
                 raise SummaryError
@@ -828,12 +837,15 @@ def command_hosts(args: argparse.Namespace) -> None:
             else:
                 role = "server" if host in servers else "agent"
             records.append({"schema": 1, "kind": "host", "host": host, "role": role})
-        if operation in INGRESS_NONE_OPERATIONS and "platform_ci_ssh_private_key_files_by_target" in values:
+        if operation in INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS and "platform_ci_ssh_private_key_files_by_target" in values:
             metadata = inventory.get("_meta", {})
             hostvars = metadata.get("hostvars") if isinstance(metadata, dict) else None
             if not isinstance(hostvars, dict) or any(not isinstance(hostvars.get(host), dict) for host in selected):
                 raise SummaryError
             validate_target_keys(values, hostvars, selected)
+        if operation in CALICO_MTU_OPERATIONS:
+            # Keep every cohort host in the evidence scope; only this server may change.
+            records.append({"schema": 1, "kind": "calico-mtu-node", "node": node})
     write_records(args.output, records, create=False)
 
 
@@ -905,7 +917,7 @@ def parse_records(path: Path) -> tuple[str, tuple[str, ...], dict[str, str], lis
             allowed_roles = {"registry", "registry-client"}
         if operation in OPENBAO_PROBE_CA_OPERATIONS:
             allowed_roles = {"openbao-probe"}
-        if operation in KUBE_BENCH_OPERATIONS:
+        if operation in KUBE_BENCH_OPERATIONS | CALICO_MTU_OPERATIONS:
             allowed_roles = {"server", "agent"}
         if role not in allowed_roles or host in hosts:
             raise SummaryError
@@ -945,6 +957,17 @@ def command_render(args: argparse.Namespace) -> int:
     if not 0 <= args.status <= 255:
         raise SummaryError
     operation, phases, hosts, records = parse_records(args.input)
+    canary_node = None
+    if operation in CALICO_MTU_OPERATIONS:
+        selections = [record for record in records if record.get("kind") == "calico-mtu-node"]
+        if len(selections) != 1:
+            raise SummaryError
+        selection = selections[0]
+        exact_keys(selection, {"schema", "kind", "node"})
+        canary_node = safe_host(selection.get("node"))
+        if hosts.get(canary_node) != "server":
+            raise SummaryError
+        records.remove(selection)
     through = getattr(args, "through", None)
     if through is not None:
         # Fixed evidence-gated routes require a complete successful prefix before
@@ -995,6 +1018,10 @@ def command_render(args: argparse.Namespace) -> int:
                 raise SummaryError
             if phase.startswith("rke2-deployment-runners-") and hosts.get(host) != "server":
                 raise SummaryError
+            if operation in CALICO_MTU_OPERATIONS and (
+                outcome != "changed" or host != canary_node or phase in UNCHANGED_PHASES or phase == "inventory"
+            ):
+                invalid = True
             if host in hosts:
                 tasks[outcome][task].add(host)
         elif kind == "recap":
@@ -1014,6 +1041,8 @@ def command_render(args: argparse.Namespace) -> int:
             if operation in EVIDENCE_GATED_OPERATIONS and host not in hosts:
                 raise SummaryError
             if phase.startswith("rke2-deployment-runners-") and hosts.get(host) != "server":
+                raise SummaryError
+            if operation in CALICO_MTU_OPERATIONS and phase == "inventory":
                 raise SummaryError
             if host in hosts:
                 key = (phase, host)
@@ -1078,10 +1107,11 @@ def command_render(args: argparse.Namespace) -> int:
                     if (
                         recap["failures"] > 0
                         or recap["unreachable"] > 0
-                        or (operation in ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
+                        or (operation in ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)
+                        or (operation in CALICO_MTU_OPERATIONS and host != canary_node and recap["changed"] > 0)
                     )
                     else "PASS"
                 )
@@ -1135,6 +1165,8 @@ def command_render(args: argparse.Namespace) -> int:
     print(f"Operation: {operation}")
     print("Execution context: " + ("GitLab Runner" if os.environ.get("CI") == "true" else "Operator controller"))
     print(f"Overall: {'PASS' if complete else 'FAIL'}")
+    if operation in CALICO_MTU_OPERATIONS:
+        print(f"Canary node: {canary_node}")
     if operation == "rke2-ingress-none-status":
         print("Status PASS means observation succeeded; inspect complete/status above for migration completion.")
     if operation in FAILOVER_OPERATIONS:

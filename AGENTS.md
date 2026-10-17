@@ -144,6 +144,54 @@
 
 ## RKE2 Runner Boundary
 
+- Ordinary RKE2 convergence has a task-only, read-only all-server CNI guard,
+  active in check mode and before base-role dependencies in `rke2.yml`.
+  Preserve the Calico default, namespaced defaults and inventory precedence.
+  Require coherent desired selectors and protected standard native configuration;
+  reject installed selector changes, partial state, ambiguous YAML/fragments and
+  service/path overrides. Keep raw token-bearing inputs inside the protected
+  action and expose only sanitized observations. Role-only guards run after meta
+  dependencies; earlier `site.yml` plays are outside this barrier. Configuration
+  agreement is not live dataplane or migration qualification. Exclude concurrent
+  out-of-band changes; do not add a migration bypass or alter ingress journals.
+  See [CNI Guard](docs/rke2-operations.md#cni-convergence-guard).
+
+- `rke2-cilium-migration-preflight.yml` is task-only and read-only in normal/check
+  mode, over the complete literal RKE2 cohort. Keep the Calico predecessor,
+  native none ingress, pinned Rocky/RKE2/Calico profile, all-node evidence and
+  all-server API/quorum agreement. Reuse existing CNI/ingress guards and protected
+  native readers without changing the three journal-bound ingress helpers.
+  Authenticate embedded Calico chart bytes and observed ownership; never treat
+  failed/missing/paginated APIs as empty or equate Calico IPAM with node PodCIDRs.
+  Calico install Jobs require one exact HelmChart UID-bound owner reference with
+  native boolean `controller: false` and `blockOwnerDeletion: false`; reject
+  missing, extra or malformed references without changing workload-owner checks.
+  Keep raw configuration/policy/workload inputs protected and report only bounded
+  summaries/reason codes. Inspect the pinned Calico `/etc/cni/net.d` layout without
+  fallback discovery; allowlist collector failure stages/reasons at both transport
+  ends, including module-load failures. Historical complete ingress records are observations,
+  not replay authorization against new configuration. `observed` is not readiness
+  to migrate; `migration_authorized` remains false. Keep teardown, sandbox,
+  outage/recovery, Helm-release freshness and live Cilium qualification separate.
+  No installs, mutations, lifecycle records, selectors or automatic role inclusion.
+  See [Cilium Preparation](docs/rke2-cilium-migration.md).
+
+- The four CI-only `rke2-calico-mtu-canary-plan/apply/rollback-plan/rollback`
+  routes admit the complete coherent Calico cohort and exactly one canonical
+  server. Require cohort-equal selection/artifact paths, task-only linear guards,
+  selected-server-only target I/O, transport snapshots before inventory, strict
+  API TLS and complete phase evidence. Bind clean source/private/image/project/
+  pipeline identity, 1800-second plans and the original transaction UUID; recheck
+  sources, payload, artifacts and expiry after final reads before mutation, and
+  compiled evidence in the first native guard. Keep the exact regular-file MTU
+  mapping/type change, native generation/metadata gates, protected receipts,
+  bounded reconciliation and real zero-change replay/post-check. Rollback requires
+  successful same-pipeline apply completion; every failed/uncertain apply needs
+  separate quiescence/recovery review. No retry, automatic cleanup, receipt
+  adoption, selector change or ordinary inclusion. Preserve frozen ingress bytes.
+  Native store/reload effects are broader than one mapping; recreation, real CNI
+  access and live GitLab remain unqualified. See [MTU Canary](docs/rke2-calico-mtu-canary.md).
+
 - `rke2_audit_enabled` is a strict false-by-default boolean for server-only
   Metadata auditing. Stage the fixed root-owned `0600` policy before selecting
   it, protect the native log directory and reuse ordinary serial convergence.

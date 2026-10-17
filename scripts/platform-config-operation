@@ -3,13 +3,14 @@ set -euo pipefail
 
 usage() {
   printf '%s\n' \
-    'Usage: platform-config-operation OPERATION --inventory PATH --controller-vars PATH [--plan PATH] [--node HOST (storage or OpenBao PKI routes only)]' \
+    'Usage: platform-config-operation OPERATION --inventory PATH --controller-vars PATH [--plan PATH] [--completion PATH (Calico MTU action/rollback routes only)] [--node HOST (storage, OpenBao PKI or Calico MTU routes only)]' \
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
     'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
     'CI-only stopped OpenBao HAProxy local preparation: openbao-haproxy-local-prepare-plan, openbao-haproxy-local-prepare' \
     'CI-only RKE2 ingress chart preparation: rke2-ingress-none-prepare-plan, rke2-ingress-none-prepare-apply' \
     'CI-only RKE2 ingress removal: rke2-ingress-none-plan, rke2-ingress-none-apply, rke2-ingress-none-status, rke2-ingress-none-recover' \
+    'CI-only RKE2 Calico MTU canary (--node and --plan required): rke2-calico-mtu-canary-plan, rke2-calico-mtu-canary-apply, rke2-calico-mtu-canary-rollback-plan, rke2-calico-mtu-canary-rollback' \
     'Fixed RKE2 kube-bench operations: rke2-kube-bench-prepare-plan, rke2-kube-bench-prepare, rke2-kube-bench-assess' \
     'CI-only initial OpenBao deployment: openbao-pki-prepare-plan, openbao-pki-prepare, openbao-pki-request-plan, openbao-pki-request, openbao-pki-install-plan, openbao-pki-install, openbao-pki-test-plan, openbao-pki-test, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
     'Fixed operations: storage-check, storage-apply, openbao-storage-check, openbao-storage-apply, rke2-host-aliases-plan, rke2-host-aliases-apply, rke2-bootstrap-plan, rke2-converge-plan, rke2-bootstrap, rke2-deploy, rke2-deployment-runners-smoke, openbao-status, openbao-restart-plan, openbao-restart, openbao-converge-plan, openbao-deploy, openbao-haproxy-plan, openbao-haproxy-activate, openbao-keepalived-plan, openbao-keepalived-activate, openbao-smoke, openbao-vip-smoke, openbao-haproxy-failover-plan, openbao-haproxy-failover, openbao-haproxy-failover-recover' >&2
@@ -99,6 +100,7 @@ case "$operation" in
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
   rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
+  rke2-calico-mtu-canary-plan | rke2-calico-mtu-canary-apply | rke2-calico-mtu-canary-rollback-plan | rke2-calico-mtu-canary-rollback) ;;
   rke2-deployment-runners-smoke) ;;
   openbao-haproxy-failover-plan | openbao-haproxy-failover | openbao-haproxy-failover-recover) ;;
   rke2-bootstrap-plan | rke2-converge-plan | rke2-bootstrap | rke2-deploy | openbao-status | openbao-restart-plan | openbao-restart | openbao-converge-plan | openbao-deploy | openbao-haproxy-plan | openbao-haproxy-activate | openbao-keepalived-plan | openbao-keepalived-activate | openbao-smoke | openbao-vip-smoke) ;;
@@ -226,6 +228,7 @@ export PLATFORM_CONFIG_OPERATION_SUMMARY_PATH="$summary_events"
 inventory=""
 controller_vars=""
 plan=""
+completion=""
 node=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -244,6 +247,11 @@ while [[ $# -gt 0 ]]; do
       plan=$2
       shift 2
       ;;
+    --completion)
+      [[ $# -ge 2 && -n $2 && -z $completion ]] || fail "--completion must be provided exactly once with a value"
+      completion=$2
+      shift 2
+      ;;
     --node)
       [[ $# -ge 2 && -n $2 && -z $node ]] || fail "--node must be provided exactly once with a value"
       node=$2
@@ -255,11 +263,11 @@ done
 
 [[ -n $inventory ]] || fail "--inventory is required"
 [[ -n $controller_vars ]] || fail "--controller-vars is required"
-if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply || $operation == openbao-pki-* ]]; then
+if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply || $operation == openbao-pki-* || $operation == rke2-calico-mtu-canary-* ]]; then
   [[ $node =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$ && $node != all && $node != ungrouped ]] ||
     fail "$operation requires --node with one literal inventory hostname"
 else
-  [[ -z $node ]] || fail "--node is only accepted by the fixed storage or OpenBao PKI routes"
+  [[ -z $node ]] || fail "--node is only accepted by the fixed storage, OpenBao PKI or Calico MTU routes"
 fi
 require_private_file inventory "$inventory"
 require_owner_private_file controller-vars "$controller_vars"
@@ -267,7 +275,15 @@ openbao_preparation=false
 openbao_initial=false
 openbao_active=false
 ingress_none=false
+calico_mtu=false
 case "$operation" in
+  rke2-calico-mtu-canary-*)
+    [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "RKE2 Calico MTU routes require the GitLab CI lane"
+    if [[ $operation == rke2-calico-mtu-canary-apply || $operation == rke2-calico-mtu-canary-rollback ]]; then
+      [[ ${CI_JOB_MANUAL:-} == true ]] || fail "RKE2 Calico MTU actions require a manual CI action"
+    fi
+    calico_mtu=true
+    ;;
   rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply)
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "RKE2 ingress preparation routes require the GitLab CI lane"
     if [[ $operation == rke2-ingress-none-prepare-apply ]]; then
@@ -302,13 +318,16 @@ case "$operation" in
     openbao_preparation=true
     ;;
 esac
+if [[ $calico_mtu != true ]]; then
+  [[ -z $completion ]] || fail "--completion is only accepted by Calico MTU action/rollback routes"
+fi
 if [[ $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   "$summary_tool" storage-apply-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" --node "$node" ||
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
 fi
-if [[ $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
+if [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
   "$summary_tool" transport-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" ||
     fail "$operation controller-vars must be transport-only JSON"
@@ -316,6 +335,25 @@ if [[ $ingress_none == true || $openbao_active == true || $openbao_initial == tr
 fi
 
 case "$operation" in
+  rke2-calico-mtu-canary-*)
+    [[ $plan == /* ]] || fail "Calico MTU routes require one absolute --plan path"
+    if [[ $operation == *-plan ]]; then
+      [[ ! -e $plan && ! -L $plan ]] || fail "plan output already exists"
+    else
+      require_owner_private_file plan "$plan"
+    fi
+    if [[ $operation == rke2-calico-mtu-canary-plan ]]; then
+      [[ -z $completion ]] || fail "--completion is forbidden for the Calico MTU canary plan"
+    else
+      [[ $completion == /* ]] || fail "Calico MTU action/rollback routes require one absolute --completion path"
+      [[ $completion != "$plan" ]] || fail "plan and completion paths must differ"
+      if [[ $operation == rke2-calico-mtu-canary-apply ]]; then
+        [[ ! -e $completion && ! -L $completion ]] || fail "completion output already exists"
+      else
+        require_owner_private_file completion "$completion"
+      fi
+    fi
+    ;;
   openbao-haproxy-failover-plan | openbao-haproxy-failover)
     [[ $plan == /* ]] || fail "failover plan/test requires one absolute --plan path"
     if [[ $operation == *-plan ]]; then
@@ -340,7 +378,7 @@ case "$operation" in
       [[ ! -e $plan && ! -L $plan ]] || fail "plan output already exists"
     fi
     ;;
-  *) [[ -z $plan ]] || fail "--plan is only accepted by edge plan/activation or failover plan/test routes" ;;
+  *) [[ -z $plan ]] || fail "--plan is only accepted by edge plan/activation, failover plan/test or Calico MTU routes" ;;
 esac
 
 if [[ $operation == rke2-kube-bench-assess ]]; then
@@ -357,9 +395,11 @@ extra_vars=(--extra-vars "@$controller_vars")
 summary_host_args=()
 if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   summary_host_args=(--node "$node")
-elif [[ $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
+elif [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
   summary_host_args=(--controller-vars "$controller_vars")
-  [[ $operation != openbao-pki-* ]] || summary_host_args+=(--node "$node")
+  if [[ $operation == openbao-pki-* || $calico_mtu == true ]]; then
+    summary_host_args+=(--node "$node")
+  fi
 fi
 
 forward_signal() {
@@ -375,13 +415,22 @@ forward_signal() {
 
 run_command() {
   local status
+  local stdout_file=
+  if [[ $1 == --stdout ]]; then
+    stdout_file=$2
+    shift 2
+  fi
 
   (
     unset PLATFORM_CONFIG_OPERATION_SUMMARY_OUTPUT
     if [[ -n $summary_output_fd ]]; then
       exec {summary_output_fd}>&-
     fi
-    exec "$@"
+    if [[ -n $stdout_file ]]; then
+      exec "$@" >"$stdout_file"
+    else
+      exec "$@"
+    fi
   ) <&0 &
   active_pid=$!
   if wait "$active_pid"; then
@@ -424,8 +473,9 @@ initialize_hosts() {
   else
     unset PLATFORM_CONFIG_OPERATION_PHASE
   fi
-  if run_command ansible-inventory -i "$inventory" --list \
-    "${extra_vars[@]}" >"$inventory_output"; then
+  # Redirect only the child: signal traps must retain the launcher's summary output.
+  if run_command --stdout "$inventory_output" ansible-inventory -i "$inventory" --list \
+    "${extra_vars[@]}"; then
     status=0
   else
     status=$?
@@ -524,6 +574,27 @@ case "$operation" in
 esac
 
 case "$operation" in
+  rke2-calico-mtu-canary-plan | rke2-calico-mtu-canary-apply | rke2-calico-mtu-canary-rollback-plan | rke2-calico-mtu-canary-rollback)
+    require_phase_evidence inventory
+    # Full-cohort controller guards precede target I/O on the selected server only.
+    # Do not add a full-cohort ping or a separate action/replay invocation here.
+    canary_vars=$(python3 -c 'import json,sys; print(json.dumps(dict(zip(("rke2_calico_mtu_node", "rke2_calico_mtu_plan_path", "rke2_calico_mtu_completion_path"), sys.argv[1:]))))' "$node" "$plan" "$completion")
+    case "$operation" in
+      rke2-calico-mtu-canary-plan)
+        run_playbook calico-mtu-canary-plan playbooks/rke2-calico-mtu-canary-plan.yml rke2_cluster --check --extra-vars "$canary_vars"
+        ;;
+      rke2-calico-mtu-canary-apply)
+        run_playbook calico-mtu-canary-apply playbooks/rke2-calico-mtu-canary-apply.yml rke2_cluster --extra-vars "$canary_vars"
+        ;;
+      rke2-calico-mtu-canary-rollback-plan)
+        run_playbook calico-mtu-canary-rollback-plan playbooks/rke2-calico-mtu-canary-rollback-plan.yml rke2_cluster --check --extra-vars "$canary_vars"
+        ;;
+      rke2-calico-mtu-canary-rollback)
+        run_playbook calico-mtu-canary-rollback playbooks/rke2-calico-mtu-canary-rollback.yml rke2_cluster --extra-vars "$canary_vars"
+        ;;
+    esac
+    require_phase_evidence "${operation#rke2-}"
+    ;;
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess)
     require_phase_evidence inventory
     ping_group connectivity rke2_cluster

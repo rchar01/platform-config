@@ -1,0 +1,20 @@
+---
+- name: Inspect protected native CNI configuration without mutation
+  platform_rke2_cni:
+    desired: "{{ rke2_cni_selection }}"
+  delegate_to: "{{ rke2_cni_source_host }}"
+  vars:
+    ansible_ssh_private_key_file: "{{ hostvars[rke2_cni_source_host].ansible_ssh_private_key_file | default(none) }}"
+  register: rke2_cni_inspection
+  # Raw configuration is confined to the action; suppress transport diagnostics too.
+  no_log: true
+
+- name: Require fresh or matching installed CNI on every server
+  ansible.builtin.assert:
+    that:
+      - rke2_cni_inspection.allowed | default(false) is sameas true
+    fail_msg: >-
+      Cannot qualify {{ rke2_cni_source_host }} for ordinary RKE2 convergence:
+      {{ rke2_cni_inspection.reason | default('cni-observation-unavailable') }}.
+      Ordinary convergence cannot change an installed CNI. A separately qualified
+      migration is required; partial or ambiguous state requires review.

@@ -1,0 +1,57 @@
+---
+- name: Resolve canary scope defaults without overwriting inventory
+  ansible.builtin.include_vars:
+    file: ../roles/rke2/defaults/main.yml
+    name: rke2_cilium_defaults
+
+- name: Require one canonical server within the complete literal canary cohort
+  ansible.builtin.assert:
+    that:
+      - ansible_limit == 'rke2_cluster'
+      - ansible_play_hosts_all | sort == groups['rke2_cluster'] | sort
+      - ansible_play_hosts | sort == groups['rke2_cluster'] | sort
+      - rke2_calico_mtu_node is string
+      - rke2_calico_mtu_plan_path is string
+      - rke2_calico_mtu_completion_path is string
+      - rke2_calico_mtu_node in groups['rke2_servers']
+      - hostvars[rke2_calico_mtu_node].rke2_node_name | default(rke2_calico_mtu_node) == rke2_calico_mtu_node
+    fail_msg: Calico MTU canary requires its complete cohort and one canonical server.
+  no_log: true
+
+- name: Require cohort-equal canary selection and artifact paths before the barrier
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].rke2_calico_mtu_node is string
+      - hostvars[item].rke2_calico_mtu_node == rke2_calico_mtu_node
+      - hostvars[item].rke2_calico_mtu_plan_path is string
+      - hostvars[item].rke2_calico_mtu_plan_path == rke2_calico_mtu_plan_path
+      - hostvars[item].rke2_calico_mtu_completion_path is string
+      - hostvars[item].rke2_calico_mtu_completion_path == rke2_calico_mtu_completion_path
+    fail_msg: Calico MTU canary requires one cohort-equal selection and artifact pair.
+  loop: "{{ groups['rke2_cluster'] }}"
+  no_log: true
+
+- name: Validate the complete predecessor scope on every host before target access
+  platform_rke2_cilium_preflight:
+    phase: scope
+  register: rke2_calico_mtu_scope
+  no_log: true
+
+- name: Require complete successful all-host scope evidence
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].rke2_calico_mtu_scope.observed is sameas true
+      - hostvars[item].rke2_calico_mtu_scope.changed is sameas false
+      - hostvars[item].rke2_calico_mtu_scope.failed | default(false) is sameas false
+      - hostvars[item].rke2_calico_mtu_scope.skipped | default(false) is sameas false
+      - hostvars[item].rke2_calico_mtu_scope.unreachable | default(false) is sameas false
+      - hostvars[item].rke2_calico_mtu_scope.ignored | default(false) is sameas false
+      - hostvars[item].rke2_calico_mtu_scope.rescued | default(false) is sameas false
+  loop: "{{ groups['rke2_cluster'] }}"
+  no_log: true
+
+- name: Record the completed all-host controller barrier
+  ansible.builtin.set_fact:
+    rke2_calico_mtu_scope_complete: true
+    cacheable: false
+  no_log: true

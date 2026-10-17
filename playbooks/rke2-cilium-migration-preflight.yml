@@ -1,0 +1,61 @@
+---
+- name: Observe the complete Calico predecessor without changing the cluster
+  hosts: rke2_cluster
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Resolve RKE2 defaults without overwriting inventory
+      ansible.builtin.include_vars:
+        file: ../roles/rke2/defaults/main.yml
+        name: rke2_cilium_defaults
+
+    - name: Validate the complete preflight scope before target access
+      platform_rke2_cilium_preflight:
+        phase: scope
+      register: rke2_cilium_scope
+      no_log: true
+
+    - name: Require the pinned Calico cohort and literal cluster limit
+      ansible.builtin.assert:
+        that: rke2_cilium_scope.observed is sameas true
+        fail_msg: "Cilium preflight refused: {{ rke2_cilium_scope.reason | default('incomplete-scope') }}"
+
+    - name: Reuse the read-only all-server CNI guard
+      ansible.builtin.include_tasks: ../roles/rke2/tasks/cni_preflight.yml
+      when: inventory_hostname == ansible_play_hosts_all[0]
+
+    - name: Require current ingress absence and safe historical migration state
+      ansible.builtin.include_tasks: ../roles/rke2/tasks/ingress_preflight.yml
+      when: inventory_hostname == ansible_play_hosts_all[0]
+
+    - name: Observe and validate native Calico evidence on every selected node
+      platform_rke2_cilium_preflight:
+        phase: observe
+      register: rke2_cilium_observation
+      no_log: true
+
+    - name: Assess complete cohort evidence after the all-host observation barrier
+      platform_rke2_cilium_preflight:
+        phase: report
+      register: rke2_cilium_assessment
+      no_log: true
+
+    - name: Require a complete preflight assessment
+      ansible.builtin.assert:
+        that: rke2_cilium_assessment.observed is sameas true
+        fail_msg: "Cilium assessment failed: {{ rke2_cilium_assessment.reason | default('incomplete-assessment') }}"
+
+    - name: Report sanitized observations and remaining migration review
+      ansible.builtin.debug:
+        msg: "{{ rke2_cilium_assessment.report }}"
+      when: inventory_hostname == ansible_play_hosts_all[0]
+
+    - name: Require complete unblocked observations without authorizing migration
+      ansible.builtin.assert:
+        that:
+          - rke2_cilium_observation.observed is sameas true
+          - rke2_cilium_assessment.report.observations_complete is sameas true
+          - rke2_cilium_assessment.report.status == 'observed'
+        fail_msg: Cilium preflight has blockers or incomplete evidence; review the sanitized report.

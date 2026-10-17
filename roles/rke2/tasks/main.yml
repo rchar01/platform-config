@@ -7,6 +7,9 @@
 - name: Guard ingress selection before RKE2 role mutations
   ansible.builtin.import_tasks: ingress_preflight.yml
 
+- name: Guard CNI selection before RKE2 role mutations
+  ansible.builtin.import_tasks: cni_preflight.yml
+
 - name: Validate RKE2 registry mirror configuration
   ansible.builtin.import_tasks: validate_registry_mirrors.yml
 

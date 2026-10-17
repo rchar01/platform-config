@@ -1,0 +1,68 @@
+---
+# Task-only guard; never load role defaults over inventory or invoke dependencies.
+- name: Read RKE2 CNI defaults in a separate namespace
+  ansible.builtin.include_vars:
+    file: "{{ (role_path | default(playbook_dir ~ '/../roles/rke2')) }}/defaults/main.yml"
+    name: rke2_cni_defaults
+
+- name: Resolve desired CNI and inventory groups
+  ansible.builtin.set_fact:
+    rke2_cni_selection: "{{ rke2_cni | default(rke2_cni_defaults.rke2_cni) }}"
+    rke2_cni_servers: "{{ rke2_server_group | default(rke2_cni_defaults.rke2_server_group) }}"
+    rke2_cni_agents: "{{ rke2_agent_group | default(rke2_cni_defaults.rke2_agent_group) }}"
+    rke2_cni_cluster: "{{ rke2_cluster_group | default(rke2_cni_defaults.rke2_cluster_group) }}"
+
+- name: Require the complete disjoint RKE2 inventory for CNI inspection
+  ansible.builtin.assert:
+    that:
+      - groups.get(rke2_cni_servers, []) | length > 0
+      - inventory_hostname in groups.get(rke2_cni_cluster, [])
+      - groups.get('rke2_servers', []) | difference(groups.get(rke2_cni_servers, [])) | length == 0
+      - groups.get('rke2_agents', []) | difference(groups.get(rke2_cni_agents, [])) | length == 0
+      - groups.get('rke2_cluster', []) | difference(groups.get(rke2_cni_cluster, [])) | length == 0
+      - groups.get(rke2_cni_servers, []) | intersect(groups.get(rke2_cni_agents, [])) | length == 0
+      - >-
+        groups.get(rke2_cni_cluster, []) | sort ==
+        (groups.get(rke2_cni_servers, []) + groups.get(rke2_cni_agents, [])) | unique | sort
+    fail_msg: CNI inspection requires a nonempty server group and its complete disjoint RKE2 cohort, including unselected peers.
+
+- name: Require one canonical desired CNI across the inventory cohort
+  ansible.builtin.assert:
+    that:
+      - rke2_cni_selection is string
+      - rke2_cni_selection is match('^(?:(?:multus,)?(?:calico|cilium|canal|flannel)|none)\Z')
+      - hostvars[item].rke2_cni | default(rke2_cni_defaults.rke2_cni) == rke2_cni_selection
+      - hostvars[item].rke2_server_group | default(rke2_cni_defaults.rke2_server_group) == rke2_cni_servers
+      - hostvars[item].rke2_agent_group | default(rke2_cni_defaults.rke2_agent_group) == rke2_cni_agents
+      - hostvars[item].rke2_cluster_group | default(rke2_cni_defaults.rke2_cluster_group) == rke2_cni_cluster
+      - >-
+        hostvars[item].rke2_node_role | default('server' if item in groups[rke2_cni_servers] else 'agent') ==
+        ('server' if item in groups[rke2_cni_servers] else 'agent')
+    fail_msg: rke2_cni must be one identical canonical RKE2 selector string across the complete server/agent cohort.
+  loop: "{{ groups[rke2_cni_cluster] }}"
+
+- name: Require native RKE2 paths and inventory-owned CNI selection
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].rke2_config_dir | default('/etc/rancher/rke2') == '/etc/rancher/rke2'
+      - hostvars[item].rke2_config_path | default('/etc/rancher/rke2/config.yaml') == '/etc/rancher/rke2/config.yaml'
+      - hostvars[item].rke2_kubeconfig | default('/etc/rancher/rke2/rke2.yaml') == '/etc/rancher/rke2/rke2.yaml'
+      - hostvars[item].rke2_binary_path | default('/usr/bin/rke2') == '/usr/bin/rke2'
+      - hostvars[item].rke2_service_name | default('rke2-server.service') == 'rke2-server.service'
+      - hostvars[item].rke2_extra_config | default({}) is mapping
+      - (hostvars[item].rke2_extra_config | default({})).keys() | reject('string') | list | length == 0
+      - >-
+        (hostvars[item].rke2_extra_config | default({})).keys() |
+        reject('match', '^[a-z][a-z0-9-]*\+?\Z') | list | length == 0
+      - >-
+        (hostvars[item].rke2_extra_config | default({})).keys() | list |
+        intersect(['cni', 'cni+', 'data-dir+', 'config', 'config+']) | length == 0
+      - (hostvars[item].rke2_extra_config | default({})).get('data-dir', '/var/lib/rancher/rke2') == '/var/lib/rancher/rke2'
+    fail_msg: CNI inspection requires standard native RPM paths; set rke2_cni rather than overriding it through rke2_extra_config.
+  loop: "{{ groups[rke2_cni_servers] }}"
+
+- name: Inspect all inventory servers before ordinary RKE2 mutation
+  ansible.builtin.include_tasks: cni_inspect.yml
+  loop: "{{ groups[rke2_cni_servers] }}"
+  loop_control:
+    loop_var: rke2_cni_source_host
