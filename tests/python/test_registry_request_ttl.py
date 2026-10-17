@@ -72,8 +72,12 @@ def registry_request_play(repo_root, isolated_test_dir, request_scenario):
     }
     inventory = root / "inventory.yml"
 
-    def run(ttl=None):
+    def run(ttl=None, *, now=None):
         inventory_values = dict(values)
+        if now is not None:
+            inventory_values["pki_host_local_certificate_request_helper_path"] = str(
+                scenario.helper_at_epoch(now)
+            )
         if ttl is not None:
             inventory_values["registry_pki_request_ttl_seconds"] = ttl
         inventory.write_text(yaml.safe_dump({"all": {"children": {"registry": {
@@ -90,11 +94,16 @@ def registry_request_play(repo_root, isolated_test_dir, request_scenario):
 @pytest.mark.parametrize("ttl", [None, 1, 7200, 604800])
 def test_registry_request_uses_inventory_ttl_in_signed_request(registry_request_play, ttl):
     run, scenario = registry_request_play
-    run(ttl).assert_success()
+    # This checks the signed TTL binding, not whether signing beats a wall-clock
+    # second boundary. Keep ordinary/default TTL cases on the real clock.
+    now = 1_800_000_000 if ttl == 1 else None
+    run(ttl, now=now).assert_success()
     requests = list(scenario.pending.glob("*/request"))
     assert len(requests) == 1
     request = requests[0]
     fields = dict(line.split("=", 1) for line in request.read_text().splitlines())
+    if now is not None:
+        assert int(fields["created_epoch"]) == now
     assert int(fields["expires_epoch"]) - int(fields["created_epoch"]) == (3600 if ttl is None else ttl)
     result = subprocess.run(
         scenario.runner.argv([

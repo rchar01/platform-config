@@ -63,6 +63,20 @@ class RequestScenario:
     current_digest: str
     trust_digests: dict[str, str]
 
+    def helper_at_epoch(self, epoch: int) -> Path:
+        # Keep real signing and validation, but avoid racing an integer-second
+        # expiry boundary when testing the minimum supported request lifetime.
+        helper = self.work / "clocked-request"
+        helper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import runpy, time\n"
+            f"time.time = lambda: {epoch!r}\n"
+            f"runpy.run_path({str(self.helper)!r}, run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o755)
+        return helper
+
     def helper_argv(
         self,
         *,
@@ -144,17 +158,21 @@ class RequestScenario:
         target_local: bool = True,
         operation: str = "issue",
         predecessor_request_id: str = "none",
+        now: int | None = None,
     ) -> CommandResult:
+        argv = self.helper_argv(
+            check=check,
+            ttl=ttl,
+            state=state,
+            pending=pending,
+            target_local=target_local,
+            operation=operation,
+            predecessor_request_id=predecessor_request_id,
+        )
+        if now is not None:
+            argv[0] = self.helper_at_epoch(now)
         return self.runner.run(
-            self.helper_argv(
-                check=check,
-                ttl=ttl,
-                state=state,
-                pending=pending,
-                target_local=target_local,
-                operation=operation,
-                predecessor_request_id=predecessor_request_id,
-            ),
+            argv,
             environment=environment,
             timeout=timeout,
         )
@@ -775,9 +793,13 @@ def test_expired_pending_request_is_rejected(
 ) -> None:
     state = request_scenario.work / "expired-state"
     pending = request_scenario.work / "expired-pending"
-    _json_result(request_scenario.run(state=state, pending=pending, ttl=1))
-    time.sleep(2)
-    _assert_helper_failure(request_scenario.run(state=state, pending=pending, ttl=1))
+    created = 1_800_000_000
+    _json_result(request_scenario.run(state=state, pending=pending, ttl=1, now=created))
+    before = _tree_snapshot(pending)
+    result = request_scenario.run(state=state, pending=pending, ttl=1, now=created + 1)
+    _assert_helper_failure(result)
+    assert "pending request is expired, future-dated, or has a conflicting lifetime" in result.stderr
+    assert _tree_snapshot(pending) == before
 
 
 def test_pending_request_is_not_current_at_exact_expiry(

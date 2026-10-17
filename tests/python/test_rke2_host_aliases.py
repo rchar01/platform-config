@@ -115,8 +115,10 @@ def test_resolution_requires_exact_address_for_every_alias(guard, monkeypatch, o
 
 
 @pytest.fixture
-def sandbox(repo_root, isolated_test_dir, command_runner):
+def sandbox(repo_root, isolated_test_dir, namespace_root_runner):
     """Real playbooks/role/modules; relocate only fixed target paths in a role copy."""
+    # Map fixture ownership to root inside the child namespace so the real
+    # hosts/cloud-template guards and blockinfile root ownership stay intact.
     root = isolated_test_dir
     roles = root / "roles"
     common = roles / "common"
@@ -169,11 +171,11 @@ def sandbox(repo_root, isolated_test_dir, command_runner):
                 f"os.execv({real!r}, [{real!r}, *[paths.get(arg, arg) for arg in sys.argv[1:]]])\n"
             )
             wrapper.chmod(0o755)
-            return command_runner.run([
+            return namespace_root_runner.run([
                 repo_root / "scripts/platform-config-operation", "rke2-host-aliases-apply",
                 "--inventory", inv, "--controller-vars", variables,
             ], environment={"ANSIBLE_ROLES_PATH": str(roles), "PATH": f"{binary}:{os.environ['PATH']}"}, timeout=120)
-        return command_runner.run([
+        return namespace_root_runner.run([
             "ansible-playbook", "-i", inv, root / source,
             *(["--check", "--diff"] if check else []), *(["--limit", limit] if limit else []),
         ], environment={"ANSIBLE_ROLES_PATH": str(roles)}, timeout=120)
@@ -199,8 +201,17 @@ def test_real_nine_node_check_insert_idempotence_and_preservation(sandbox):
     assert final.stdout.count("changed=0") == 9, final.diagnostics()
 
 
-@pytest.mark.parametrize("fault", ["conflict", "schema", "default", "markers", "symlink", "writable", "missing", "cloud"])
-def test_real_last_node_guard_failure_prevents_every_host_write(sandbox, fault):
+@pytest.mark.parametrize("fault,error", [
+    ("conflict", "Existing unmanaged hosts entry conflicts with a desired alias"),
+    ("schema", "Invalid alias IP address"),
+    ("default", "Host aliases must be a nonempty list"),
+    ("markers", "Unclosed common host alias marker"),
+    ("symlink", "Alias paths must be root-owned, non-symlink, safe directories/files"),
+    ("writable", "Alias paths must be root-owned, non-symlink, safe directories/files"),
+    ("missing", "Cannot inspect alias paths or resolve applied aliases"),
+    ("cloud", "The configured cloud-init hosts template is not a safe root-owned file."),
+], ids=["conflict", "schema", "default", "markers", "symlink", "writable", "missing", "cloud"])
+def test_real_last_node_guard_failure_prevents_every_host_write(sandbox, fault, error):
     root, hosts, run = sandbox
     path = root / "node-8/hosts"
     if fault == "conflict":
@@ -226,9 +237,10 @@ def test_real_last_node_guard_failure_prevents_every_host_write(sandbox, fault):
             values["platform_host_aliases_cloud_init_template"] = str(template)
     before = {file: file.read_bytes() for file in root.glob("node-*/*") if file.is_file()}
     result = run().assert_failure()
-    if fault == "default":
-        assert "Host aliases must be a nonempty list" in result.stdout  # imported common default
-    assert "Manage platform host aliases]" not in result.stdout
+    assert error in result.stdout, result.diagnostics()
+    assert "fatal: [node-8]: FAILED!" in result.stdout, result.diagnostics()
+    assert result.stdout.count("failed=1") == 1, result.diagnostics()
+    assert "TASK [common : Manage platform host aliases" not in result.stdout
     assert {file: file.read_bytes() for file in before} == before
     assert "changed=1" not in result.stdout
 

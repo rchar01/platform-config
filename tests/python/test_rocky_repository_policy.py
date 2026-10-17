@@ -315,6 +315,13 @@ def test_role_runs_read_only_validation_in_check_mode(repo_root: Path) -> None:
 
 
 def test_every_package_consuming_role_requires_policy(repo_root: Path) -> None:
+    def has_package_task(task: dict) -> bool:
+        return any(module in task for module in PACKAGE_MODULES) or any(
+            has_package_task(child)
+            for section in ("block", "rescue", "always")
+            for child in task.get(section, [])
+        )
+
     role_root = repo_root / "roles"
     consumers = set()
     for task_file in role_root.glob("*/tasks/**/*.yml"):
@@ -323,20 +330,31 @@ def test_every_package_consuming_role_requires_policy(repo_root: Path) -> None:
             consumers.add(task_file.relative_to(role_root).parts[0])
 
     for role_name in sorted(consumers):
-        if role_name in {"keepalived_vip", "openbao_haproxy"}:
+        if role_name in {"grafana_alloy", "keepalived_vip", "openbao_haproxy"}:
             # Read-only entry points cannot execute the policy's temporary writes.
             # Normal convergence must still enforce it before every package task.
             main = role_root / role_name / "tasks/main.yml"
-            tasks = next(task["block"] for task in yaml.safe_load(main.read_text()) if "block" in task)
+            tasks = yaml.safe_load(main.read_text())
+            if role_name == "grafana_alloy":
+                metadata = yaml.safe_load((role_root / role_name / "meta/main.yml").read_text())
+                assert metadata["dependencies"] == []
+                assert tasks[0]["ansible.builtin.import_tasks"] == "initial_guard.yml"
+                assert tasks[1]["ansible.builtin.include_tasks"] == "preflight.yml"
+                assert all("when" not in task for task in tasks[:2])
+            else:
+                tasks = next(task["block"] for task in tasks if "block" in task)
             policy_index = next(index for index, task in enumerate(tasks)
                                 if task.get("ansible.builtin.include_role", {}).get("name")
                                 == "rocky_repository_policy")
             assert "when" not in tasks[policy_index]
+            if role_name == "grafana_alloy":
+                assert policy_index > 1
+                assert tasks[policy_index]["ansible.builtin.include_role"]["public"] is True
             for task_file in (role_root / role_name / "tasks").glob("**/*.yml"):
                 if any(module in task_file.read_text() for module in PACKAGE_MODULES):
                     assert task_file == main
             package_indices = [index for index, task in enumerate(tasks)
-                               if any(module in task for module in PACKAGE_MODULES)]
+                               if has_package_task(task)]
             assert package_indices and all(index > policy_index for index in package_indices)
             continue
         metadata_path = role_root / role_name / "meta/main.yml"

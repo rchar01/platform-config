@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 
 from ansible_test_helpers import assert_failed_with, run_playbook
 from conftest import CommandRunner
@@ -46,12 +47,49 @@ def test_ha_transition_sources_fail_closed(repo_root: Path) -> None:
     assert re.search(r"^  hosts: openbao$", openbao, re.MULTILINE)
     assert "openbao_orchestration_ready" in openbao
     assert "ansible_play_hosts_all" in openbao
-    assert not re.search(r"hosts: vault|initialize|unseal", openbao)
+    # Refusal labels may describe initialized state. Ignore only play/task display
+    # names; preserve module arguments, role names and nested executable tasks.
+    openbao_execution = yaml.safe_load(openbao)
+    for play in openbao_execution:
+        play.pop("name", None)
+        tasks = [task for section in ("pre_tasks", "tasks", "post_tasks", "handlers")
+                 for task in play.get(section, [])]
+        while tasks:
+            task = tasks.pop()
+            task.pop("name", None)
+            tasks.extend(child for section in ("block", "rescue", "always")
+                         for child in task.get(section, []))
+    assert not re.search(r"hosts: vault|initialize|unseal", yaml.safe_dump(openbao_execution))
     assert "ansible.builtin.fail:" in monitoring
     assert not re.search(r"monitoring_stack|grafana_alloy|node_exporter", monitoring)
     assert not re.search(r"initialize|reset|restore|failure", site)
     assert not re.search(r"validate_certs: false|initialize|unseal", status)
     assert "legacy check is blocked" in makefile
+
+
+@pytest.mark.parametrize("action", [
+    {"ansible.builtin.command": {"argv": ["bao", "operator", "unseal"]}},
+    {"ansible.builtin.include_tasks": "initialize.yml"},
+    {"ansible.builtin.include_role": {"name": "initialize"}},
+    {"ansible.builtin.include_role": {"name": "openbao", "tasks_from": "unseal"}},
+])
+def test_ha_source_guard_rejects_lifecycle_actions(
+    repo_root: Path, tmp_path: Path, action: dict,
+) -> None:
+    for relative in (
+        "playbooks/openbao.yml", "playbooks/maintenance/openbao-status.yml",
+        "playbooks/monitoring.yml", "playbooks/site.yml", "Makefile",
+    ):
+        destination = tmp_path / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((repo_root / relative).read_bytes())
+    test_ha_transition_sources_fail_closed(tmp_path)
+    source = tmp_path / "playbooks/openbao.yml"
+    plays = yaml.safe_load(source.read_text(encoding="utf-8"))
+    plays[1]["tasks"].append({"name": "Ordinary task", "block": [action]})
+    source.write_text(yaml.safe_dump(plays, sort_keys=False), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        test_ha_transition_sources_fail_closed(tmp_path)
 
 
 @pytest.mark.parametrize("case", BLOCKED_PLAYBOOKS, ids=lambda case: case.case_id)
