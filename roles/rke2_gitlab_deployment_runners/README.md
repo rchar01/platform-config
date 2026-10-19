@@ -72,6 +72,7 @@ All common settings below use the prefix **`rke2_gitlab_deployment_runner_`**:
 | `pull_policy` | `always`; exactly `always` or `if-not-present`, applied to both executor policy and its singleton allowlist |
 | `acceptance_namespace` | Empty and required: apps ConfigMap acceptance namespace |
 | `platform_acceptance_namespace` | Empty and required: platform's CI-created canary Namespace name |
+| `platform_policy` | `{rules: [], checks: []}`; private resource PolicyRules and effective-authorization assertions for the fixed platform job identity |
 | `egress` | Empty and required: list of exact `{address: IPv4literal, ports: [TCP integers]}` mappings |
 
 The four manager/job namespaces and both acceptance names must all be distinct,
@@ -205,15 +206,16 @@ manager and build/helper resource bounds follow the legacy role.
 
 - **Apps jobs:** ConfigMap `create` in `acceptance_namespace`; `get`, `patch` and
   `delete` only on `runner-acceptance` there. No general deployment permissions.
-- **Platform jobs:** Namespace `create`; `get` and `delete` only on
+- **Platform jobs by default:** Namespace `create`; `get` and `delete` only on
   `platform_acceptance_namespace`. CRD `create`; `get`, `patch` and `delete` only
   on `runnerchecks.acceptance.platform.example`. No Namespace patch/update,
   wildcard, cluster-admin or general RBAC/ServiceAccount/Secret mutation grants.
 
-Kubernetes RBAC **cannot name-bound CREATE**. These approved create grants allow
-other names of the same resource kinds. The fixed CI acceptance operation owns
-the harmless namespaced `RunnerCheck` CRD (`acceptance.platform.example`, plural
-`runnerchecks`), with a simple structural schema and no webhook/controller. CI
+Kubernetes RBAC **cannot name-bound these ordinary resource CREATE requests**.
+The acceptance create grants allow other names of the same resource kinds. The
+fixed CI acceptance operation owns the harmless namespaced `RunnerCheck` CRD
+(`acceptance.platform.example`, plural `runnerchecks`), with a simple structural
+schema and no webhook/controller. CI
 owns the apps ConfigMap and platform Namespace/CRD exercise and label/UID-guarded
 cleanup. This role does not create custom-resource instances or the CRD.
 
@@ -224,7 +226,74 @@ pods labeled `k8s-app=kube-dns` in the namespace labeled
 exact IPv4 `/32` with the selected TCP ports; raw policy fragments are rejected.
 Select API service and endpoint addresses, GitLab and other necessary targets
 privately. CNI/DNAT behavior and actual connectivity require live qualification.
-Neither jobs nor managers can mutate these policies through the granted RBAC.
+The default grants do not permit NetworkPolicy mutation. A custom platform policy
+can permit it, including in executor namespaces; the manager can also exercise
+its job identity. NetworkPolicy ownership and container admission do not bound
+the effective authority of a trusted bootstrap job.
+
+### Private Platform Policy
+
+The private policy owner supplies and reviews
+`rke2_gitlab_deployment_runner_platform_policy`, including changes required by
+their deployment dependencies. Public code supplies no application permission
+preset. A synthetic example is:
+
+```yaml
+rke2_gitlab_deployment_runner_platform_policy:
+  rules:
+    - apiGroups: [""]
+      resources: [configmaps]
+      resourceNames: [example-settings]
+      verbs: [get, patch]
+  checks:
+    - {verb: patch, resource: configmaps/example-settings, namespace: example-workloads, allowed: true}
+    - {verb: patch, resource: configmaps/other-settings, namespace: example-workloads, allowed: false}
+```
+
+The exact top-level keys are `rules` and `checks`, both lists. Both must be empty,
+or rules must be accompanied by at least one allow and one deny assertion:
+
+- Rules require nonempty string lists `apiGroups`, `resources`, `verbs`; only
+  `resourceNames` is optional, also a nonempty string list. Core API group `""`
+  is valid. Groups use DNS names; resources use `resource[/subresource]` and verbs
+  use lowercase identifiers. Wildcard groups/resources/verbs, `bind`, `escalate`,
+  `nonResourceURLs` and unknown fields are rejected. Resource names accept letters,
+  digits, dots, underscores, colons, hyphens, slashes and literal stars for named
+  authorizer APIs; they start with a letter, digit or star. Named rules cannot
+  grant collection deletion or ordinary resource creation; named subresource
+  creation is supported.
+- Checks require exactly `verb`, `resource`, `namespace`, `allowed`, with optional
+  `subresource`. Resource syntax is `TYPE[.GROUP][/NAME]`; qualify non-core groups
+  to avoid discovery ambiguity. Namespace is a DNS label or `""` for cluster scope;
+  `allowed` is a strict boolean. Subresource is a separate lowercase identifier,
+  for example `resource: pods/example-job` with `subresource: log`. Whitespace and
+  flag-like inputs are rejected. Checks supply no identity, commands or manifests:
+  smoke uses argv and the fixed platform job ServiceAccount and inherited groups.
+  Each query must have one unambiguous expected result.
+
+The role always renders the owned `rke2-gitlab-platform-deployment` ClusterRole and
+matching ClusterRoleBinding to `rke2-gitlab-platform-job` in the declared platform
+job namespace. The four-rule acceptance ClusterRole is independent. Policy grants
+are **cluster-wide**, including namespaced resources; a check's namespace selects
+only its assertion, not the grant's scope. No workload namespaces are precreated
+or adopted. All fixed manager checks and apps checks remain; configured policy
+retains platform's positive canary checks and replaces default job-denial
+assumptions with the owner's checks. Empty policy retains the original acceptance
+positive/negative contract.
+
+With instances still declared, converging `{rules: [], checks: []}` replaces the
+deployment role's rules with `[]` through the existing ownership/resourceVersion
+guards. The binding remains attached to that empty role, so no stale managed
+grants remain. An empty Runner instance list still skips reconciliation entirely.
+Downgrading managed rules does **not** undo prior administrative actions, remove
+independently created grants or credentials, or prove complete revocation.
+
+Treat configured platform jobs and their manager as trusted cluster bootstrap
+actors, independently of the selected build image. The policy owner must review
+effective authority and meaningful allow/deny assertions. Native RBAC escalation
+checks remain enabled, but explicit resource permissions can still confer broad
+administrative power. Pod image/shape admission constrains containers in the job
+namespace; it is not an effective-authority sandbox for custom policy.
 
 ### Optional Job Pod DNS Lookup Order
 
@@ -261,7 +330,7 @@ Each profile owns a cluster-scoped `ValidatingAdmissionPolicy` and matching
 The policy and binding both select only that profile's job namespace using the
 Kubernetes-managed `kubernetes.io/metadata.name` label. Manager, acceptance and
 legacy namespaces are outside this scope. There are no caller-supplied CEL
-expressions, policy fragments or policy flags.
+expressions or native admission fragments.
 
 The fixed core/v1, Namespaced rules match `CREATE` and `UPDATE` on `pods` and
 `pods/ephemeralcontainers`, with `matchPolicy: Exact`, `failurePolicy: Fail` and
@@ -342,8 +411,8 @@ repository CA pin, successful Helm Job, Deployment rollout, executor config,
 worker placement and two ready manager samples ten seconds apart with stable UID
 and unchanged nonnegative restart counts; recovered historical restarts are
 accepted. Impersonated `auth can-i` probes include ServiceAccount groups
-and positive/negative manager/job scopes, cross-namespace access and own-RBAC
-mutation, including admission-policy mutation. Smoke also checks exact live CEL,
+and the fixed manager/apps boundaries, default platform acceptance boundaries or
+configured platform checks as described above. Smoke also checks exact live CEL,
 binding, scope and ownership, current-generation type-check results, existing job
 Pod shape, and positive/negative server-side dry-run admission. These API requests
 do not persist Pods or execute containers. When an existing job Pod is available,
@@ -359,6 +428,20 @@ Repository CA authentication remains a separate digest/absence check. Static
 source comparison is unchanged; API normalization applies only to live smoke.
 
 ## Offline Verification
+
+Focused policy validation, rendering, argv and reconciliation checks:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 60s \
+  python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_rke2_gitlab_deployment_runner_deployments.py
+```
+
+These use synthetic standard resources and the production reconciler without full
+Runner convergence. The API double does not evaluate subresource authorization;
+that optional field is covered at schema, rendering and argv boundaries only.
+
+Broader Runner lifecycle and admission checks:
 
 ```bash
 PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 1800s \

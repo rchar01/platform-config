@@ -18,4 +18,7 @@ rke2_gitlab_deployment_runner_pull_policy: always
 rke2_gitlab_deployment_runner_dns_ndots: ""
 rke2_gitlab_deployment_runner_acceptance_namespace: ""
 rke2_gitlab_deployment_runner_platform_acceptance_namespace: ""
+rke2_gitlab_deployment_runner_platform_policy:
+  rules: []
+  checks: []
 rke2_gitlab_deployment_runner_egress: []

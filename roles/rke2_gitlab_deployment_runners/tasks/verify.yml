@@ -50,7 +50,8 @@
       {{ _dr_kubectl + ['auth', 'can-i', item.verb, item.resource,
          '--as=system:serviceaccount:' ~ item.identity_namespace ~ ':' ~ item.account,
          '--as-group=system:serviceaccounts', '--as-group=system:serviceaccounts:' ~ item.identity_namespace,
-         '--as-group=system:authenticated'] + (['-n', item.namespace] if item.namespace else []) }}
+         '--as-group=system:authenticated'] + (['-n', item.namespace] if item.namespace else [])
+         + (['--subresource=' ~ item.subresource] if item.subresource is defined else []) }}
   loop: "{{ _dr_probes }}"
   loop_control:
     label: "{{ item.account }}:{{ item.verb }}:{{ item.resource }}:{{ item.namespace }}"

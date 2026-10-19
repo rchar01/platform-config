@@ -195,6 +195,18 @@ kind: ClusterRoleBinding
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ (release ~ '-acceptance') | to_json }}}
 subjects:
   - {kind: ServiceAccount, name: {{ (release ~ '-job') | to_json }}, namespace: {{ runner.job_namespace | to_json }}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+{{ metadata('rke2-gitlab-platform-deployment', '', runner.profile) }}
+rules: {{ _dr.platform_policy.rules | to_json }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+{{ metadata('rke2-gitlab-platform-deployment', '', runner.profile) }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: rke2-gitlab-platform-deployment}
+subjects:
+  - {kind: ServiceAccount, name: rke2-gitlab-platform-job, namespace: {{ runner.job_namespace | to_json }}}
 {% endif %}
 {% for suffix in ['token', 'ca'] %}
 ---
