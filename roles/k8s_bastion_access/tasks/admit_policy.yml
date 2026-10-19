@@ -1,0 +1,44 @@
+---
+- name: Read Kubernetes bastion RBAC policy source once
+  ansible.builtin.set_fact:
+    k8s_bastion_rbac_policy_source_text: "{{ lookup('file', k8s_bastion_policy_src, rstrip=False) }}"
+
+- name: Strictly admit Kubernetes bastion RBAC source on the controller
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -c
+      - "{{ lookup('file', role_path + '/files/reconcile-cluster-rbac.py') }}"
+      - --admit-source
+    expand_argument_vars: false
+    stdin: "{{ k8s_bastion_rbac_policy_source_text }}"
+    stdin_add_newline: false
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_become: false
+  register: k8s_bastion_rbac_source_admission
+  changed_when: false
+  check_mode: false
+
+- name: Load strictly admitted Kubernetes bastion RBAC groups
+  ansible.builtin.set_fact:
+    k8s_bastion_policy_data: "{{ k8s_bastion_rbac_source_admission.stdout | from_json }}"
+
+- name: Require global admin scope before shared admin kubeconfig copying
+  ansible.builtin.assert:
+    that:
+      - k8s_bastion_selected_admin_policy.namespaces == ['all']
+      - k8s_bastion_selected_admin_policy.role | default('cluster-admin') == 'cluster-admin'
+    fail_msg: >-
+      Shared admin kubeconfig copying requires a globally cluster-admin policy group.
+      The selected declared admin group is namespace-scoped.
+    quiet: true
+  vars:
+    k8s_bastion_selected_admin_policy: >-
+      {{ k8s_bastion_policy_data.groups.get(k8s_bastion_admin_group | default('k8s-admin'), {}) }}
+  when:
+    - k8s_bastion_configure_users | default(true) | bool
+    - k8s_bastion_bootstrap_admin_kubeconfigs | default(true) | bool
+    - k8s_bastion_admin_kubeconfig_src | default('') | length > 0
+    - (k8s_bastion_admin_group | default('k8s-admin')) in k8s_bastion_policy_data.groups

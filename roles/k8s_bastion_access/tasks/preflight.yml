@@ -66,6 +66,13 @@
 - name: Load Kubernetes bastion install manifest
   ansible.builtin.set_fact:
     k8s_bastion_install_manifest: "{{ lookup('file', k8s_bastion_runtime_src + '/install-manifest.yml') | from_yaml }}"
+    # Evaluate native YAML types before Ansible storage could coerce a set/list.
+    k8s_bastion_runtime_namespace_capability_valid: >-
+      {%- set manifest = lookup('file', k8s_bastion_runtime_src + '/install-manifest.yml') | from_yaml -%}
+      {{- manifest is mapping and manifest.capabilities is defined
+          and manifest.capabilities | type_debug == 'list'
+          and manifest.capabilities | select('string') | list | length == manifest.capabilities | length
+          and 'namespace-policy-v1' in manifest.capabilities -}}
 
 - name: Build Kubernetes bastion required source directory list
   ansible.builtin.set_fact:
@@ -160,4 +167,93 @@
   ansible.builtin.fail:
     msg: "Configured Kubernetes bastion {{ item.item.name }} file not found: {{ item.item.path }}"
   loop: "{{ k8s_bastion_private_inputs.results | default([]) }}"
-  when: not item.stat.exists
+  when:
+    - not (item.skipped | default(false) | bool)
+    - not item.stat.exists
+
+- name: Admit supplied Kubernetes bastion policy before protected host changes
+  ansible.builtin.import_tasks: admit_policy.yml
+  when:
+    - k8s_bastion_policy_src | default('') | length > 0
+
+- name: Require namespace-safe runtime before installing namespace policy
+  ansible.builtin.assert:
+    that:
+      - k8s_bastion_runtime_namespace_capability_valid
+      - "'namespace-policy-v1' in k8s_bastion_install_manifest.capabilities"
+    fail_msg: >-
+      Namespace policy requires runtime capability namespace-policy-v1 in the selected
+      runtime install manifest. Legacy runtime approvers are unsafe for scoped CSR clients.
+    quiet: true
+  when:
+    - k8s_bastion_policy_src | default('') | length > 0
+    - k8s_bastion_policy_data.groups | dict2items | rejectattr('value.namespaces', 'equalto', ['all']) | list | length > 0
+
+- name: Prevent namespace-unsafe runtime rollback over installed policy
+  when: not (k8s_bastion_runtime_namespace_capability_valid | bool)
+  block:
+    - name: Inspect installed non-secret policy without following links
+      ansible.builtin.stat:
+        path: "{{ k8s_bastion_policy_path }}"
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: k8s_bastion_rollback_policy_stat
+      failed_when: false
+
+    - name: Require an assessable installed policy path for a legacy runtime
+      ansible.builtin.assert:
+        that:
+          - k8s_bastion_rollback_policy_stat.stat is defined
+          - >-
+            not k8s_bastion_rollback_policy_stat.stat.exists
+            or (k8s_bastion_rollback_policy_stat.stat.isreg | default(false) | bool
+                and not (k8s_bastion_rollback_policy_stat.stat.islnk | default(false) | bool))
+        fail_msg: >-
+          Installed policy requires runtime capability namespace-policy-v1 or could not
+          be assessed safely; refusing a namespace-unsafe runtime rollback.
+        quiet: true
+
+    - name: Read installed non-secret policy for legacy runtime assessment
+      ansible.builtin.slurp:
+        src: "{{ k8s_bastion_policy_path }}"
+      register: k8s_bastion_rollback_policy_content
+      failed_when: false
+      when: k8s_bastion_rollback_policy_stat.stat.exists
+
+    - name: Strictly assess installed policy on the controller
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - "{{ lookup('file', role_path + '/files/reconcile-cluster-rbac.py') }}"
+          - --admit-source
+        expand_argument_vars: false
+        stdin: "{{ k8s_bastion_rollback_policy_content.content | b64decode }}"
+        stdin_add_newline: false
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_become: false
+      register: k8s_bastion_rollback_policy_admission
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when:
+        - k8s_bastion_rollback_policy_stat.stat.exists
+        - k8s_bastion_rollback_policy_content.content is defined
+
+    - name: Require compatible runtime for installed namespace policy or unassessable state
+      ansible.builtin.assert:
+        that:
+          - k8s_bastion_rollback_policy_content.content is defined
+          - k8s_bastion_rollback_policy_admission.rc | default(1) == 0
+          - >-
+            (k8s_bastion_rollback_policy_admission.stdout | from_json).groups
+            | dict2items | rejectattr('value.namespaces', 'equalto', ['all']) | list | length == 0
+        fail_msg: >-
+          Installed policy requires runtime capability namespace-policy-v1 or could not
+          be assessed safely; refusing a namespace-unsafe runtime rollback.
+        quiet: true
+      when: k8s_bastion_rollback_policy_stat.stat.exists

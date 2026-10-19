@@ -30,11 +30,30 @@ make apply ENV=dev PLAYBOOK=playbooks/k8s-bastion-podman.yml LIMIT=dev-bastion-0
 
 The role targets a clean Rocky host. It does not provision VMs, manage Proxmox/OpenTofu resources, or clean up existing Kubernetes node state.
 
-Real kubeconfigs, final rendered policy files, CA files, and tokens belong in `platform-private`, not this public repository.
+Final non-secret policies and public CA files belong in `platform-private`.
+Kubeconfigs, tokens, and private keys belong outside Git.
 
 Policy rendering is out of scope for this role. Set `k8s_bastion_policy_src` to the complete access policy file that should be installed on the host.
 
-Set `k8s_bastion_manage_cluster_rbac: true` to bind policy groups whose `namespaces` list contains `all` to `k8s_bastion_cluster_admin_role`. Namespace-scoped RBAC is intentionally rejected until the policy-to-RBAC model is implemented.
+With `k8s_bastion_manage_cluster_rbac: true`, policy groups with exactly
+`namespaces: [all]` retain the configured global `k8s_bastion_cluster_admin_role`.
+Named namespace groups require explicit `role: view` or `role: edit`; no scoped
+role is inferred. The role creates exact Group RoleBindings in existing namespaces
+and grants only CSR `create`/`get` for certificate maintenance. It never grants
+CSR approval/signing or issuer-proxy access through that maintenance role.
+
+Policy source is strictly admitted on the controller before host/user changes.
+Duplicate explicit YAML keys, invalid profiles, normalization collisions, and
+selected shared-admin/scoped-group conflicts fail before protected writes.
+Namespace policy requires runtime manifest capability `namespace-policy-v1`;
+preflight also prevents rollback over installed namespace policy to an unsafe
+runtime. Pins and the automatic-bootstrap dependency gate remain separate.
+
+Only explicitly owned bindings are pruned, with UID/resourceVersion guards and
+bounded confirmation of actual removal. Ambiguous unmarked historical grants
+are preserved or refused for reviewed migration. See
+[Bastion RBAC](../../docs/k8s-bastion-rbac.md) for ownership, minimum permissions,
+legacy migration, and the capabilities of the builtin profiles.
 
 Normal user bootstrap is disabled by default. Select exactly one initial mode
 with `k8s_bastion_initial_user_bootstrap_mode`: `disabled`, `online`, or

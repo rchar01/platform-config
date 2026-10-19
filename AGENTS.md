@@ -123,6 +123,13 @@
 - Default bastion runtime source is `vendor/platform-k8s-bastion/runtime`; add `platform-k8s-bastion` as a git submodule when this repo is a git checkout.
 - Do not copy runtime scripts from `platform-k8s-bastion` into Ansible roles; install them from the submodule via `k8s_bastion_runtime_src`.
 - Real bastion access policies and CA files are private files referenced by vars such as `k8s_bastion_policy_src` and `k8s_bastion_ca_src`; real admin kubeconfigs referenced by `k8s_bastion_admin_kubeconfig_src` belong under `~/.config/platform-infrastructure/config/` or another outside-Git secret store.
+- Admit bastion policy before host/user writes. Namespace view/edit roles are
+  explicit; require namespace-safe runtime capability and minimal CSR create/get
+  maintenance grants without approval/signing/issuer authority.
+- Binding pruning requires explicit ownership, UID/RV guards, and observed removal,
+  not DELETE acknowledgement. Keep strict source admission, exact membership,
+  legacy-overlap refusal, and selected-admin scope guards; never delete unmarked
+  historical grants based only on naming. See `docs/k8s-bastion-rbac.md`.
 
 ## GitLab Runner Pull Policy
 

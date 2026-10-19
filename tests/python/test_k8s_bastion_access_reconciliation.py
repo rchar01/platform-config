@@ -80,9 +80,10 @@ def test_admin_kubeconfig_cleanup_is_precise(users_tasks: str) -> None:
     _assert_contains(
         users_tasks,
         (
-            r"USER_KEY=\"\$user\" ADMIN_GROUP=\"\$admin_group\" yq -e "
+            r"USER_KEY=\"\$user\" ADMIN_GROUP=\"\$admin_group\" yq -e \\\n\s+"
             r"'\(\.users\[strenv\(USER_KEY\)\]\.ensureGroups // \[\]\) \| "
-            r"contains\(\[strenv\(ADMIN_GROUP\)\]\)' \"\$policy\" >/dev/null 2>&1 && continue"
+            r'select\(tag == "!!seq"\) \| \.\[\] \| select\(tag == "!!str"\) \| '
+            r"select\(\. == strenv\(ADMIN_GROUP\)\)' \"\$policy\" >/dev/null 2>&1 && continue"
         ),
         "admin cleanup does not preserve users in the configured admin group",
     )

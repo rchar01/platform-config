@@ -132,7 +132,8 @@
           if [[ "$group" == "$daemon_group" ]]; then
             USER_KEY="$member" yq -e '.users[strenv(USER_KEY)]' "$policy" >/dev/null 2>&1 && continue
           fi
-          USER_KEY="$member" GROUP_KEY="$group" yq -e '(.users[strenv(USER_KEY)].ensureGroups // []) | contains([strenv(GROUP_KEY)])' "$policy" >/dev/null 2>&1 && continue
+          USER_KEY="$member" GROUP_KEY="$group" yq -e \
+            '(.users[strenv(USER_KEY)].ensureGroups // []) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. == strenv(GROUP_KEY))' "$policy" >/dev/null 2>&1 && continue
           printf 'extra-membership %s %s\n' "$member" "$group"
         done <<< "$members"
       done
@@ -183,7 +184,8 @@
         if [[ "$group" == "$daemon_group" ]]; then
           USER_KEY="$member" yq -e '.users[strenv(USER_KEY)]' "$policy" >/dev/null 2>&1 && continue
         fi
-        USER_KEY="$member" GROUP_KEY="$group" yq -e '(.users[strenv(USER_KEY)].ensureGroups // []) | contains([strenv(GROUP_KEY)])' "$policy" >/dev/null 2>&1 && continue
+        USER_KEY="$member" GROUP_KEY="$group" yq -e \
+          '(.users[strenv(USER_KEY)].ensureGroups // []) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. == strenv(GROUP_KEY))' "$policy" >/dev/null 2>&1 && continue
         gpasswd -d "$member" "$group"
       done <<< "$members"
     done
@@ -238,7 +240,8 @@
         continue
       fi
 
-      if ! USER_KEY="$user" ADMIN_GROUP="$admin_group" yq -e '(.users[strenv(USER_KEY)].ensureGroups // []) | contains([strenv(ADMIN_GROUP)])' "$policy" >/dev/null 2>&1; then
+      if ! USER_KEY="$user" ADMIN_GROUP="$admin_group" yq -e \
+        '(.users[strenv(USER_KEY)].ensureGroups // []) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. == strenv(ADMIN_GROUP))' "$policy" >/dev/null 2>&1; then
         continue
       fi
 
@@ -261,7 +264,8 @@
         config="$home_dir/.kube/config"
         [[ -f "$config" ]] || continue
         cmp -s "$admin_kubeconfig" "$config" || continue
-        USER_KEY="$user" ADMIN_GROUP="$admin_group" yq -e '(.users[strenv(USER_KEY)].ensureGroups // []) | contains([strenv(ADMIN_GROUP)])' "$policy" >/dev/null 2>&1 && continue
+        USER_KEY="$user" ADMIN_GROUP="$admin_group" yq -e \
+          '(.users[strenv(USER_KEY)].ensureGroups // []) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. == strenv(ADMIN_GROUP))' "$policy" >/dev/null 2>&1 && continue
         printf 'stale-admin-config %s\n' "$user"
       done
     fi
@@ -306,7 +310,8 @@
       config="$home_dir/.kube/config"
       [[ -f "$config" ]] || continue
       cmp -s "$admin_kubeconfig" "$config" || continue
-      USER_KEY="$user" ADMIN_GROUP="$admin_group" yq -e '(.users[strenv(USER_KEY)].ensureGroups // []) | contains([strenv(ADMIN_GROUP)])' "$policy" >/dev/null 2>&1 && continue
+      USER_KEY="$user" ADMIN_GROUP="$admin_group" yq -e \
+        '(.users[strenv(USER_KEY)].ensureGroups // []) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. == strenv(ADMIN_GROUP))' "$policy" >/dev/null 2>&1 && continue
       rm -f "$config"
     done
   args:

@@ -69,6 +69,32 @@ the runtime's effective renewal window. The newer runtime caps that window at
 one quarter of the issued validity interval. Consume a compatible runtime
 release explicitly; the role does not advance its vendored runtime automatically.
 
+## Policy Access Profiles
+
+Namespace permissions are explicit per group:
+
+```yaml
+groups:
+  k8s-admin:
+    namespaces: [all]
+  k8s-reader:
+    namespaces: [team-a]
+    role: view
+  k8s-builder:
+    namespaces: [team-b]
+    role: edit
+```
+
+The updated policy renderer retains `role` in the host policy and omits it from
+the CSR-policy projection. Namespace grants require existing namespaces and a
+runtime advertising `namespace-policy-v1`; older default pins must be advanced
+through the coordinated release process first. Strict policy admission occurs
+before host/user changes, and scoped groups cannot select legacy shared-admin
+copying. The automatic-bootstrap gate is unchanged.
+
+See [Bastion RBAC](k8s-bastion-rbac.md) for the CSR maintenance permissions,
+ownership/pruning contract, builtin-role limits, and legacy-grant migration.
+
 ## Managed Host Requirements
 
 Bastion hosts need:
