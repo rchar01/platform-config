@@ -25,6 +25,9 @@ This repository owns host and service configuration. VM templates and OpenTofu
 provisioning live in separate repositories; shared human and CI operator commands
 belong in `platform-tools`. Bastion runtime commands come from the
 `platform-k8s-bastion` submodule rather than copies in Ansible roles.
+The [Kubernetes Bastion operator guide](docs/k8s-bastion.md) is the canonical
+workflow for native issuer/approver deployment, Linux/SSH user provisioning,
+Kubernetes rights, offboarding and credential recovery.
 
 Only safe examples belong here. Keep real inventories, host/group variables,
 access policies, CA files, and non-secret environment configuration in

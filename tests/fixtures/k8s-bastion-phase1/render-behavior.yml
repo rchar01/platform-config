@@ -11,6 +11,7 @@
     k8s_bastion_user_tools: []
     k8s_bastion_admin_tools: []
     k8s_bastion_admin_group: k8s-admin
+    k8s_bastion_bootstrap_admin_kubeconfigs: true
     k8s_bastion_helper_tools: []
     k8s_bastion_cluster_status_cache: /run/bastion-cluster-status.json
     k8s_bastion_cluster_status_stale_seconds: 90
@@ -54,6 +55,7 @@
           - k8s_bastion_enable_automatic_user_bootstrap | type_debug == 'str'
           - not (k8s_bastion_enable_automatic_user_bootstrap | bool)
           - "'ProtectSystem=strict' in phase1_bootstrapd_unit.splitlines()"
+          - "'Environment=\"BASTION_SHARED_ADMIN_GROUP=k8s-admin\"' in phase1_bootstrapd_unit.splitlines()"
           - >-
             phase1_bootstrapd_unit.splitlines()
             | select('match', '^ReadWritePaths=')

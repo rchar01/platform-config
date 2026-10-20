@@ -124,11 +124,8 @@ transaction state.
 
 6. Run focused validation.
 
-   Use a service-specific smoke playbook when available. For bastion hosts, run:
-
-   ```bash
-   ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/k8s-bastion-smoke.yml --limit target-host
-   ```
+   Use a service-specific smoke playbook when available. For bastion hosts,
+   follow the [canonical validation steps](k8s-bastion.md#smoke-tests).
 
 7. Perform service-specific restore if needed.
 
@@ -137,34 +134,12 @@ transaction state.
 
 ## Kubernetes Bastion Rebuild
 
-The current Kubernetes bastion host is treated as a clean Rocky host configured
-by Ansible. It is not a Kubernetes node conversion path.
-
-Inputs required before rebuild:
-
-- private inventory entry in `../platform-private/config/inventories/<env>/`
-- `k8s_bastion_policy_src` pointing at the final rendered access policy
-- `k8s_bastion_ca_src` pointing at the cluster CA certificate
-- `k8s_bastion_admin_kubeconfig_src` pointing at an outside-Git admin kubeconfig
-- vendored or overridden `k8s_bastion_runtime_src`
-
-Recommended rebuild command sequence:
-
-```bash
-source ../platform-private/config/dev.ansible.env
-ansible -i "$PLATFORM_CONFIG_INVENTORY" k8s-bastion-01 -m ping
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/k8s-bastion-access.yml --limit k8s-bastion-01 --check --diff
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/k8s-bastion-access.yml --limit k8s-bastion-01
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/k8s-bastion-smoke.yml --limit k8s-bastion-01
-```
-
-Manual validation after apply:
-
-- SSH into the bastion host and confirm the login profile renders correctly.
-- Run `bastion-version`.
-- Run `kubectl version --client`.
-- Confirm expected systemd timers with `systemctl list-timers 'bastion-*'`.
-- Test one non-admin user credential path before handing the host to operators.
+Use the [Kubernetes Bastion operator guide](k8s-bastion.md), including its
+[recovery guidance](k8s-bastion.md#recovery-and-troubleshooting), for a fresh Rocky
+host. Restore reviewed private account/key declarations and valid outside-Git
+deployment credentials before enrollment. The focused access playbook does not
+create Linux accounts; follow the guide's account-then-access sequence and real
+user login checks. This is not a Kubernetes node conversion procedure.
 
 ## Kubernetes Nodes
 

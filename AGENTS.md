@@ -120,6 +120,11 @@
 
 - `platform-config` owns installing and configuring bastion hosts with Ansible.
 - `platform-k8s-bastion` owns runtime commands, libraries, operator tools, and runtime metadata.
+- `docs/k8s-bastion.md` is the canonical operator workflow. The existing
+  `users`/`ssh` roles provision accounts and keys before bastion access convergence;
+  policy grants alone do not create accounts or grant SSH access. Fresh-account
+  check mode predicts key installation without guessing a home; existing-account
+  checks and real apply retain native key validation and NSS home selection.
 - Default bastion runtime source is `vendor/platform-k8s-bastion/runtime`; add `platform-k8s-bastion` as a git submodule when this repo is a git checkout.
 - Do not copy runtime scripts from `platform-k8s-bastion` into Ansible roles; install them from the submodule via `k8s_bastion_runtime_src`.
 - Real bastion access policies and CA files are private files referenced by vars such as `k8s_bastion_policy_src` and `k8s_bastion_ca_src`; real admin kubeconfigs referenced by `k8s_bastion_admin_kubeconfig_src` belong under `~/.config/platform-infrastructure/config/` or another outside-Git secret store.
@@ -130,6 +135,26 @@
   not DELETE acknowledgement. Keep strict source admission, exact membership,
   legacy-overlap refusal, and selected-admin scope guards; never delete unmarked
   historical grants based only on naming. See `docs/k8s-bastion-rbac.md`.
+- Native convergence is implemented behind false-by-default switches: issuer plus
+  paired controller convergence/cutover; staging remains unsupported. Keep the
+  native signer, approver-only profile, stopped legacy CSR owners, reviewed chart
+  and image pins, and exact ownership/RBAC guards. Helm renders; Ansible applies
+  server-side differences without a Helm release, adoption or cluster-resource pruning.
+- Automatic login requires `shared-admin-exclusion-v1`, managed users, systemd
+  and initial bootstrap disabled. Set the selected shared-admin group explicitly,
+  or empty when shared copying is disabled for personal admins. Preserve daemon
+  restart on policy/Python/unit changes and zero-change replay.
+- Separate API/client CA inputs require `client-ca-v1` and policy
+  `cluster.clientCaFile` matching the installed client CA path. Only omission
+  selects the API CA for client verification.
+- Automatic bootstrap with issuer convergence uses the host-owned TokenRequest
+  helper (one-hour tokens), 15-minute timer and exact `bastion-bootstrap-client`
+  Role (`services/proxy` get/create for `bastion-token-issuer:http` only). Keep
+  atomic root-only `/run/bastion-issuer/issuer.kubeconfig` publication, soft daemon
+  startup ordering, failed-refresh preservation and genuine zero-change Ansible
+  replay. Select a compatible `issuer-credential-v1` runtime; never copy admin
+  auth into the lease. Admin credential expiry requires operator replacement
+  through the existing Ansible source. See `docs/k8s-bastion.md#issuer-proxy-credential`.
 
 ## GitLab Runner Pull Policy
 

@@ -1139,27 +1139,11 @@ After the cluster exists, copy or extract the admin kubeconfig to the outside-Gi
 ## Dev Kubernetes Bastion Integration
 
 Apply bastion integration after the RKE2 cluster and its access inputs exist.
-
-Required inputs:
-
-```text
-~/.config/platform-infrastructure/config/k8s-bastion/dev/admin.kubeconfig
-../platform-private/config/files/k8s-bastion/dev/ca.crt
-../platform-private/config/files/k8s-bastion/dev/access-policy.yaml
-```
-
-Expected commands:
-
-```bash
-make check ENV=dev PLAYBOOK=playbooks/k8s-bastion-access.yml
-make apply ENV=dev PLAYBOOK=playbooks/k8s-bastion-access.yml
-make apply ENV=dev PLAYBOOK=playbooks/k8s-bastion-smoke.yml
-```
-
-Use the Make `LIMIT` variable with the target host's private inventory name
-when the run should target only that bastion host.
-
-See [Kubernetes Bastion](k8s-bastion.md) for the role-specific workflow and safety notes.
+Follow the [Kubernetes Bastion operator guide](k8s-bastion.md) for protected
+inputs, Linux account/SSH provisioning, native approver-only deployment,
+check/apply/smoke commands, user onboarding, rights changes, offboarding and
+recovery. That guide is the canonical procedure; select the actual environment
+and exact bastion host from private inventory.
 
 ## Day-2 Operations
 

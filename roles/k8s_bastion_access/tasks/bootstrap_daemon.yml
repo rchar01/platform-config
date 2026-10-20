@@ -1,0 +1,17 @@
+---
+- name: Manage the issuer credential timer after cluster access is ready
+  ansible.builtin.import_tasks: issuer_credentials.yml
+
+# The allowed login group and cluster permissions must exist before first start.
+- name: Manage Kubernetes bastion bootstrap daemon after access convergence
+  ansible.builtin.systemd:
+    name: bastion-bootstrapd.service
+    enabled: "{{ k8s_bastion_enable_automatic_user_bootstrap | bool }}"
+    state: >-
+      {{ ('restarted' if
+          k8s_bastion_systemd_units_result is changed
+          or k8s_bastion_python_install is changed
+          or k8s_bastion_policy_install is changed
+          else 'started')
+         if k8s_bastion_enable_automatic_user_bootstrap | bool else 'stopped' }}
+  when: not (ansible_check_mode and k8s_bastion_systemd_units_result is changed)

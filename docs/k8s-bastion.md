@@ -1,463 +1,428 @@
 # Kubernetes Bastion
 
-The Kubernetes bastion split is:
+This is the operator guide for installing the bastion, adding users, changing
+rights, offboarding, and recovering access. It covers the native RKE2 signer with
+personal user credentials. All example hosts, users, groups and paths are
+fictional; replace them in private configuration.
 
-```text
-platform-k8s-bastion:
-  public scripts and helper commands
+## Repository Responsibilities
 
-platform-tools:
-  optional access-policy validation and rendering helpers
+| Repository | Owns |
+| --- | --- |
+| [`platform-config`](../README.md) | Ansible host setup, Linux accounts/SSH keys, bastion installation, cluster resources and smoke checks. |
+| [`platform-k8s-bastion`](https://codeberg.org/rch/platform-k8s-bastion) | Installed commands, login/renewal libraries and runtime manifest. |
+| [`platform-tools`](https://codeberg.org/rch/platform-tools) | `platform-bastion-policy` validation and CSR-policy rendering. |
+| `platform-private` | Real inventory, public SSH keys, access policy, public CA files and chart values. |
+| [`bootstrap-token-issuer`](https://codeberg.org/rch/bootstrap-token-issuer) | Short-lived bootstrap-token API, chart and release artifacts. |
+| [`bootstrap-cert-controller`](https://codeberg.org/rch/bootstrap-cert-controller) | CSR approver, chart and release artifacts. |
 
-platform-config:
-  Ansible installation and configuration logic
+Admin kubeconfigs, SSH private keys, tokens and generated user credentials stay
+outside Git. Keep environment-specific execution notes and results private.
 
-platform-private:
-  real non-secret cluster-specific values
+## Before You Start
 
-~/.config/platform-infrastructure/config:
-  local secret inputs such as admin kubeconfigs
-```
+### Managed Host Requirements
 
-`platform-config` installs runtime files and host configuration with the `k8s_bastion_access` role. This is the single repository document for the Ansible side of the bastion workflow.
+- An existing Rocky bastion in inventory group `k8s_bastion`, with systemd,
+  Python, authenticated SSH and working sudo for the automation account. Initial
+  transport preparation is covered by [Ansible Host Bootstrap](ansible-host-bootstrap.md).
+- An existing RKE2 cluster and the application namespaces named in policy.
+- The controller tooling from [Development](development.md), private environment
+  file `config/<environment>.ansible.env`, and the matching inventory.
+- Reviewed runtime, charts, digest-pinned images and CLI downloads. Select a
+  `kubectl` version/checksum appropriate for the cluster. Images must be available
+  to its nodes; Ansible does not build or publish them.
 
-The role targets a clean Rocky host that already exists and is reachable over SSH. It does not provision the VM, configure Proxmox/OpenTofu resources, or convert an existing Kubernetes node into a bastion host.
+VM provisioning belongs to the upstream infrastructure workflow. A rebuilt
+bastion still needs its Linux accounts and SSH keys before user enrollment.
 
-Default runtime source layout:
+### Protected Inputs
+
+Set these in private inventory. Paths must resolve **inside the Ansible
+controller container**, not merely on the workstation; see [Private Workflow](private-workflow.md).
+
+| Input | Selection |
+| --- | --- |
+| Runtime | `k8s_bastion_runtime_src` and matching `k8s_bastion_runtime_expected_version`; the default source is `vendor/platform-k8s-bastion/runtime`. See [vendor setup](../vendor/README.md). |
+| Complete policy | Absolute `k8s_bastion_policy_src`; Ansible installs it at `/etc/bastion/access-policy.yaml` and renders the CSR projection from the same source. |
+| Deployment credential | Absolute, outside-Git `k8s_bastion_admin_kubeconfig_src`; installed root-owned, mode `0600`, at `/etc/bastion/admin.kubeconfig`. Select its exact `k8s_bastion_cluster_context`. |
+| API/client trust | `k8s_bastion_ca_src` and, for separate RKE2 client trust, `k8s_bastion_client_ca_src`. Policy `cluster.caFile`/`clientCaFile` must match installed paths, normally `/etc/bastion/ca.crt` and `/etc/bastion/client-ca.crt`. |
+| Renderer | Absolute executable `k8s_bastion_policy_renderer_path`, with Python/PyYAML available on the controller. |
+| Charts | Absolute `k8s_bastion_issuer_chart_src` and `k8s_bastion_controller_chart_src`, each with its `_chart_sha256` pin: 64 lowercase hex characters. |
+| Values | Absolute `k8s_bastion_issuer_values_src` and `k8s_bastion_controller_values_src`; reviewed non-secret YAML in private configuration. |
+| API networking | `k8s_bastion_cluster_api_endpoints`: actual post-DNAT `{cidr, port}` destinations, matching controller values. |
+
+Only omission of policy `cluster.clientCaFile` permits fallback to API CA trust.
+Select a runtime whose manifest supports `namespace-policy-v1`,
+`shared-admin-exclusion-v1`, `client-ca-v1` and `issuer-credential-v1` for this
+profile. Runtime `1.2.0` prepares these capabilities; pin the reviewed commit or
+artifact as well as its version. Older development captures can report `1.1.3`
+despite differing from the old release; use exact artifact identity for rollback.
+
+Use the [sanitized native input example](../inventories/dev/group_vars/k8s_bastion_user_access.yml.example)
+for chart-values structure. Overlay merging, if used, happens before Ansible;
+separate manual CSR ConfigMap publication is unnecessary in this workflow.
+
+### External Tool Mirrors
+
+Configure `k8s_bastion_external_tools` and `k8s_bastion_download_environment` for
+artifact mirrors/proxies, retaining matching SHA-256 checksums. See the
+[role reference](../roles/k8s_bastion_access/README.md#external-tools).
+
+## Native Cluster Convergence
+
+The policy selects `csr.signerName: kubernetes.io/kube-apiserver-client`.
+RKE2 signs approved requests; the controller runs **approver only**, with signer
+and cleanup explicitly disabled. Kubernetes owns CSR garbage collection.
+
+Ansible manages:
+
+- `bastion-system`, issuer Deployment/Service and approver Deployment, with their
+  ServiceAccounts, RBAC and NetworkPolicies;
+- `bastion-system/bastion-csr-policy`, projected from the complete host policy;
+- bootstrap Group CSR `create/get` access and the scoped
+  `bastion-bootstrap-client` ServiceAccount used for issuer-proxy calls;
+- the policy groups' Kubernetes bindings, described in [Bastion RBAC](k8s-bastion-rbac.md).
+
+Helm renders the reviewed charts; Ansible applies owned differences without a
+Helm release. The role stops the old host CSR timers and oneshots before cluster
+publication. It installs no new signing CA or signing Secret.
+
+<a id="integration-approval-model"></a>
+<a id="rbac-separation"></a>
+
+Ownership collisions require reviewed migration. Cluster-service convergence
+does not adopt foreign resources or automatically roll back/prune workloads;
+turning it off does not uninstall them. Keep one writer per cluster. See the
+[native service contract](../roles/k8s_bastion_access/README.md#native-cluster-services)
+for exact RBAC, ownership and failure behavior.
+
+### User Bootstrap Modes
+
+For this personal-credential workflow, explicitly select:
 
 ```yaml
-k8s_bastion_runtime_src: "{{ playbook_dir }}/../vendor/platform-k8s-bastion/runtime"
+k8s_bastion_configure_users: true
+k8s_bastion_reconcile_policy_access: true
+k8s_bastion_manage_cluster_rbac: true
+k8s_bastion_initial_user_bootstrap_mode: disabled
+k8s_bastion_enable_automatic_user_bootstrap: true
+k8s_bastion_bootstrap_admin_kubeconfigs: false
+k8s_bastion_admin_group: k8s-example-admin
+k8s_bastion_enable_systemd: true
+k8s_bastion_enable_csr_timers: false
+k8s_bastion_enable_cert_renew_timer: true
+k8s_bastion_enable_cluster_status_timer: true
+k8s_bastion_enable_issuer_convergence: true
+k8s_bastion_enable_controller_staging: false
+k8s_bastion_enable_controller_convergence: true
+k8s_bastion_enable_controller_cutover: true
 ```
 
-Add the runtime repository as a submodule when `platform-config` is a git repository:
+Automatic login and cluster convergence default to disabled. Shared admin copying
+has a separate default, so explicitly disable it for personal admins too. The
+[role's bootstrap-mode reference](../roles/k8s_bastion_access/README.md#bootstrap-modes)
+covers legacy variables and initial online/offline bootstrap.
 
-```bash
-git submodule add https://codeberg.org/rch/platform-k8s-bastion vendor/platform-k8s-bastion
-git submodule update --init --recursive
+## Add a User
+
+### Linux Account and SSH Key
+
+Add the account to private, bastion-scoped inventory, for example
+`config/inventories/example/group_vars/k8s_bastion.yml`. Despite its name,
+`platform_admin_users` supports developers without sudo:
+
+```yaml
+platform_admin_users:
+  - name: engineer-example
+    state: present
+    shell: /bin/bash
+    create_home: true
+    groups: [ssh-login-example]
+    append_groups: true
+    sudo: false
+    authorized_keys:
+      - "{{ lookup('ansible.builtin.file', inventory_dir + '/../../files/k8s-bastion/example/ssh/engineer-example.pub') }}"
 ```
 
-For local-only submodule setup, pinned tag updates, and `git submodule status` troubleshooting, see [`vendor/README.md`](../vendor/README.md).
+Use the **existing group required by the host's effective SSH policy** in place
+of `ssh-login-example`; omit `groups` if no such membership is needed. The users
+role does not create supplementary groups. `daemon.allowedLoginGroup` controls
+the bootstrap socket, not SSH admission. Do not put a host SSH-admission group in
+Kubernetes `ensureGroups` merely to allow login.
 
-The role checks that `k8s_bastion_runtime_src` exists on the control machine before copying files. Keep the default path rooted at `playbook_dir` so delegated localhost checks and local file lookups resolve the same source tree.
+When supplying host groups, `append_groups: true` preserves the groups managed by
+bastion policy. The default is `false`, which replaces supplementary memberships
+when `groups` is supplied. Append mode also preserves old host memberships; their
+removal needs explicit host-account reconciliation.
 
-Ansible owns these host changes:
+`sudo: false` removes this role's per-user sudoers file, not other sudo rules or
+privileged group grants. Kubernetes administrators do not automatically need host
+sudo. Host administrators may explicitly select `sudo: true` and
+`passwordless_sudo`; the role does not set account passwords. This unrestricted
+host sudo can read the root deployment credential, so it exceeds a namespace-only
+Kubernetes grant.
 
-- installing OS packages
-- downloading external CLI tools from configurable URLs
-- copying bastion commands and libraries into `/usr/local`
-- installing `/etc/bastion/access-policy.yaml`
-- installing `/etc/bastion/admin.kubeconfig`
-- installing `/etc/bastion/ca.crt`
-- installing `/etc/profile.d/bastion-login.sh`
-- installing and enabling bastion systemd services and timers
+Use a normal UID of at least 1000, a home under `/home/` and a login shell for
+automatic bootstrap. Keep the human's private SSH key off the bastion. Nonempty
+authorized-key lists are exclusive by default; see [offboarding](#offboard-a-user)
+for empty-list and omission semantics.
 
-Corporate proxies and internal artifact mirrors can be configured by overriding `k8s_bastion_external_tools` or `k8s_bastion_download_environment` in private inventory.
+### Policy Access Profiles
 
-Ansible expects `k8s_bastion_policy_src` to point at the final rendered access policy. Policy rendering and environment overlay merging happen before Ansible or outside this repository. Use `platform-bastion-policy` from `platform-tools` when you want a shared validator/renderer for that pre-render step.
-
-The user certificate lifetime is selected by policy `csr.ttl.defaultSeconds`,
-within `csr.ttl.minSeconds` and `csr.ttl.maxSeconds`. Select `3600` for a one-hour
-default and `900` for `csr.renewal.thresholdSeconds`. Explicit private policy
-values take precedence; changing role timer defaults does not rewrite policy or
-change certificates already issued. The policy renderer requires explicit timing
-values even when a newer runtime provides fallbacks.
-
-The renewal timer checks one minute after boot, every five minutes thereafter,
-with up to one minute of jitter. For shorter configured or signer-capped leaves,
-ensure the timer interval, jitter, timer accuracy, and issuance time fit inside
-the runtime's effective renewal window. The newer runtime caps that window at
-one quarter of the issued validity interval. Consume a compatible runtime
-release explicitly; the role does not advance its vendored runtime automatically.
-
-## Policy Access Profiles
-
-Namespace permissions are explicit per group:
+Separately add the same Linux name to the complete access policy. This fragment
+illustrates three profiles; it is not a complete policy:
 
 ```yaml
 groups:
-  k8s-admin:
+  k8s-example-admin:
     namespaces: [all]
-  k8s-reader:
-    namespaces: [team-a]
+  k8s-example-view:
+    namespaces: [app-example]
     role: view
-  k8s-builder:
-    namespaces: [team-b]
+  k8s-example-edit:
+    namespaces: [app-example]
     role: edit
+users:
+  engineer-example:
+    ensureGroups: [k8s-example-view]
 ```
 
-The updated policy renderer retains `role` in the host policy and omits it from
-the CSR-policy projection. Namespace grants require existing namespaces and a
-runtime advertising `namespace-policy-v1`; older default pins must be advanced
-through the coordinated release process first. Strict policy admission occurs
-before host/user changes, and scoped groups cannot select legacy shared-admin
-copying. The automatic-bootstrap gate is unchanged.
+Rights add across groups. Stock `view` excludes Secrets, exec and workload writes;
+`edit` includes them. Application namespaces must exist. Use the policy's CSR
+group prefix for Kubernetes identity groups, and keep host-only groups outside
+that prefix. The role adds the separate daemon admission group automatically.
 
-See [Bastion RBAC](k8s-bastion-rbac.md) for the CSR maintenance permissions,
-ownership/pruning contract, builtin-role limits, and legacy-grant migration.
+The policy does **not** create Linux accounts or install SSH keys: missing users
+are skipped. See the [policy schema](https://codeberg.org/rch/platform-tools/src/branch/main/docs/bastion-policy.md#source-policy-schema)
+and [RBAC limits](k8s-bastion-rbac.md#explicit-profiles) rather than maintaining a
+second copy of either contract here.
 
-## Managed Host Requirements
-
-Bastion hosts need:
-
-- a clean Rocky Linux installation
-- Linux with systemd
-- Python 3 for Ansible execution
-- sudo/root privilege escalation
-- writable `/usr/local/bin`, `/usr/local/sbin`, `/usr/local/lib/bastion`, `/etc/bastion`, and `/etc/systemd/system`
-- outbound HTTPS access or private inventory overrides for a corporate artifact proxy/mirror
-
-The supported playbook applies `podman_host` after `bastion_host`, then runs
-`k8s_bastion_access`. Use `podman_host_*` variables for Podman packages and
-socket behavior. `k8s_bastion_access` installs the remaining OS packages from
-`k8s_bastion_os_packages` and downloads external tools from
-`k8s_bastion_external_tools`.
-
-## External Tool Mirrors
-
-Use `k8s_bastion_download_environment` for proxy variables:
-
-```yaml
-k8s_bastion_download_environment:
-  https_proxy: http://proxy.example:8080
-  http_proxy: http://proxy.example:8080
-  no_proxy: localhost,127.0.0.1,.internal
-```
-
-Default external tool entries pin SHA256 checksums, and `k8s_bastion_external_tools_require_checksums` defaults to `true`. Use `k8s_bastion_external_tools` to replace upstream URLs with internal artifact mirror URLs, and include a matching checksum for every replacement artifact:
-
-```yaml
-k8s_bastion_external_tools:
-  - name: kubectl
-    type: raw
-    filename: kubectl
-    url: https://artifacts.example.internal/kubernetes/v1.29.15/linux/amd64/kubectl
-    checksum: sha256:3473e14c7b024a6e5403c6401b273b3faff8e5b1fed022d633815eb3168e4516
-    install_as: kubectl
-```
-
-Archive entries support a `binaries` list that maps paths inside the archive to installed command names.
-
-If you override tool versions or architectures, update the corresponding `checksum` values at the same time. Checksums must use Ansible `sha256:<64 hex>` format.
-
-Local artifact installation is not a separate supported mode. For restricted networks, mirror the artifacts internally and point `k8s_bastion_external_tools` at those mirror URLs.
-
-## Install Lifecycle
-
-The role runs these phases:
-
-- preflight checks for the vendored runtime and private input files
-- OS package installation
-- external CLI downloads
-- runtime command and library installation
-- `/etc/bastion` policy, admin kubeconfig, and CA installation
-- login profile installation
-- policy-driven local group and kubeconfig bootstrap
-- systemd service and timer installation
-- command validation
-
-Do not put real kubeconfigs or cluster tokens in `platform-k8s-bastion`, `platform-config`, or private Git. Keep admin kubeconfigs under `~/.config/platform-infrastructure/config/` and reference them from private inventory variables. See [Private Workflow](private-workflow.md) for the production-grade private layout and env sourcing flow.
-
-The role asserts `k8s_bastion_runtime_expected_version` against the runtime
-source `VERSION` file before copying local runtime files as root-owned
-executables. Override the expected version only when intentionally testing a
-different runtime source.
-
-Shared admin kubeconfig distribution is supported for environments that choose
-that model. User-owned copies are persistent cluster-admin credentials; demotion
-cleanup removes copies that byte-match the managed source, but exposed admin
-kubeconfigs still require external rotation.
-
-```yaml
-k8s_bastion_policy_src: ../platform-private/config/files/k8s-bastion/homelab/access-policy.yaml
-k8s_bastion_admin_kubeconfig_src: "{{ k8s_bastion_local_secret_config_dir }}/k8s-bastion/homelab/admin.kubeconfig"
-k8s_bastion_ca_src: ../platform-private/config/files/k8s-bastion/homelab/ca.crt
-```
-
-## User Bootstrap Modes
-
-User credential creation is inert by default. The role separates these modes and concerns:
-
-- `k8s_bastion_initial_user_bootstrap_mode: disabled` creates no normal user credential.
-- `online` asks the issuer for one initial credential per eligible non-admin policy user that lacks both `~/.kube/config` and `~/.kube/bootstrap`.
-- `offline` writes synthetic non-working scaffolding for eligible non-admin users without issuer or Kubernetes API calls.
-- `k8s_bastion_enable_automatic_user_bootstrap` is the future login-recovery and `bastion-bootstrapd` gate. It defaults to `false` and Phase 1 rejects every truthy value pending a compatible runtime release.
-- `k8s_bastion_bootstrap_admin_kubeconfigs` independently installs the outside-Git admin kubeconfig for policy users in `k8s_bastion_admin_group` and removes their stale bootstrap file.
-
-The role iterates selected non-admin users rather than invoking the runtime's
-all-user bootstrap path. This prevents policy admins from receiving an
-unnecessary normal bootstrap token before their admin kubeconfig is installed.
-Separating the initial and login modes prevents Ansible-issued and login-issued
-tokens from being an expected duplicate path. Forced initial bootstrap remains
-an explicit operator action through
-`k8s_bastion_force_bootstrap_user_kubeconfigs`.
-
-`k8s_bastion_enable_automatic_user_bootstrap` accepts booleans and the
-Ansible-compatible values `true`, `false`, `yes`, `no`, `on`, `off`, `1`, and
-`0`; every use is normalized with `bool`. Values outside that set fail
-preflight. A truthy value also fails the Phase 1 runtime dependency gate even
-when the initial mode is `disabled`: the pinned runtime's login recovery does
-not exclude policy admins. The current blocked baseline is runtime version
-`1.1.3` from submodule commit
-`bda8d23d8062f0589c69d18fd519624e356aa76a`. Automatic login bootstrap remains
-unavailable until a released `platform-k8s-bastion` runtime enforces that
-exclusion and `platform-config` deliberately updates the gate after consuming
-the release.
-
-Migrate legacy private inventory explicitly:
-
-| Legacy variable | Replacement | Migration |
-| --- | --- | --- |
-| `k8s_bastion_bootstrap_user_kubeconfigs: false` | `k8s_bastion_initial_user_bootstrap_mode: disabled` | Creates no initial normal-user credential. |
-| `k8s_bastion_bootstrap_user_kubeconfigs: true` with `k8s_bastion_offline_bootstrap: false` | `k8s_bastion_initial_user_bootstrap_mode: online` | Issues initial credentials only for eligible non-admin users. |
-| `k8s_bastion_bootstrap_user_kubeconfigs: true` with `k8s_bastion_offline_bootstrap: true` | `k8s_bastion_initial_user_bootstrap_mode: offline` | Writes synthetic non-working scaffolding only for eligible non-admin users. |
-| `k8s_bastion_enable_bootstrapd` | `k8s_bastion_enable_automatic_user_bootstrap: false` | Keep false during Phase 1; there is no safe truthy migration until the runtime dependency is released and consumed. |
-
-Preflight rejects any remaining legacy variable instead of silently applying a
-different mode.
-
-The bootstrap daemon retains `ProtectSystem=strict`. Its only writable systemd
-paths are `/run/bastion-bootstrapd`, `/home`, and the runtime contract's exact
-ownership directory `/var/lib/bastion/bootstrap-tokens`.
-
-## Integration Approval Model
-
-The bastion user-access work has three coordinated authorities:
-
-- the bootstrap token issuer release plan owns issuer source, chart, tests, and immutable release identities
-- the bootstrap certificate controller readiness plan owns controller source, chart, tests, and immutable release identities
-- the platform configuration integration plan owns public deployment interfaces, host safety, validation, controlled cutover, and durable convergence
-
-Acceptance of one component does not authorize cluster convergence, controller
-cutover, API-server trust changes, signing material installation, or automatic
-user bootstrap. Those are separate gates. Phase 1 reserves the following
-interfaces, all disabled by default and rejected if enabled before their
-implementation exists:
-
-- `k8s_bastion_enable_issuer_convergence`
-- `k8s_bastion_enable_controller_staging`
-- `k8s_bastion_enable_controller_convergence`
-- `k8s_bastion_enable_controller_cutover`
-
-Automatic login bootstrap wiring is installed on the host but cannot be
-activated during Phase 1. The sanitized public shape for later immutable
-artifact identities, external policy ConfigMap and signing Secret references,
-revisions, signer name, API networking, and inactive controller modes is in
-`inventories/dev/group_vars/k8s_bastion_user_access.yml.example`.
-
-### RBAC Separation
-
-Issuer bootstrap-token Secret verbs are exactly `create` and `delete`; issuer
-RBAC must not gain `get`, `list`, `watch`, `update`, or `patch`. The controller
-approver's ownership lookup requires separate Secret `get` permission and does
-not expand the issuer ServiceAccount. Approver, signer, and cleanup permissions
-remain split by ServiceAccount.
-
-The pinned `platform-k8s-bastion` contract document at the reviewed Phase 1
-baseline still describes broader issuer Secret access. That text is stale and
-must be corrected in a future external runtime release; this repository does not
-edit or fork the vendored runtime. Later issuer adoption must also enforce exact
-rendered and existing RBAC, not only document it.
-
-`k8s_bastion_policy_src` must reference the complete access policy that should be installed as `/etc/bastion/access-policy.yaml`. This role does not merge public base policy, private base policy, or environment overlays.
-
-Validate and render a private source policy before an Ansible run when needed:
-
-```bash
-platform-bastion-policy validate \
-  --input ../platform-private/config/files/k8s-bastion/homelab/access-policy.yaml
-
-platform-bastion-policy render-host \
-  --input ../platform-private/config/files/k8s-bastion/homelab/access-policy.yaml \
-  --output /tmp/k8s-bastion-access-policy.yaml
-```
-
-Then point private inventory at the rendered host policy:
-
-```yaml
-k8s_bastion_policy_src: /tmp/k8s-bastion-access-policy.yaml
-```
+<a id="install-lifecycle"></a>
 
 ## Apply Workflow
 
-Use the private environment file for the target environment:
+Run from `platform-config`. Replace `example` and `bastion-example` with the
+reviewed environment and exact inventory host. The Make targets use the tooling
+container and source `platform-private/config/<environment>.ansible.env` there.
+
+First validate the complete policy using the reviewed `platform-bastion-policy`
+installation. Then converge accounts/SSH before bastion access:
 
 ```bash
-source ../platform-private/config/dev.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml --limit k8s-bastion-01
+platform-bastion-policy validate \
+  --input ../platform-private/config/files/k8s-bastion/example/access-policy.yaml
+
+make check ENV=example PLAYBOOK=playbooks/bootstrap.yml LIMIT=bastion-example
+make apply ENV=example PLAYBOOK=playbooks/bootstrap.yml LIMIT=bastion-example
+
+make check ENV=example PLAYBOOK=playbooks/k8s-bastion-access.yml LIMIT=bastion-example
+make apply ENV=example PLAYBOOK=playbooks/k8s-bastion-access.yml LIMIT=bastion-example
 ```
 
-For a focused bastion-only run:
+`bootstrap.yml` manages Linux users, keys, sudo and SSH configuration.
+`k8s-bastion-access.yml` installs the host/runtime, converges native services,
+reconciles policy memberships/RBAC, then starts login recovery. The latter does
+not run the former. Policy admission inside the access role does not guard an
+earlier, separate account apply.
+
+`make check` uses `--check --diff`; inspect output privately. For a new account
+without a resolvable home yet, bootstrap check mode predicts authorized-key
+installation. Real apply creates the account and validates/installs its keys;
+existing accounts retain normal key checks. Stale managed-key account lookups
+also run read-only in check mode.
+
+Check mode does not provision missing tools or credentials, and command-driven
+membership tasks have limited prediction. On a fresh host, cluster probes need
+installed host tools and the admin kubeconfig. A failed check is not evidence
+that these prerequisites were installed.
+
+### Smoke Tests
 
 ```bash
-source ../platform-private/config/dev.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/k8s-bastion-access.yml --limit k8s-bastion-01
+make smoke-k8s-bastion ENV=example LIMIT=bastion-example
 ```
 
-Use `--check --diff` for the first dry run, but expect command-driven bootstrap tasks to have limited check-mode value.
+Smoke checks installed host/runtime and cluster readiness. It does not replace
+the user's real SSH login, effective sudo check, or positive/negative API access
+checks with that user's own credential.
 
-After a successful apply, run the Ansible smoke test:
+### Idempotency
 
-```bash
-source ../platform-private/config/dev.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/k8s-bastion-smoke.yml --limit k8s-bastion-01
-```
+Repeat the same apply after convergence and require zero unexplained changes,
+then check again. Timer-owned credential refresh is independent of Ansible.
+Repeated group changes can indicate conflicting inventory `groups` and policy
+ownership. Do not force initial bootstrap on routine runs.
 
-## Smoke Tests
+## First Interactive Login
 
-After applying to a clean Rocky bastion host, `playbooks/k8s-bastion-smoke.yml` verifies the main installed commands, required files, and enabled systemd units. Manual checks are still useful for diagnostics:
+Start a fresh interactive SSH login as the new user, using their key and an
+authenticated host key. The Bash login profile requests a bootstrap credential
+only for missing, expired or broken personal credentials, submits a CSR and
+installs the signed credential in `~/.kube/config`.
+
+As that user:
 
 ```bash
 bastion-version
-kubectl version --client
-helm version
-systemctl status bastion-bootstrapd.service  # only when automatic bootstrap is enabled
-systemctl list-timers 'bastion-*'
-test -f /etc/bastion/access-policy.yaml
-test -f /etc/bastion/admin.kubeconfig
-test -f /etc/bastion/ca.crt
+bastion-kubeconfig-expiry
+kubectl --context example-cluster auth can-i get pods -n app-example
+kubectl --context example-cluster auth can-i create deployments -n app-example
 ```
 
-Also test an SSH login to confirm `/etc/profile.d/bastion-login.sh` shows kubeconfig, certificate, and cluster status information.
+`bastion-kubeconfig-expiry` prints the exact expiry date. Its generic 30-day warning
+is expected for one-hour certificates; the login banner reports the managed
+credential's actual renewal state.
 
-For user credential flow, validate the expected bootstrap or renewal path for one non-admin test user before handing the host to operators.
+Use policy `cluster.name` as the context; for the view example expect `yes`, then
+`no`. Noninteractive `ssh host command` does not exercise the login hook. The
+renewal timer handles eligible certificates; `bastion-renew-cert` is a user
+command for the renewal window, not a force-refresh or expired-cert recovery
+command. A one-hour certificate/15-minute renewal threshold is the documented
+example profile; see [certificate timing](https://codeberg.org/rch/platform-k8s-bastion/src/branch/main/docs/credential-lifecycle.md#certificate-lifetime-and-renewal).
+
+## Change Permissions
+
+1. Change `users.<name>.ensureGroups` for one user, or a group's `role`/`namespaces`
+   for every member. Validate policy, then repeat the access check/apply.
+2. For SSH keys or host sudo, change `platform_admin_users` and repeat the
+   bootstrap check/apply. Keep these changes separate from Kubernetes roles.
+3. Start a fresh login and verify intended allowed **and denied** API operations.
+
+Policy/group changes do not rewrite an issued certificate. It retains its old
+groups until replacement/expiry; deleting a user from policy does not remove a
+shared group binding. A group-wide RBAC change affects existing certificates too,
+once binding removal and authorization propagation complete. Other bindings can
+still grant access.
+
+Existing processes retain supplementary groups. Fresh SSH sessions pick up host
+changes, but login keeps a still-valid certificate; `bastion-renew-cert` skips one
+outside its renewal window. Existing clients/connections may also cache credentials.
+Do not claim an immediate per-user revocation or promotion from policy convergence
+alone. See [credential lifecycle](https://codeberg.org/rch/platform-k8s-bastion/src/branch/main/docs/credential-lifecycle.md)
+and [binding reconciliation](k8s-bastion-rbac.md#binding-ownership-and-reconciliation).
+
+## Offboard a User
+
+1. Remove the user from the source policy; validate and run the access check/apply.
+   This removes managed supplementary memberships and prevents new policy-backed
+   issuance. Leave shared group definitions that other users still need.
+2. While the account exists, remove its managed SSH keys and sudo eligibility:
+   retain its inventory entry with `authorized_keys: []` and `sudo: false`, then
+    run the bootstrap check/apply. Review other SSH/sudo mechanisms and
+    [terminate active host sessions](#terminate-active-host-sessions).
+3. As a host administrator, remove local Kubernetes files **before deleting the
+   Linux account**:
+
+   ```bash
+   sudo bastion-disable-user --user engineer-example --dry-run
+   sudo bastion-disable-user --user engineer-example
+   ```
+
+   The installed policy must already omit the user. The helper removes
+   prefix-matching supplementary groups and the whole `~/.kube/config` and
+   `~/.kube/bootstrap`, including unrelated kubeconfig entries. It skips the
+   primary group. It does not terminate sessions, revoke issued certificates,
+   remove legacy sidecars/exported copies, or revoke outstanding bootstrap tokens.
+   For an independently identified outstanding token, the separate root command
+   is `bastion-bootstrap-token-revoke --token-id <owned-token-id>`.
+4. To delete the Linux account, retain an explicit inventory entry and run the
+   bootstrap check/apply:
+
+   ```yaml
+   platform_admin_users:
+     - name: engineer-example
+       state: absent
+       sudo: false
+   ```
+
+   Preserve the other list entries. This requests account deletion, not a home
+   purge or forced process termination. Handle retained home data separately;
+   do not reuse a removed identity/home without reviewing retained credentials.
+
+**Omission is not account deletion.** Removing an inventory entry prunes only
+previously recorded managed keys/sudo when the default pruning switches remain
+enabled. An empty key list also removes only previously recorded keys; untracked
+keys need separate review. Policy removal alone leaves the Linux account, SSH
+keys and personal kubeconfig intact. Managed group pruning covers supplementary,
+not primary, membership.
+
+Old certificate copies remain usable until expiry wherever their groups still
+have RBAC. Deleting a CSR does not revoke its certificate. Previously distributed
+shared-admin credentials require separate retirement/rotation: automated cleanup
+only recognizes byte-identical managed copies under `/home/*` while shared-copy
+reconciliation is enabled. Switching to personal mode does not retire them.
+
+### Terminate Active Host Sessions
+
+After policy and SSH admission are removed, use an **independent administrator
+session**, while the target account still exists. Inspect the exact account's
+sessions and processes before terminating them:
+
+```bash
+id engineer-example
+sudo loginctl user-status engineer-example
+sudo pgrep -a -u engineer-example
+sudo loginctl terminate-user engineer-example
+sudo pgrep -a -u engineer-example
+```
+
+The final `pgrep` should return no processes (exit status 1). Investigate any
+remaining processes or termination failure before deleting the account; do not
+treat missing login-manager state as proof that no processes exist. Verify that
+the user's SSH and local exec/port-forward clients have closed and a new SSH
+login is rejected. On the tested systemd host, this terminated all target-user
+processes without stopping other users or SSH itself.
+
+This does not revoke a copied credential, remove shared RBAC grants, or terminate
+work already detached inside Pods. A valid copied credential can reconnect while
+its groups remain authorized; a one-hour certificate is not a one-hour session
+limit. For a compromised account, separately review affected workloads, copied
+credentials and API reachability. Removing a shared binding affects every member;
+policy removal alone is not an immediate per-user Kubernetes deny.
+
+## Recovery and Troubleshooting
+
+### Issuer Proxy Credential
+
+Automatic login with native issuer convergence uses a root-only, one-hour
+ServiceAccount credential at `/run/bastion-issuer/issuer.kubeconfig`, refreshed
+every 15 minutes. The deployment admin kubeconfig is still required to obtain
+those tokens; it is **operator-managed**, not renewed by this timer.
+
+If it expires or is revoked, obtain a valid replacement through the cluster's
+administrative recovery process, replace the outside-Git file selected by
+`k8s_bastion_admin_kubeconfig_src`, and rerun the access apply. After that copy,
+either wait for the refresh timer or run on the bastion:
+
+```bash
+sudo systemctl start bastion-refresh-issuer-credential.service
+```
+
+Same-path credential replacement needs no daemon restart. Failed refresh retains
+the previous credential, which still expires normally. See the
+[issuer credential contract](../roles/k8s_bastion_access/README.md#issuer-proxy-credential)
+for startup and failure semantics.
+
+| Symptom | Next check/action |
+| --- | --- |
+| SSH denied | Verify the Linux account, installed public key, host SSH admission group and effective sshd policy. A policy grant alone cannot fix SSH. |
+| No enrollment after login | Use a fresh interactive Bash SSH login; check the policy user, daemon-group membership, UID/home/shell eligibility and `bastion-bootstrapd.service`. |
+| Missing, expired or broken user credential | Restore policy/service readiness, then log in again. Renewal refuses these states; login recovery is the supported path. |
+| CSR pending / enrollment timeout | Check issuer/approver readiness, current CSR policy, API connectivity and separate client CA trust. Keep raw logs and credentials private. |
+| Old permissions after a change | Check certificate expiry/groups, current process groups and other bindings. Re-login does not force a valid certificate to change. |
+| Client fails or watch ends after rotation/expiry | Verify a fresh `kubectl` authorization check using the current personal kubeconfig; restart K9s and any ended watch. See [client behavior and stream limits](https://codeberg.org/rch/platform-k8s-bastion/src/branch/main/docs/credential-lifecycle.md#client-rotation-and-expiry). |
+| Long-running Helm operation | Before a long wait, check remaining validity with `bastion-kubeconfig-expiry`. After failure, verify fresh `kubectl` authorization, `helm status` and actual workload state before retry/recovery. Restarting the client does not automatically repair a pending release. See the [tested Helm limitation](https://codeberg.org/rch/platform-k8s-bastion/src/branch/main/docs/credential-lifecycle.md#client-rotation-and-expiry). |
+| Ownership conflict during apply | Review the existing owner and migration; do not remove ownership guards or enable the old CSR approver alongside the native profile. |
+| API outage or reboot recovery | Restore API/issuer availability. The refresh timer retries; the daemon can start while issuance fails closed. Retry interactive login after recovery/backoff. |
+
+For a rebuilt host, restore the reviewed private inputs and valid outside-Git
+deployment credential, then follow the account and access apply sequence above.
+Re-enroll users through fresh login instead of publishing personal credentials
+in inventory.
 
 ## Bootstrap Token Issuer Staging Validation
 
-`playbooks/bootstrap-token-issuer-staging.yml` is an operator-triggered release
-gate. It is intentionally excluded from `site.yml` and must never be used as
-routine convergence. The workflow runs on exactly one `k8s_bastion` host and
-has three explicit modes:
-
-- `preflight` verifies identifiable workflow and exact source, public image and
-  OCI chart provenance, private values rendering, cluster version, API access,
-  existing release rollback state, and ServiceAccount/RBAC readiness. It does
-  not invoke Helm mutation and may run from a dirty workflow checkout for review.
-- `rollback_rehearsal` deploys the candidate, verifies rollout, running digest,
-  and runtime commit, then injects a controlled failure. It restores the
-  captured Helm revision and digest or uninstalls a first installation. The
-  play returns failure after writing rejected-run evidence; this is expected.
-- `validate` deploys and leaves the candidate only after all upstream staging
-  assertions and cleanup checks pass. A post-mutation failure enters explicit
-  rollback.
-
-Both mutating modes require a clean committed `platform-config` checkout so the
-recorded workflow revision identifies the code that changed staging.
-
-The private inventory must provide every environment-specific input. Required
-candidate inputs include the exact source repository, tag and commit; public
-image reference, digest, and revision label; public chart reference and digest;
-release manifest URL and version; expected Kubernetes minor; namespace and
-release name; kubeconfig path and context; private values source; and an
-immutable negative-test image containing `sh`, `getent`, and `curl`. The
-candidate values must provide the real bootstrap API URL, cluster name,
-NetworkPolicy CIDRs, and the selected ServiceAccount/RBAC ownership model.
-CNIs that enforce Kubernetes Service traffic after destination translation may
-also require a private supplemental NetworkPolicy allowing only the real API
-server endpoint CIDRs and port. Set
-`bootstrap_token_issuer_staging_supplemental_network_policy_src` and
-`bootstrap_token_issuer_staging_supplemental_network_policy_name`; rollback
-restores a previous policy or deletes a first-install policy.
-
-The fixed public v0.3.1 inputs are:
-
-```yaml
-bootstrap_token_issuer_staging_source_repo: https://codeberg.org/rch/bootstrap-token-issuer.git
-bootstrap_token_issuer_staging_source_tag: v0.3.1
-bootstrap_token_issuer_staging_source_commit: 4d5dc06fe485a5e33fceb49d1a195dac30ff4bb8
-bootstrap_token_issuer_staging_version: 0.3.1
-bootstrap_token_issuer_staging_image_ref: codeberg.org/rch/bootstrap-token-issuer:0.3.1
-bootstrap_token_issuer_staging_image_digest: sha256:54d261dd1c9534c496ef30c5b9d4e4e45cc7385ef1343a8230df65db921a1c9e
-bootstrap_token_issuer_staging_image_revision: 4d5dc06fe485a5e33fceb49d1a195dac30ff4bb8
-bootstrap_token_issuer_staging_chart_ref: codeberg.org/rch/charts/bootstrap-token-issuer:0.3.1
-bootstrap_token_issuer_staging_chart_digest: sha256:767c9ad9ef1e8ca58fa98f92f7f0890860778f4f72d43162eefaaa5e8ad41980
-bootstrap_token_issuer_staging_chart_source_commit: 4d5dc06fe485a5e33fceb49d1a195dac30ff4bb8
-bootstrap_token_issuer_staging_release_manifest_url: https://codeberg.org/rch/bootstrap-token-issuer/releases/download/v0.3.1/release-manifest.json
-```
-
-The workflow pins the tagged evidence schema checksum to
-`e8c4d616d147c4cb6ca0b5acbb235ee207fe3732c1a3dae5453db15307df222e`.
-The release manifest must report chart archive SHA-256
-`eeeb71042de519387c5e992b261b6b0842f463ef2cedfa71b3b950ebc10c1028`.
-
-Private inventory supplies
-`bootstrap_token_issuer_staging_environment_label`,
-`bootstrap_token_issuer_staging_expected_kubernetes_minor`,
-`bootstrap_token_issuer_staging_namespace`,
-`bootstrap_token_issuer_staging_release_name`,
-`bootstrap_token_issuer_staging_admin_kubeconfig`,
-`bootstrap_token_issuer_staging_kube_context`,
-`bootstrap_token_issuer_staging_private_values_src`, and, for mutating modes,
-`bootstrap_token_issuer_staging_negative_test_image`.
-
-The bastion `kubectl` client must match the selected Kubernetes test lane. The
-public role retains the 1.29 default; a 1.35 environment must override both
-`k8s_bastion_kubectl_version` and its pinned
-`k8s_bastion_kubectl_checksum`.
-
-Keep the admin kubeconfig outside Git. Keep real values under
-`platform-private`; the role copies them into a mode-0700 remote temporary
-directory and suppresses all tasks that can expose values, endpoints, logs,
-token IDs, Secrets, bearer tokens, or kubeconfigs. The public v0.3.1 source,
-image, chart, release manifest, and digests are immutable release inputs, not
-private configuration.
-
-Run non-mutating preflight first:
-
-```bash
-make deploy-bootstrap-token-issuer-staging \
-  ENV=dev \
-  LIMIT=k8s-bastion-01 \
-  STAGING_MODE=preflight
-```
-
-After separate authorization for cluster mutation, rehearse rollback and then
-run the accepting validation:
-
-```bash
-make deploy-bootstrap-token-issuer-staging \
-  ENV=dev \
-  LIMIT=k8s-bastion-01 \
-  STAGING_MODE=rollback_rehearsal
-
-make deploy-bootstrap-token-issuer-staging \
-  ENV=dev \
-  LIMIT=k8s-bastion-01 \
-  STAGING_MODE=validate
-```
-
-Before Helm is invoked, the role captures release presence, Helm revision,
-rendered resources, running image digest, and the bootstrap-token Secret set.
-Cleanup removes only the exact credential, CSR, Pod namespace, and temporary
-files created by the run. Existing releases use `helm rollback` and verify both
-rollout health and the restored image digest. First installs use `helm
-uninstall` and verify that the release and every resource in the rendered
-candidate manifest are absent. Shared ServiceAccounts and RBAC omitted from the
-candidate manifest are preserved.
-
-Redacted JSON evidence is written by default to
-`.artifacts/bootstrap-token-issuer-staging-result.json`, an ignored local path.
-The role validates it with the checksum-pinned schema and confirms the exact
-acquired source commit contains the same schema.
-Move environment-specific evidence and execution notes to the private
-`platform-plans` workspace; do not commit them here. A successful `preflight`
-produces a schema-valid non-accepting result because runtime assertions are
-`not_run`. Only `validate` can produce an accepting `pass` result.
-
-## Idempotency
-
-The role is designed for repeated Ansible runs:
-
-- package, file, template, runtime copy, sudoers, and systemd tasks are idempotent
-- external tool downloads are idempotent when URLs, filenames, and checksums are stable
-- set `k8s_bastion_external_tools_require_checksums` to require pinned artifact checksums in preflight
-- archive extraction is skipped when installed binaries already exist and the artifact did not change
-- stale previously managed runtime commands and external tools are pruned from managed manifests when pruning is enabled
-- user group bootstrap reports changed only when the runtime command creates groups or adds users to groups
-- stale policy-managed group memberships are removed when `k8s_bastion_reconcile_policy_access` is true; this includes groups removed from policy but still present in the previous managed
-  policy access manifest
-- online or offline initial bootstrap applies only to non-admin policy users that have neither `~/.kube/config` nor `~/.kube/bootstrap`, unless `k8s_bastion_force_bootstrap_user_kubeconfigs` is true
-- automatic login bootstrap and the bootstrap daemon remain disabled; Phase 1 preflight rejects activation until a runtime release enforces policy-admin exclusion
-- admin kubeconfig bootstrap reports changed only when it installs an admin kubeconfig or removes a bootstrap kubeconfig
-- copied admin kubeconfigs are removed from users that no longer belong to `k8s_bastion_admin_group` in policy when `k8s_bastion_reconcile_policy_access` is true
-
-Live credential workflows can still change cluster-side state. Do not force user bootstrap repeatedly in real cluster mode unless you intentionally want new bootstrap tokens.
+The separate [release-staging reference](bootstrap-token-issuer-staging.md)
+retains the pinned release inputs, preflight, rollback rehearsal and acceptance
+commands. It is not part of routine installation or user management.

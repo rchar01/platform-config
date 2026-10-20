@@ -26,11 +26,12 @@ def phase1_sources(repo_root: Path) -> dict[str, str]:
         "select_users": role / "tasks/select_bootstrap_users.yml",
         "login": role / "templates/bastion-login.sh.j2",
         "systemd": role / "tasks/systemd.yml",
+        "daemon_start": role / "tasks/bootstrap_daemon.yml",
         "runtime": role / "tasks/runtime.yml",
         "bootstrapd": role / "templates/bastion-bootstrapd.service.j2",
         "example": repo_root
         / "inventories/dev/group_vars/k8s_bastion_user_access.yml.example",
-        "docs": repo_root / "docs/k8s-bastion.md",
+        "docs": role / "README.md",
     }
     return {name: path.read_text(encoding="utf-8") for name, path in paths.items()}
 
@@ -66,9 +67,9 @@ def test_bootstrap_modes_are_safe_by_default(phase1_sources: dict[str, str]) -> 
     assert "k8s_bastion_enable_bootstrapd is not defined" in validation
     assert validation.count("k8s_bastion_enable_automatic_user_bootstrap | bool") >= 2
     assert "k8s_bastion_initial_user_bootstrap_mode == 'disabled'" in validation
-    assert "Block automatic login bootstrap pending runtime admin exclusion" in validation
+    assert "shared-admin-exclusion-v1" in validation
     assert "k8s_bastion_enable_automatic_user_bootstrap | bool" in phase1_sources["login"]
-    assert "k8s_bastion_enable_automatic_user_bootstrap | bool" in phase1_sources["systemd"]
+    assert "k8s_bastion_enable_automatic_user_bootstrap | bool" in phase1_sources["daemon_start"]
 
 
 @pytest.mark.parametrize("mode", ["disabled", "online", "offline"])
@@ -119,7 +120,17 @@ def test_truthy_automatic_bootstrap_is_blocked_by_runtime_gate(
         repo_root / "tests/fixtures/k8s-bastion-phase1/validate-bootstrap.yml",
         extra_vars=({"phase1_automatic_bootstrap": value},),
     )
-    assert_failed_with(result, "login recovery does not exclude policy admins")
+    assert_failed_with(result, "runtime capability shared-admin-exclusion-v1")
+
+
+def test_automatic_bootstrap_accepts_explicit_runtime_capability(
+    repo_root: Path, command_runner: CommandRunner
+) -> None:
+    run_playbook(
+        command_runner,
+        repo_root / "tests/fixtures/k8s-bastion-phase1/validate-bootstrap.yml",
+        extra_vars=({"phase1_automatic_bootstrap": True, "phase1_shared_admin_capability": True},),
+    ).assert_success()
 
 
 def test_quoted_false_render_behavior(repo_root: Path, command_runner: CommandRunner) -> None:
@@ -146,7 +157,7 @@ def test_initial_bootstrap_selects_only_eligible_non_admin_users(
     ).assert_success()
 
 
-def test_future_phase_interfaces_are_inert_and_sanitized(
+def test_cluster_interfaces_are_opt_in_and_sanitized(
     phase1_sources: dict[str, str]
 ) -> None:
     variables = (
@@ -163,8 +174,11 @@ def test_future_phase_interfaces_are_inert_and_sanitized(
     example = phase1_sources["example"]
     assert ".invalid" in example
     assert "192.0.2.10/32" in example
-    assert re.search(r"^k8s_bastion_controller_policy_config_map:$", example, re.MULTILINE)
-    assert re.search(r"^k8s_bastion_controller_signing_secret:$", example, re.MULTILINE)
+    assert "k8s_bastion_controller_chart_src:" in example
+    assert "k8s_bastion_controller_chart_sha256:" in example
+    assert "k8s_bastion_policy_renderer_path:" in example
+    assert "kubernetes.io/kube-apiserver-client" in example
+    assert "k8s_bastion_controller_signing_secret:" not in example
     assert not re.search(
         r"BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|client-certificate-data:|"
         r"token: [A-Za-z0-9]",
@@ -178,8 +192,8 @@ def test_public_rbac_and_runtime_ownership_boundaries(
     docs = phase1_sources["docs"]
     defaults = phase1_sources["defaults"]
     runtime = phase1_sources["runtime"]
-    assert re.search(r"Issuer.*Secret verbs.*exactly `create` and `delete`", docs)
-    assert re.search(r"approver.*Secret `get`", docs)
+    assert re.search(r"Issuer.*Secret verbs.*exactly `create/delete`", docs)
+    assert re.search(r"Approver.*Secret `get`", docs)
     assert "vendor/platform-k8s-bastion/runtime" in defaults
     assert re.search(r"src:.*k8s_bastion_runtime_src", runtime)
     assert "src: files/" not in runtime

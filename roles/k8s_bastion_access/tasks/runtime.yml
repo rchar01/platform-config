@@ -83,6 +83,7 @@
     group: root
     mode: "0644"
   loop: "{{ query('fileglob', k8s_bastion_runtime_src + '/lib/python/*.py') }}"
+  register: k8s_bastion_python_install
 
 - name: Install Kubernetes bastion public commands
   ansible.builtin.copy:

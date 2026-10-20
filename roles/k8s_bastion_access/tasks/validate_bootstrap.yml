@@ -27,25 +27,36 @@
       remain disabled so Ansible and login recovery do not issue expected
       duplicate credentials.
 
-- name: Keep unimplemented Kubernetes bastion integration gates disabled
+- name: Validate Kubernetes bastion cluster convergence switches
   ansible.builtin.assert:
     that:
-      - not (k8s_bastion_enable_issuer_convergence | bool)
-      - not (k8s_bastion_enable_controller_staging | bool)
-      - not (k8s_bastion_enable_controller_convergence | bool)
-      - not (k8s_bastion_enable_controller_cutover | bool)
+      - k8s_bastion_enable_issuer_convergence is boolean
+      - k8s_bastion_enable_controller_staging is boolean
+      - k8s_bastion_enable_controller_convergence is boolean
+      - k8s_bastion_enable_controller_cutover is boolean
+      - not k8s_bastion_enable_controller_staging
+      - k8s_bastion_enable_controller_convergence == k8s_bastion_enable_controller_cutover
+      - not k8s_bastion_enable_controller_convergence or k8s_bastion_enable_issuer_convergence
     fail_msg: >-
-      Issuer convergence and controller staging, convergence, and cutover are
-      reserved Phase 1 interfaces without deployment implementations. Keep them
-      disabled until their separately approved phases are implemented.
+      Cluster switches must be booleans. Controller staging is unsupported;
+      controller convergence and cutover must agree and require issuer convergence.
 
-- name: Block automatic login bootstrap pending runtime admin exclusion
+- name: Require compatible runtime and managed users for automatic login bootstrap
   ansible.builtin.assert:
     that:
-      - not (k8s_bastion_enable_automatic_user_bootstrap | bool)
+      - k8s_bastion_runtime_shared_admin_capability_valid | default(false) | bool
+      - not k8s_bastion_enable_issuer_convergence or k8s_bastion_runtime_issuer_credential_capability_valid | default(false) | bool
+      - k8s_bastion_enable_systemd | default(false) | bool
+      - k8s_bastion_configure_users | default(false) | bool
+      - k8s_bastion_admin_group is string and k8s_bastion_admin_group is match('^[a-z_][a-z0-9_-]{0,31}$')
     fail_msg: >-
-      Automatic login bootstrap is unavailable with the current
-      platform-k8s-bastion runtime contract because login recovery does not
-      exclude policy admins. Keep k8s_bastion_enable_automatic_user_bootstrap
-      disabled until platform-config consumes a released runtime that enforces
-      admin exclusion and this dependency gate is updated.
+      Automatic login bootstrap requires runtime capability shared-admin-exclusion-v1,
+      managed users and systemd, and a valid selected admin group. The root service
+      excludes shared admins; disabling shared copying enables personal admin credentials.
+      Managed issuer convergence additionally requires issuer-credential-v1 for its
+      scoped ServiceAccount credential; there is no administrative fallback.
+  when: k8s_bastion_enable_automatic_user_bootstrap | bool
+
+- name: Validate native Kubernetes bastion cluster inputs before host changes
+  ansible.builtin.import_tasks: validate_cluster_services.yml
+  when: k8s_bastion_enable_issuer_convergence

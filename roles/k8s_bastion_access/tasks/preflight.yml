@@ -1,7 +1,4 @@
 ---
-- name: Validate Kubernetes bastion bootstrap configuration
-  ansible.builtin.import_tasks: validate_bootstrap.yml
-
 - name: Check Kubernetes bastion runtime source
   ansible.builtin.stat:
     path: "{{ k8s_bastion_runtime_src }}"
@@ -73,6 +70,27 @@
           and manifest.capabilities | type_debug == 'list'
           and manifest.capabilities | select('string') | list | length == manifest.capabilities | length
           and 'namespace-policy-v1' in manifest.capabilities -}}
+    k8s_bastion_runtime_shared_admin_capability_valid: >-
+      {%- set manifest = lookup('file', k8s_bastion_runtime_src + '/install-manifest.yml') | from_yaml -%}
+      {{- manifest is mapping and manifest.capabilities is defined
+          and manifest.capabilities | type_debug == 'list'
+          and manifest.capabilities | select('string') | list | length == manifest.capabilities | length
+          and 'shared-admin-exclusion-v1' in manifest.capabilities -}}
+    k8s_bastion_runtime_client_ca_capability_valid: >-
+      {%- set manifest = lookup('file', k8s_bastion_runtime_src + '/install-manifest.yml') | from_yaml -%}
+      {{- manifest is mapping and manifest.capabilities is defined
+          and manifest.capabilities | type_debug == 'list'
+          and manifest.capabilities | select('string') | list | length == manifest.capabilities | length
+          and 'client-ca-v1' in manifest.capabilities -}}
+    k8s_bastion_runtime_issuer_credential_capability_valid: >-
+      {%- set manifest = lookup('file', k8s_bastion_runtime_src + '/install-manifest.yml') | from_yaml -%}
+      {{- manifest is mapping and manifest.capabilities is defined
+          and manifest.capabilities | type_debug == 'list'
+          and manifest.capabilities | select('string') | list | length == manifest.capabilities | length
+          and 'issuer-credential-v1' in manifest.capabilities -}}
+
+- name: Validate Kubernetes bastion bootstrap configuration
+  ansible.builtin.import_tasks: validate_bootstrap.yml
 
 - name: Build Kubernetes bastion required source directory list
   ansible.builtin.set_fact:
@@ -160,6 +178,9 @@
     - name: CA certificate
       path: "{{ k8s_bastion_ca_src }}"
       required: "{{ k8s_bastion_ca_src | length > 0 }}"
+    - name: client CA certificate
+      path: "{{ k8s_bastion_client_ca_src }}"
+      required: "{{ k8s_bastion_client_ca_src | length > 0 }}"
   when: item.required | bool
   register: k8s_bastion_private_inputs
 
@@ -188,6 +209,25 @@
   when:
     - k8s_bastion_policy_src | default('') | length > 0
     - k8s_bastion_policy_data.groups | dict2items | rejectattr('value.namespaces', 'equalto', ['all']) | list | length > 0
+
+- name: Require explicit matching client trust inputs and compatible runtime
+  ansible.builtin.assert:
+    that:
+      - k8s_bastion_runtime_client_ca_capability_valid
+      - k8s_bastion_client_ca_src | length > 0
+      - client_ca is string and client_ca is match('^/')
+      - client_ca == k8s_bastion_client_ca_path
+    fail_msg: >-
+      Separate client trust requires runtime capability client-ca-v1, a public
+      k8s_bastion_client_ca_src, and policy cluster.clientCaFile matching
+      k8s_bastion_client_ca_path. Omit the policy field for shared CA trust.
+    quiet: true
+  vars:
+    cluster: "{{ (lookup('file', k8s_bastion_policy_src) | from_yaml).cluster | default({}) }}"
+    client_ca: "{{ cluster.clientCaFile | default(none) }}"
+  when:
+    - k8s_bastion_policy_src | default('') | length > 0
+    - k8s_bastion_client_ca_src | length > 0 or 'clientCaFile' in cluster
 
 - name: Prevent namespace-unsafe runtime rollback over installed policy
   when: not (k8s_bastion_runtime_namespace_capability_valid | bool)

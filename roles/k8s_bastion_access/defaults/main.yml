@@ -137,6 +137,7 @@ k8s_bastion_external_tools:
 k8s_bastion_policy_src: ""
 k8s_bastion_admin_kubeconfig_src: ""
 k8s_bastion_ca_src: ""
+k8s_bastion_client_ca_src: ""
 k8s_bastion_local_secret_config_dir: >-
   {{
     lookup('env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR')
@@ -145,6 +146,7 @@ k8s_bastion_local_secret_config_dir: >-
 k8s_bastion_policy_path: /etc/bastion/access-policy.yaml
 k8s_bastion_admin_kubeconfig_path: /etc/bastion/admin.kubeconfig
 k8s_bastion_ca_path: /etc/bastion/ca.crt
+k8s_bastion_client_ca_path: /etc/bastion/client-ca.crt
 k8s_bastion_configure_users: true
 k8s_bastion_reconcile_policy_access: true
 k8s_bastion_initial_user_bootstrap_mode: disabled
@@ -153,13 +155,25 @@ k8s_bastion_bootstrap_admin_kubeconfigs: true
 k8s_bastion_manage_cluster_rbac: false
 k8s_bastion_cluster_admin_role: cluster-admin
 
-# Reserved Phase 1 integration gates. Later phases must add an implementation
-# before any of these cluster-side features can be enabled.
+# Opt-in native-signer cluster convergence; staging remains unsupported.
 k8s_bastion_enable_issuer_convergence: false
 k8s_bastion_enable_controller_staging: false
 k8s_bastion_enable_controller_convergence: false
 k8s_bastion_enable_controller_cutover: false
 k8s_bastion_enable_automatic_user_bootstrap: false
+
+# Controller-local reviewed inputs. No chart downloads or implicit image pins.
+# Helm renders the two charts; Ansible owns the resulting Kubernetes objects.
+k8s_bastion_cluster_context: ""
+k8s_bastion_policy_renderer_path: ""
+k8s_bastion_issuer_chart_src: ""
+k8s_bastion_issuer_chart_sha256: ""
+k8s_bastion_issuer_values_src: ""
+k8s_bastion_controller_chart_src: ""
+k8s_bastion_controller_chart_sha256: ""
+k8s_bastion_controller_values_src: ""
+# Actual post-DNAT API destinations, also used by the controller chart.
+k8s_bastion_cluster_api_endpoints: []
 
 k8s_bastion_install_sudo_secure_path: true
 k8s_bastion_admin_group: k8s-admin

@@ -1,0 +1,196 @@
+---
+- name: Select bounded explicit-context bastion Kubernetes commands
+  ansible.builtin.set_fact:
+    k8s_bastion_cluster_kubectl:
+      - timeout
+      - --kill-after=5s
+      - 60s
+      - kubectl
+      - "--kubeconfig={{ k8s_bastion_admin_kubeconfig_path }}"
+      - "--context={{ k8s_bastion_cluster_context }}"
+      - --request-timeout=30s
+    k8s_bastion_cluster_rendered: []
+
+- name: Inspect the exact installed admin context without credential output
+  ansible.builtin.command:
+    argv: "{{ k8s_bastion_cluster_kubectl + ['config', 'view', '--minify', '-o', 'json'] }}"
+  register: k8s_bastion_cluster_context_result
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Require the selected context to address the policy cluster with strict TLS
+  ansible.builtin.assert:
+    that:
+      - context.contexts | length == 1
+      - context.contexts[0].name == k8s_bastion_cluster_context
+      - context.clusters | length == 1
+      - context.clusters[0].cluster.server == k8s_bastion_cluster_host_policy.cluster.server
+      - not (context.clusters[0].cluster['insecure-skip-tls-verify'] | default(false))
+    fail_msg: Selected admin context must match the policy API server and retain TLS verification.
+  vars:
+    context: "{{ k8s_bastion_cluster_context_result.stdout | from_json }}"
+  no_log: true
+
+- name: Require Kubernetes API readiness before cluster writes
+  ansible.builtin.command:
+    argv: "{{ k8s_bastion_cluster_kubectl + ['get', '--raw=/readyz'] }}"
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Render and reconcile the native bastion cluster objects
+  block:
+    - name: Allocate a private temporary bastion rendering directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: bastion-cluster-
+      register: k8s_bastion_cluster_tmp
+      changed_when: false
+      check_mode: false
+
+    - name: Render only the two supported bastion components
+      ansible.builtin.include_tasks: cluster_component.yml
+      loop: >-
+        {{ [{'name': 'issuer', 'chart': k8s_bastion_issuer_chart_src, 'sha256': k8s_bastion_issuer_chart_sha256,
+             'values': k8s_bastion_cluster_issuer_values}]
+           + ([{'name': 'controller', 'chart': k8s_bastion_controller_chart_src, 'sha256': k8s_bastion_controller_chart_sha256,
+                'values': k8s_bastion_cluster_controller_values}] if k8s_bastion_enable_controller_convergence else []) }}
+      loop_control:
+        loop_var: k8s_bastion_cluster_component
+        label: "{{ k8s_bastion_cluster_component.name }}"
+      no_log: true
+
+    - name: Build Ansible-owned native bastion desired resources
+      ansible.builtin.set_fact:
+        k8s_bastion_cluster_desired: "{{ lookup('template', role_path + '/templates/cluster-services.yml.j2') | from_yaml }}"
+      no_log: true
+
+    - name: Inspect every desired bastion resource before any cluster mutation
+      ansible.builtin.command:
+        argv: "{{ k8s_bastion_cluster_kubectl + ['get', '-f', '-', '--ignore-not-found=true', '-o', 'json'] }}"
+        stdin: "{{ k8s_bastion_cluster_desired | to_json }}"
+      register: k8s_bastion_cluster_live
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    # A successful typed GET with --ignore-not-found prints nothing if every
+    # named object is absent. Failed commands and nonempty malformed JSON fail.
+    - name: Read successfully inspected bastion resources
+      ansible.builtin.set_fact:
+        k8s_bastion_cluster_live_items: >-
+          {{ (k8s_bastion_cluster_live.stdout | from_json)['items']
+             if k8s_bastion_cluster_live.stdout | trim else [] }}
+      no_log: true
+
+    - name: Refuse foreign or terminating bastion resource collisions
+      ansible.builtin.assert:
+        that:
+          - item.metadata.labels['platform-config.io/bastion-cluster-owner'] | default('') == 'k8s-bastion-access'
+          - item.metadata.labels['app.kubernetes.io/managed-by'] | default('') == 'platform-config'
+          - item.metadata.annotations['meta.helm.sh/release-name'] is not defined
+          - item.metadata.ownerReferences | default([]) | length == 0
+          - item.metadata.deletionTimestamp is not defined
+        fail_msg: Bastion cluster resource collision requires reviewed ownership migration; this role never adopts foreign resources.
+      loop: "{{ k8s_bastion_cluster_live_items }}"
+      no_log: true
+
+    - name: Inspect unsupported controller owners
+      ansible.builtin.command:
+        argv: "{{ k8s_bastion_cluster_kubectl + ['get', 'deployments.apps', 'bastion-csr-signer', 'bastion-csr-cleanup', '-n', 'bastion-system', '--ignore-not-found=true', '-o', 'json'] }}"
+      register: k8s_bastion_cluster_other_owners
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Refuse retained signer or cleanup controllers in the native profile
+      ansible.builtin.assert:
+        that:
+          - >-
+            k8s_bastion_cluster_other_owners.stdout | trim | length == 0
+            or (k8s_bastion_cluster_other_owners.stdout | from_json)['items'] | length == 0
+        fail_msg: Native convergence requires absent signer and cleanup Deployments; it never removes another controller owner.
+
+    - name: Determine whether the bastion namespace already exists
+      ansible.builtin.set_fact:
+        k8s_bastion_cluster_namespace_exists: >-
+          {{ k8s_bastion_cluster_live_items | selectattr('kind', 'equalto', 'Namespace') | list | length == 1 }}
+
+    - name: Verify legacy CSR owners are stopped before publishing cluster policy
+      ansible.builtin.command:
+        argv: [timeout, --kill-after=5s, 15s, systemctl, show, "{{ item }}", --property=ActiveState, --property=UnitFileState]
+      loop:
+        - bastion-csr-approver.timer
+        - bastion-csr-cleanup.timer
+        - bastion-csr-approver.service
+        - bastion-csr-cleanup.service
+      register: k8s_bastion_cluster_legacy_owner
+      changed_when: false
+      failed_when: >-
+        k8s_bastion_cluster_legacy_owner.rc != 0
+        or 'ActiveState=inactive' not in k8s_bastion_cluster_legacy_owner.stdout_lines
+        or (item.endswith('.timer') and 'UnitFileState=disabled' not in k8s_bastion_cluster_legacy_owner.stdout_lines)
+      when: not ansible_check_mode
+
+    - name: Create the owned bastion namespace when absent
+      ansible.builtin.command:
+        argv: "{{ k8s_bastion_cluster_kubectl + ['create', '-f', '-'] }}"
+        stdin: "{{ k8s_bastion_cluster_desired['items'][0] | to_json }}"
+      changed_when: true
+      when:
+        - not k8s_bastion_cluster_namespace_exists
+        - not ansible_check_mode
+      no_log: true
+
+    # Server dry-run cannot admit namespaced resources until their namespace exists.
+    - name: Predict fresh bastion cluster resources in check mode
+      ansible.builtin.debug:
+        msg: Bastion namespace is absent; rendered and ownership-checked resources need creation. Server diff and rollout require apply.
+      changed_when: true
+      when:
+        - not k8s_bastion_cluster_namespace_exists
+        - ansible_check_mode
+
+    - name: Compare actual live bastion resources with server-defaulted desired state
+      ansible.builtin.command:
+        argv: "{{ k8s_bastion_cluster_kubectl + ['diff', '--server-side=true', '--field-manager=platform-config-bastion', '-f', '-'] }}"
+        stdin: "{{ k8s_bastion_cluster_desired | to_json }}"
+      environment:
+        KUBECTL_EXTERNAL_DIFF: diff
+      register: k8s_bastion_cluster_diff
+      changed_when: k8s_bastion_cluster_diff.rc == 1
+      failed_when: k8s_bastion_cluster_diff.rc not in [0, 1]
+      check_mode: false
+      when: k8s_bastion_cluster_namespace_exists or not ansible_check_mode
+      no_log: true
+
+    - name: Apply only changed owned bastion resources
+      ansible.builtin.command:
+        argv: "{{ k8s_bastion_cluster_kubectl + ['apply', '--server-side=true', '--field-manager=platform-config-bastion', '-f', '-'] }}"
+        stdin: "{{ k8s_bastion_cluster_desired | to_json }}"
+      changed_when: true
+      when:
+        - not ansible_check_mode
+        - k8s_bastion_cluster_diff.rc == 1
+      no_log: true
+
+    - name: Wait for the desired bastion workloads
+      ansible.builtin.command:
+        argv: >-
+          {{ ['timeout', '--kill-after=5s', '330s', 'kubectl',
+              '--kubeconfig=' + k8s_bastion_admin_kubeconfig_path, '--context=' + k8s_bastion_cluster_context,
+              '--request-timeout=30s', '-n', 'bastion-system', 'rollout', 'status', 'deployment/' + item, '--timeout=300s'] }}
+      loop: "{{ ['bastion-token-issuer'] + (['bastion-csr-approver'] if k8s_bastion_enable_controller_convergence else []) }}"
+      changed_when: false
+      when: not ansible_check_mode
+      no_log: true
+
+  always:
+    - name: Remove only this run's private bastion rendering directory
+      ansible.builtin.file:
+        path: "{{ k8s_bastion_cluster_tmp.path }}"
+        state: absent
+      when: k8s_bastion_cluster_tmp.path is defined
+      changed_when: false
+      check_mode: false

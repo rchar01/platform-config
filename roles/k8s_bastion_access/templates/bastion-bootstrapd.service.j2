@@ -2,10 +2,18 @@
 Description=Bastion bootstrap daemon
 After=network-online.target
 Wants=network-online.target
+{% if k8s_bastion_enable_automatic_user_bootstrap | bool and k8s_bastion_enable_issuer_convergence %}
+After=bastion-refresh-issuer-credential.service
+Wants=bastion-refresh-issuer-credential.service
+{% endif %}
 
 [Service]
 Type=simple
 ExecStart={{ k8s_bastion_sbin_dir }}/bastion-bootstrapd
+Environment="BASTION_SHARED_ADMIN_GROUP={{ k8s_bastion_admin_group if k8s_bastion_bootstrap_admin_kubeconfigs | bool else '' }}"
+{% if k8s_bastion_enable_automatic_user_bootstrap | bool and k8s_bastion_enable_issuer_convergence %}
+Environment="BASTION_ISSUER_KUBECONFIG=/run/bastion-issuer/issuer.kubeconfig"
+{% endif %}
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=bastion-bootstrapd

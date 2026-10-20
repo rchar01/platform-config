@@ -1,0 +1,54 @@
+{% set objects = [
+  {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': 'bastion-system'}},
+  {'apiVersion': 'v1', 'kind': 'ServiceAccount',
+   'metadata': {'name': 'bastion-bootstrap-client', 'namespace': 'bastion-system'},
+   'automountServiceAccountToken': false},
+  {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'Role',
+   'metadata': {'name': 'bastion-bootstrap-client', 'namespace': 'bastion-system'},
+   'rules': [{'apiGroups': [''], 'resources': ['services/proxy'],
+              'resourceNames': ['bastion-token-issuer:http'], 'verbs': ['get', 'create']}]},
+  {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'RoleBinding',
+   'metadata': {'name': 'bastion-bootstrap-client', 'namespace': 'bastion-system'},
+   'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'bastion-bootstrap-client'},
+   'subjects': [{'kind': 'ServiceAccount', 'name': 'bastion-bootstrap-client', 'namespace': 'bastion-system'}]},
+  {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'ClusterRole',
+   'metadata': {'name': 'bastion-bootstrap-csr-client'},
+   'rules': [{'apiGroups': ['certificates.k8s.io'], 'resources': ['certificatesigningrequests'], 'verbs': ['create', 'get']}]},
+  {'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': 'ClusterRoleBinding',
+   'metadata': {'name': 'bastion-bootstrap-csr-client'},
+   'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': 'bastion-bootstrap-csr-client'},
+   'subjects': [{'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Group', 'name': 'system:bootstrappers:platform-users'}]}
+] %}
+{% if k8s_bastion_enable_controller_convergence %}
+{% set _ = objects.append(k8s_bastion_cluster_policy) %}
+{% endif %}
+{# The issuer chart permits only TCP/443 egress; translated endpoints need their actual ports. #}
+{% set egress = [] %}
+{% for endpoint in k8s_bastion_cluster_api_endpoints %}
+{% set _ = egress.append({'to': [{'ipBlock': {'cidr': endpoint.cidr}}], 'ports': [{'protocol': 'TCP', 'port': endpoint.port}]}) %}
+{% endfor %}
+{% set _ = objects.append({
+  'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy',
+  'metadata': {'name': 'bastion-token-issuer-api-endpoints', 'namespace': 'bastion-system'},
+  'spec': {'podSelector': {'matchLabels': {'app.kubernetes.io/name': 'bastion-token-issuer'}}, 'policyTypes': ['Egress'], 'egress': egress}
+}) %}
+{% set admitted = [] %}
+{% for object in objects + k8s_bastion_cluster_rendered %}
+{% set metadata = {'labels': {'app.kubernetes.io/managed-by': 'platform-config', 'platform-config.io/bastion-cluster-owner': 'k8s-bastion-access'}} %}
+{% if object.kind not in ['Namespace', 'ClusterRole', 'ClusterRoleBinding'] %}
+{% set _ = metadata.update({'namespace': object.metadata.namespace | default('bastion-system')}) %}
+{% endif %}
+{% set desired = object | combine({'metadata': metadata}, recursive=true) %}
+{# Omit empty ingress only with explicit isolation; [] causes SSA generation churn. #}
+{% if object.kind == 'NetworkPolicy' and object.spec.ingress | default(none) == [] and 'Ingress' in object.spec.policyTypes | default([]) %}
+{% set desired = desired | combine({'spec': desired.spec | dict2items | rejectattr('key', 'equalto', 'ingress') | items2dict}) %}
+{% endif %}
+{% if object.kind == 'Deployment' %}
+{# Restart on environment ConfigMap changes as well as image/policy changes. #}
+{% set desired = desired | combine({'spec': {'template': {'metadata': {'annotations': {
+  'platform-config.io/bastion-input-sha256': k8s_bastion_cluster_rendered | to_json | hash('sha256')
+}}}}}, recursive=true) %}
+{% endif %}
+{% set _ = admitted.append(desired) %}
+{% endfor %}
+{{ {'apiVersion': 'v1', 'kind': 'List', 'items': admitted} | to_nice_yaml }}

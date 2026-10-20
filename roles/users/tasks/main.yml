@@ -118,17 +118,36 @@
     create_home: "{{ item.create_home | default(true) }}"
     state: "{{ item.state | default('present') }}"
   loop: "{{ platform_admin_users }}"
+  register: platform_admin_user_results
 
+# The user module returns the NSS home for existing accounts, even when another
+# attribute would change. Predicted creation has no home yet; do not guess one.
 - name: Install platform admin authorized keys
   ansible.posix.authorized_key:
-    user: "{{ item.name }}"
-    key: "{{ item.authorized_keys | default([]) | join('\n') }}"
+    user: "{{ item.item.name }}"
+    key: "{{ item.item.authorized_keys | default([]) | join('\n') }}"
     state: present
-    exclusive: "{{ item.authorized_keys_exclusive | default(platform_admin_authorized_keys_exclusive) }}"
-  loop: "{{ platform_admin_users }}"
+    exclusive: "{{ item.item.authorized_keys_exclusive | default(platform_admin_authorized_keys_exclusive) }}"
+  loop: "{{ platform_admin_user_results.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
   when:
-    - item.state | default('present') == 'present'
-    - item.authorized_keys | default([]) | length > 0
+    - item.item.state | default('present') == 'present'
+    - item.item.authorized_keys | default([]) | length > 0
+    - not ansible_check_mode or item.home is defined
+
+- name: Predict platform admin authorized keys for new users
+  ansible.builtin.debug:
+    msg: "Authorized keys for {{ item.item.name }} will be installed after the account is created."
+  changed_when: true
+  loop: "{{ platform_admin_user_results.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when:
+    - ansible_check_mode
+    - item.item.state | default('present') == 'present'
+    - item.item.authorized_keys | default([]) | length > 0
+    - item.home is not defined
 
 - name: Configure platform admin sudo policy
   ansible.builtin.copy:
@@ -176,6 +195,7 @@
   ansible.builtin.command:
     cmd: "getent passwd {{ (item | from_json).user | quote }}"
   register: platform_admin_stale_authorized_key_user_checks
+  check_mode: false
   changed_when: false
   failed_when: false
   loop: >-

@@ -21,6 +21,7 @@
     owner: root
     group: root
     mode: "0644"
+  register: k8s_bastion_policy_install
   when: k8s_bastion_policy_src | length > 0
 
 - name: Install Kubernetes bastion admin kubeconfig
@@ -41,3 +42,30 @@
     group: root
     mode: "0644"
   when: k8s_bastion_ca_src | length > 0
+
+- name: Install Kubernetes bastion client-signing CA certificate
+  ansible.builtin.copy:
+    src: "{{ k8s_bastion_client_ca_src }}"
+    dest: "{{ k8s_bastion_client_ca_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: k8s_bastion_client_ca_src | length > 0
+
+- name: Ensure the bastion host automation helper directory exists
+  ansible.builtin.file:
+    path: /usr/local/libexec
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: k8s_bastion_enable_automatic_user_bootstrap | bool and k8s_bastion_enable_issuer_convergence
+
+- name: Install the bastion issuer credential refresh helper
+  ansible.builtin.copy:
+    src: bastion-refresh-issuer-credential
+    dest: /usr/local/libexec/bastion-refresh-issuer-credential
+    owner: root
+    group: root
+    mode: "0755"
+  when: k8s_bastion_enable_automatic_user_bootstrap | bool and k8s_bastion_enable_issuer_convergence

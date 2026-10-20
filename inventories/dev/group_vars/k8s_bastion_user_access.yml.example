@@ -1,54 +1,72 @@
 ---
-# Reserved integration gates. Phase 1 defines their public shape but does not
-# implement or authorize cluster deployment, cutover, or automatic enrollment.
+# Opt in explicitly after supplying reviewed local inputs. Controller convergence
+# requires issuer convergence and cutover together. Staging is unsupported.
+# Helm renders only; Ansible owns server-side apply, without a Helm release.
+# Automatic login requires managed users, systemd, initial bootstrap disabled,
+# shared-admin-exclusion-v1 and (with issuer convergence) issuer-credential-v1.
+# For personal admins, set k8s_bastion_bootstrap_admin_kubeconfigs: false explicitly.
+# Namespace profiles also require namespace-policy-v1. The current source prepares
+# runtime 1.2.0; select its reviewed commit/artifact and verify the manifest too.
+# Historical 1.1.3 development captures are not the old 1.1.3 release.
+k8s_bastion_runtime_src: /reviewed/platform-k8s-bastion-1.2.0/runtime
+k8s_bastion_runtime_expected_version: "1.2.0"
 k8s_bastion_enable_issuer_convergence: false
 k8s_bastion_enable_controller_staging: false
 k8s_bastion_enable_controller_convergence: false
 k8s_bastion_enable_controller_cutover: false
 k8s_bastion_enable_automatic_user_bootstrap: false
+k8s_bastion_enable_csr_timers: false
+k8s_bastion_enable_systemd: true
 
-# Sanitized immutable artifact identity shape for later accepted-release roles.
-k8s_bastion_issuer_artifacts:
-  source_tag: v0.0.0-example
-  source_revision: "0000000000000000000000000000000000000000"
-  image: registry.example.invalid/platform/bootstrap-token-issuer:0.0.0
-  image_digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-  chart: registry.example.invalid/charts/bootstrap-token-issuer:0.0.0
-  chart_digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-k8s_bastion_controller_artifacts:
-  source_tag: v0.0.0-example
-  source_revision: "0000000000000000000000000000000000000000"
-  image: registry.example.invalid/platform/bootstrap-cert-controller:0.0.0
-  image_digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-  chart: registry.example.invalid/charts/bootstrap-cert-controller:0.0.0
-  chart_digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+# Absolute paths as seen by the Ansible controller (inside its container).
+# Use the same complete k8s_bastion_policy_src installed on the bastion, with
+# csr.signerName: kubernetes.io/kube-apiserver-client. Keep kubeconfigs outside Git.
+# Separate client trust requires client-ca-v1, k8s_bastion_client_ca_src and policy
+# cluster.clientCaFile matching k8s_bastion_client_ca_path; only omission reuses
+# API trust from cluster.caFile. See docs/k8s-bastion.md for the full contract.
+k8s_bastion_cluster_context: reviewed-admin-context
+k8s_bastion_policy_renderer_path: /opt/platform-tools/bin/platform-bastion-policy
+k8s_bastion_issuer_chart_src: /reviewed/bootstrap-token-issuer.tgz
+k8s_bastion_issuer_chart_sha256: REPLACE_WITH_REVIEWED_ARCHIVE_SHA256
+k8s_bastion_issuer_values_src: /platform-private/config/files/k8s-bastion/example/issuer-values.yml
+k8s_bastion_controller_chart_src: /reviewed/bootstrap-cert-controller.tgz
+k8s_bastion_controller_chart_sha256: REPLACE_WITH_REVIEWED_ARCHIVE_SHA256
+k8s_bastion_controller_values_src: /platform-private/config/files/k8s-bastion/example/controller-values.yml
 
-# References identify externally rendered/provisioned objects; they never hold
-# policy content, private keys, certificates, or Secret data.
-k8s_bastion_controller_policy_config_map:
-  namespace: bastion-system
-  name: bastion-csr-policy
-  key: policy.yaml
-  external_revision: example-policy-revision
-k8s_bastion_controller_signing_secret:
-  namespace: bastion-system
-  name: bastion-csr-signer
-  external_revision: example-signing-material-revision
-k8s_bastion_policy_renderer_revision: "0000000000000000000000000000000000000000"
-k8s_bastion_runtime_revision: "0000000000000000000000000000000000000000"
-k8s_bastion_controller_signer_name: bastion.example.invalid/client
+# Documentation-only addresses, never deployable defaults. Match controller
+# values networkPolicy.apiServer.endpoints exactly; supply actual CNI-observed
+# API destination CIDRs/ports, including the translated API port.
+k8s_bastion_cluster_api_endpoints:
+  - cidr: 192.0.2.10/32
+    port: 6443
 
-# 192.0.2.0/24 is reserved for documentation and is not a deployable default.
-k8s_bastion_api_networking:
-  issuer_namespace: bastion-system
-  issuer_service: bastion-token-issuer
-  issuer_service_port_name: http
-  api_service_host: kubernetes.default.svc
-  api_service_port: 443
-  api_endpoint_cidrs:
-    - 192.0.2.10/32
-
-k8s_bastion_controller_modes:
-  approver: false
-  signer: false
-  cleanup: false
+# Private issuer values must include:
+# image:
+#   repository: registry.example.invalid/platform/bootstrap-token-issuer
+#   tag: "0.3.1@sha256:<reviewed-image-digest>"  # no image.digest support
+# bootstrap:
+#   apiServer: https://api.example.invalid:6443  # exactly policy cluster.server
+#   clusterName: example                       # exactly policy cluster.name
+# networkPolicy:
+#   enabled: true
+#   apiServerCIDRs: [<actual-pre-DNAT-API-CIDR>]
+#   apiServerProxyCIDRs: [<actual-API-proxy-source-CIDR>]
+#
+# Private controller values must include:
+# image:
+#   repository: registry.example.invalid/platform/bootstrap-cert-controller
+#   digest: sha256:<reviewed-image-digest>
+# modes:
+#   approver: {enabled: true}
+#   signer: {enabled: false}
+#   cleanup: {enabled: false}
+# networkPolicy:
+#   enabled: true
+#   apiServer:
+#     service: {cidrs: [<actual-API-Service-CIDR>], port: 443}
+#     endpoints: [{cidr: <actual-translated-API-CIDR>, port: 6443}]
+#
+# Keep each chart's default resource names, ServiceAccounts, RBAC and resources
+# enabled. The role supplies policy ConfigMap identity/revision and native signer
+# RBAC values. No signing Secret or new CA is used. Images must already be
+# available to the cluster or retrievable from the reviewed registry by digest.

@@ -25,6 +25,14 @@ _bastion_notice_add() {
   fi
 }
 
+_bastion_recovery_notice() {
+{% if k8s_bastion_enable_automatic_user_bootstrap | bool %}
+  _bastion_notice_add "CRIT" "$1 Open a new interactive SSH login to retry automatic recovery; if access is not restored, ask an operator for help."
+{% else %}
+  _bastion_notice_add "CRIT" "$1 Automatic recovery is disabled; ask an operator to restore access."
+{% endif %}
+}
+
 _bastion_regular_tools() {
   local out=""
   local t
@@ -53,32 +61,63 @@ _bastion_resolve_user_kubeconfig() {
   printf '%s\n' "$HOME/.kube/config"
 }
 
+_bastion_managed_cert_state() {
+  local kubeconfig="$1" context="$2" policy_context state_json state
+  local inspector={{ (k8s_bastion_internal_bin_dir ~ '/bastion-kube-state') | quote }}
+
+  # The runtime inspects the personal policy context, not KUBECONFIG/current-context.
+  # Never apply that result to another selected credential or a shared admin copy.
+  [[ -x "$inspector" && "$kubeconfig" -ef "$HOME/.kube/config" ]] || return 1
+{% if k8s_bastion_bootstrap_admin_kubeconfigs | default(true) | bool %}
+  local groups
+  groups="$(timeout --kill-after=1s 5s id -nG 2>/dev/null)" || { printf '%s\n' unknown; return 0; }
+  [[ " $groups " != *" $BASTION_ADMIN_GROUP "* ]] || return 1
+{% endif %}
+  policy_context="$(timeout --kill-after=1s 5s yq -r '.cluster.name // ""' {{ k8s_bastion_policy_path | default('/etc/bastion/access-policy.yaml') | quote }} 2>/dev/null)" || policy_context=""
+  [[ -n "$policy_context" ]] || { printf '%s\n' unknown; return 0; }
+  [[ "$context" == "$policy_context" ]] || return 1
+
+  if state_json="$(POLICY_FILE={{ k8s_bastion_policy_path | default('/etc/bastion/access-policy.yaml') | quote }} timeout --kill-after=1s 15s "$inspector" 2>/dev/null)"; then
+    state="$(jq -r '.status // ""' <<< "$state_json" 2>/dev/null)" || state=""
+  else
+    state=""
+  fi
+  case "$state" in
+    valid|renewable|missing|broken|expired) printf '%s\n' "$state" ;;
+    *) printf '%s\n' unknown ;;
+  esac
+}
+
 _bastion_cert_remaining_seconds() {
   local cert_file="$1"
-  local endline not_after exp now
+  local cert_info not_before not_after start exp now
 
-  endline="$(openssl x509 -in "$cert_file" -noout -enddate 2>/dev/null || true)"
-  [[ -n "$endline" ]] || {
+  cert_info="$(openssl x509 -in "$cert_file" -noout -dates 2>/dev/null || true)"
+  not_before="$(sed -n 's/^notBefore=//p' <<< "$cert_info")"
+  not_after="$(sed -n 's/^notAfter=//p' <<< "$cert_info")"
+  [[ -n "$not_before" && -n "$not_after" ]] || {
     printf '%s\n' ""
     return 0
   }
 
-  not_after="${endline#notAfter=}"
+  start="$(date -d "$not_before" +%s 2>/dev/null || true)"
   exp="$(date -d "$not_after" +%s 2>/dev/null || true)"
   now="$(date +%s)"
-  [[ -n "$exp" ]] || {
+  if [[ -z "$start" || -z "$exp" ]] || ((exp <= start || now < start)); then
     printf '%s\n' ""
     return 0
-  }
+  fi
 
-  printf '%s\n' "$((exp - now))"
+  printf '%s %s\n' "$((exp - now))" "$((exp - start))"
 }
 
 _bastion_set_cert_state() {
   local remaining="$1"
-  local days hours
+  local validity="$2"
+  local runtime_state="${3:-}"
+  local days hours renew_threshold
 
-  if [[ -z "$remaining" ]]; then
+  if [[ ! "$remaining" =~ ^-?(0|[1-9][0-9]{0,11})$ || ! "$validity" =~ ^[1-9][0-9]{0,11}$ ]]; then
     BASTION_USER_CERT_DISPLAY="-"
     BASTION_USER_CERT_STATE="UNKNOWN"
     return 0
@@ -86,47 +125,54 @@ _bastion_set_cert_state() {
 
   if ((remaining <= 0)); then
     BASTION_USER_CERT_DISPLAY="expired"
-    BASTION_USER_CERT_STATE="EXPIRED"
-    _bastion_notice_add "CRIT" "Client cert expired. Run: bastion-renew-cert"
+    BASTION_USER_CERT_STATE="CRIT"
+    _bastion_recovery_notice "Client cert expired."
     return 0
+  fi
+
+  if [[ -z "$runtime_state" ]]; then
+    # Notice-only fallback for shared-admin, other-context and legacy credentials.
+    renew_threshold="$(yq -r '.csr.renewal.thresholdSeconds // 900' {{ k8s_bastion_policy_path | default('/etc/bastion/access-policy.yaml') | quote }} 2>/dev/null)" || renew_threshold=900
+    if [[ ! "$renew_threshold" =~ ^[1-9][0-9]{0,9}$ ]] || ((renew_threshold > 2147483647)); then
+      renew_threshold=900
+    fi
+    ((renew_threshold <= validity / 4)) || renew_threshold="$((validity / 4))"
+    ((renew_threshold > 0)) || renew_threshold=1
+    runtime_state=valid
+    ((remaining >= renew_threshold)) || runtime_state=renewable
   fi
 
   days="$((remaining / 86400))"
   hours="$((remaining / 3600))"
   if ((days >= 1)); then
     BASTION_USER_CERT_DISPLAY="${days}d"
-  else
+  elif ((hours >= 1)); then
     BASTION_USER_CERT_DISPLAY="${hours}h"
+  else
+    BASTION_USER_CERT_DISPLAY="$((remaining / 60))m"
   fi
 
-  if ((remaining > 3 * 86400)); then
-    BASTION_USER_CERT_STATE="OK"
-  elif ((remaining >= 86400)); then
+  if [[ "$runtime_state" == "renewable" ]]; then
     BASTION_USER_CERT_STATE="WARN"
     _bastion_notice_add "WARN" "Client cert expires in ${BASTION_USER_CERT_DISPLAY}. Run: bastion-renew-cert"
   else
-    BASTION_USER_CERT_STATE="CRIT"
-    _bastion_notice_add "CRIT" "Client cert expires in ${BASTION_USER_CERT_DISPLAY}. Run: bastion-renew-cert"
+    BASTION_USER_CERT_STATE="OK"
   fi
 }
 
 _bastion_collect_user_status() {
-  local kubeconfig json context user_ref cluster_ref namespace cert_data cert_file tmp_file cert_seconds
+  local kubeconfig json context user_ref cluster_ref namespace cert_data cert_file tmp_file cert_seconds cert_validity managed_state
   kubeconfig="$(_bastion_resolve_user_kubeconfig)"
 
   BASTION_USER_KUBECONFIG="NOT FOUND / INVALID"
   BASTION_USER_CONTEXT="-"
   BASTION_USER_NAMESPACE="-"
-  BASTION_USER_CLUSTER=""
+  BASTION_USER_SERVER=""
   BASTION_USER_CERT_DISPLAY="-"
   BASTION_USER_CERT_STATE="-"
 
   if [[ ! -f "$kubeconfig" ]]; then
-    if [[ -f "$HOME/.kube/bootstrap" ]]; then
-      _bastion_notice_add "WARN" "No active kubeconfig. Bootstrap found - run: bastion-renew-cert"
-    else
-      _bastion_notice_add "CRIT" "No kubeconfig or bootstrap. Ask admin: sudo bastion-bootstrap-kubeconfig --user $USER"
-    fi
+    _bastion_recovery_notice "No active kubeconfig."
     return 0
   fi
 
@@ -134,7 +180,7 @@ _bastion_collect_user_status() {
   context="$(jq -r '.["current-context"] // ""' <<< "$json")"
 
   if [[ -z "$json" || -z "$context" ]]; then
-    _bastion_notice_add "CRIT" "User kubeconfig is invalid. Run: bastion-renew-cert"
+    _bastion_recovery_notice "User kubeconfig is invalid."
     return 0
   fi
 
@@ -146,14 +192,29 @@ _bastion_collect_user_status() {
   cert_data="$(jq -r --arg user "$user_ref" '.users[]? | select(.name == $user) | .user["client-certificate-data"] // ""' <<< "$json" | head -n1)"
   cert_file="$(jq -r --arg user "$user_ref" '.users[]? | select(.name == $user) | .user["client-certificate"] // ""' <<< "$json" | head -n1)"
 
-  BASTION_USER_CLUSTER="$cluster_ref"
+  BASTION_USER_SERVER="$(jq -r --arg cluster "$cluster_ref" '.clusters[]? | select(.name == $cluster) | .cluster.server // ""' <<< "$json" | head -n1)"
   BASTION_USER_NAMESPACE="${namespace:-default}"
+
+  managed_state="$(_bastion_managed_cert_state "$kubeconfig" "$context")" || managed_state=""
+  case "$managed_state" in
+    missing|broken|expired)
+      BASTION_USER_CERT_DISPLAY="$managed_state"
+      BASTION_USER_CERT_STATE="CRIT"
+      _bastion_recovery_notice "Managed client credential is $managed_state."
+      return 0
+      ;;
+    unknown)
+      BASTION_USER_CERT_STATE="UNKNOWN"
+      _bastion_recovery_notice "Managed client credential state could not be verified."
+      return 0
+      ;;
+  esac
 
   if [[ -n "$cert_data" ]]; then
     tmp_file="$(mktemp)"
     if printf '%s' "$cert_data" | base64 -d > "$tmp_file" 2>/dev/null; then
-      cert_seconds="$(_bastion_cert_remaining_seconds "$tmp_file")"
-      _bastion_set_cert_state "$cert_seconds"
+      read -r cert_seconds cert_validity < <(_bastion_cert_remaining_seconds "$tmp_file")
+      _bastion_set_cert_state "$cert_seconds" "$cert_validity" "$managed_state"
     else
       BASTION_USER_CERT_DISPLAY="-"
       BASTION_USER_CERT_STATE="UNKNOWN"
@@ -164,8 +225,8 @@ _bastion_collect_user_status() {
       cert_file="$(cd "$(dirname "$kubeconfig")" && readlink -f "$cert_file" 2>/dev/null || true)"
     fi
     if [[ -f "$cert_file" ]]; then
-      cert_seconds="$(_bastion_cert_remaining_seconds "$cert_file")"
-      _bastion_set_cert_state "$cert_seconds"
+      read -r cert_seconds cert_validity < <(_bastion_cert_remaining_seconds "$cert_file")
+      _bastion_set_cert_state "$cert_seconds" "$cert_validity" "$managed_state"
     else
       BASTION_USER_CERT_DISPLAY="-"
       BASTION_USER_CERT_STATE="UNKNOWN"
@@ -173,9 +234,10 @@ _bastion_collect_user_status() {
   else
     BASTION_USER_CERT_DISPLAY="-"
     BASTION_USER_CERT_STATE="UNKNOWN"
-    if [[ -f "$HOME/.kube/bootstrap" ]]; then
-      _bastion_notice_add "WARN" "No user client certificate. Run: bastion-renew-cert"
-    fi
+  fi
+
+  if [[ "$BASTION_USER_CERT_STATE" == "UNKNOWN" ]]; then
+    _bastion_recovery_notice "Client certificate is missing or invalid."
   fi
 }
 
@@ -249,7 +311,7 @@ _bastion_collect_cluster_status() {
       ;;
   esac
 
-  if [[ -n "$BASTION_USER_CLUSTER" && "$cluster_name" != "-" && "$BASTION_USER_CLUSTER" != "$cluster_name" ]]; then
+  if [[ -n "$BASTION_USER_SERVER" && "$BASTION_CLUSTER_SERVER" != "-" && "$BASTION_USER_SERVER" != "$BASTION_CLUSTER_SERVER" ]]; then
     _bastion_notice_add "WARN" "User context cluster differs from admin probe cluster"
   fi
 
@@ -342,5 +404,5 @@ case $- in
     ;;
 esac
 
-unset -f _bastion_cert_remaining_seconds _bastion_collect_cluster_status _bastion_collect_user_status _bastion_enable_kubectl_completion _bastion_notice_add _bastion_print_notices _bastion_regular_tools _bastion_resolve_user_kubeconfig _bastion_set_cert_state
-unset BASTION_ADMIN_GROUP BASTION_ADMIN_TOOLS BASTION_CLUSTER_STATUS_CACHE BASTION_CLUSTER_STATUS_STALE_SECONDS BASTION_HELPERS BASTION_NOTICE_TOTAL BASTION_NOTICES BASTION_USER_TOOLS
+unset -f _bastion_cert_remaining_seconds _bastion_collect_cluster_status _bastion_collect_user_status _bastion_enable_kubectl_completion _bastion_managed_cert_state _bastion_notice_add _bastion_print_notices _bastion_recovery_notice _bastion_regular_tools _bastion_resolve_user_kubeconfig _bastion_set_cert_state
+unset BASTION_ADMIN_GROUP BASTION_ADMIN_TOOLS BASTION_CLUSTER_STATUS_CACHE BASTION_CLUSTER_STATUS_STALE_SECONDS BASTION_HELPERS BASTION_NOTICE_TOTAL BASTION_NOTICES BASTION_USER_SERVER BASTION_USER_TOOLS

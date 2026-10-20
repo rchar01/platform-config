@@ -75,9 +75,11 @@ and other secrets belong outside Git.
 - [GitLab PKI Package Exchange](pki-gitlab-package.md): Integration guidance for
   schema-2 request/response payloads, target-local token custody, and the live
   GitLab rollout gate.
-- [Kubernetes Bastion](k8s-bastion.md): Bastion prerequisites, runtime source,
-  access configuration, installation, issuer staging validation, smoke tests,
-  and reconciliation.
+- [Kubernetes Bastion](k8s-bastion.md): Canonical operator guide for installation,
+  Linux/SSH and Kubernetes access, onboarding, rights changes, offboarding and recovery.
+- [Bastion RBAC](k8s-bastion-rbac.md): Group profiles, ownership and binding pruning.
+- [Bootstrap Token Issuer Staging](bootstrap-token-issuer-staging.md): Separate
+  pinned release-validation and rollback procedure.
 
 ## Operations
 

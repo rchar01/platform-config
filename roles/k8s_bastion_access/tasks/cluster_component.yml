@@ -1,0 +1,158 @@
+---
+# Deliberately limited to the two bastion charts, not a general Helm deployer.
+- name: Stage the pinned bastion chart archive
+  ansible.builtin.copy:
+    src: "{{ k8s_bastion_cluster_component.chart }}"
+    dest: "{{ k8s_bastion_cluster_tmp.path }}/{{ k8s_bastion_cluster_component.name }}.tgz"
+    mode: "0600"
+  changed_when: false
+  check_mode: false
+
+- name: Check the staged bastion chart archive digest
+  ansible.builtin.stat:
+    path: "{{ k8s_bastion_cluster_tmp.path }}/{{ k8s_bastion_cluster_component.name }}.tgz"
+    checksum_algorithm: sha256
+  register: k8s_bastion_cluster_chart_stat
+  check_mode: false
+
+- name: Require the reviewed chart bytes at rendering time
+  ansible.builtin.assert:
+    that:
+      - k8s_bastion_cluster_chart_stat.stat.checksum == k8s_bastion_cluster_component.sha256
+    fail_msg: Bastion chart source changed after admission.
+
+- name: Stage private values with Ansible-owned controller policy references
+  ansible.builtin.copy:
+    content: >-
+      {{ (k8s_bastion_cluster_component['values'] | combine({
+        'policy': {'namespace': 'bastion-system', 'configMapName': 'bastion-csr-policy',
+                   'configMapKey': 'policy.yaml', 'revision': k8s_bastion_cluster_policy.data['policy.yaml'] | hash('sha256')},
+        'rbac': {'signerName': 'kubernetes.io/kube-apiserver-client'}
+      }, recursive=true) if k8s_bastion_cluster_component.name == 'controller'
+      else k8s_bastion_cluster_component['values']) | to_nice_yaml }}
+    dest: "{{ k8s_bastion_cluster_tmp.path }}/{{ k8s_bastion_cluster_component.name }}.yaml"
+    mode: "0600"
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Render the reviewed local bastion chart without Helm release mutation
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - --kill-after=5s
+      - 60s
+      - helm
+      - template
+      - "bastion-{{ k8s_bastion_cluster_component.name }}"
+      - "{{ k8s_bastion_cluster_tmp.path }}/{{ k8s_bastion_cluster_component.name }}.tgz"
+      - --namespace=bastion-system
+      - "--kubeconfig={{ k8s_bastion_admin_kubeconfig_path }}"
+      - "--kube-context={{ k8s_bastion_cluster_context }}"
+      - --skip-tests
+      - --no-hooks
+      - --values
+      - "{{ k8s_bastion_cluster_tmp.path }}/{{ k8s_bastion_cluster_component.name }}.yaml"
+  register: k8s_bastion_cluster_chart_render
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Read the rendered bastion component resources
+  ansible.builtin.set_fact:
+    k8s_bastion_cluster_component_objects: "{{ k8s_bastion_cluster_chart_render.stdout | from_yaml_all | select('mapping') | list }}"
+  no_log: true
+
+- name: Require the fixed bastion chart resource set
+  ansible.builtin.assert:
+    that:
+      - actual | sort == expected | sort
+      - k8s_bastion_cluster_component_objects | length == expected | length
+    fail_msg: The pinned chart must render exactly the supported bastion resources, with no signer, cleanup, Secret, hook or additional workload.
+  vars:
+    actual: >-
+      {%- set names = [] -%}
+      {%- for obj in k8s_bastion_cluster_component_objects -%}
+      {%- set ns = obj.metadata.namespace | default('' if obj.kind in ['ClusterRole', 'ClusterRoleBinding'] else 'bastion-system') -%}
+      {%- set _ = names.append(obj.kind + '/' + ns + '/' + obj.metadata.name) -%}
+      {%- endfor -%}
+      {{- names -}}
+    expected: >-
+      {{ ['ServiceAccount/bastion-system/bastion-token-issuer',
+          'ConfigMap/bastion-system/bastion-token-issuer',
+          'Service/bastion-system/bastion-token-issuer',
+          'Deployment/bastion-system/bastion-token-issuer',
+          'NetworkPolicy/bastion-system/bastion-token-issuer',
+          'PodDisruptionBudget/bastion-system/bastion-token-issuer',
+          'Role/kube-system/capability-k8s-bootstrap-token-issuer',
+          'RoleBinding/kube-system/rb-bootstrap-token-issuer-kube-system']
+         if k8s_bastion_cluster_component.name == 'issuer' else
+         ['ServiceAccount/bastion-system/bastion-csr-approver',
+          'Deployment/bastion-system/bastion-csr-approver',
+          'NetworkPolicy/bastion-system/bastion-csr-approver',
+          'ClusterRole//bastion-csr-approver',
+          'ClusterRoleBinding//bastion-csr-approver',
+          'Role/bastion-system/bastion-csr-policy-reader',
+          'RoleBinding/bastion-system/bastion-csr-policy-reader-approver',
+          'Role/kube-system/bastion-bootstrap-token-reader',
+          'RoleBinding/kube-system/bastion-bootstrap-token-reader',
+          'Role/default/bastion-csr-approver-events',
+          'RoleBinding/default/bastion-csr-approver-events'] }}
+  no_log: true
+
+- name: Verify rendered issuer Secret authority and image pin
+  ansible.builtin.assert:
+    that:
+      - >-
+        issuer_role.rules == [{'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create', 'delete']}]
+      - deployment.spec.template.spec.containers | length == 1
+      - deployment.spec.replicas is integer and deployment.spec.replicas > 0
+      - deployment.spec.template.spec.containers[0].image == k8s_bastion_cluster_issuer_values.image.repository + ':' + k8s_bastion_cluster_issuer_values.image.tag
+      - deployment.spec.template.spec.serviceAccountName == 'bastion-token-issuer'
+      - >-
+        binding.subjects == [{'kind': 'ServiceAccount', 'name': 'bastion-token-issuer', 'namespace': 'bastion-system'}]
+      - >-
+        binding.roleRef == {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'capability-k8s-bootstrap-token-issuer'}
+    fail_msg: Issuer chart must retain exact Secret create/delete authority and the reviewed digest image.
+  vars:
+    issuer_role: "{{ k8s_bastion_cluster_component_objects | selectattr('kind', 'equalto', 'Role') | first }}"
+    binding: "{{ k8s_bastion_cluster_component_objects | selectattr('kind', 'equalto', 'RoleBinding') | first }}"
+    deployment: "{{ k8s_bastion_cluster_component_objects | selectattr('kind', 'equalto', 'Deployment') | first }}"
+  when: k8s_bastion_cluster_component.name == 'issuer'
+  no_log: true
+
+- name: Verify rendered native approver authority and image pin
+  ansible.builtin.assert:
+    that:
+      - approver_role.rules == expected_rules
+      - >-
+        token_role.rules == [{'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['get']}]
+      - deployment.spec.template.spec.containers | length == 1
+      - deployment.spec.replicas is integer and deployment.spec.replicas > 0
+      - deployment.spec.template.spec.containers[0].image == k8s_bastion_cluster_controller_values.image.repository + '@' + k8s_bastion_cluster_controller_values.image.digest
+      - deployment.spec.template.spec.serviceAccountName == 'bastion-csr-approver'
+      - deployment.spec.template.spec.volumes | default([]) | length == 0
+      - deployment.spec.template.spec.containers[0].env | selectattr('name', 'equalto', 'CONTROLLER_MODE') | map(attribute='value') | list == ['approver']
+    fail_msg: Controller chart must retain native approver-only authority and the reviewed digest image, without signing material.
+  vars:
+    approver_role: "{{ k8s_bastion_cluster_component_objects | selectattr('kind', 'equalto', 'ClusterRole') | first }}"
+    token_role: "{{ k8s_bastion_cluster_component_objects | selectattr('metadata.name', 'equalto', 'bastion-bootstrap-token-reader') | selectattr('kind', 'equalto', 'Role') | first }}"
+    deployment: "{{ k8s_bastion_cluster_component_objects | selectattr('kind', 'equalto', 'Deployment') | first }}"
+    expected_rules:
+      - apiGroups: [certificates.k8s.io]
+        resources: [certificatesigningrequests]
+        verbs: [get, list, watch]
+      - apiGroups: [certificates.k8s.io]
+        resources: [certificatesigningrequests/approval]
+        verbs: [update]
+      - apiGroups: [certificates.k8s.io]
+        resources: [signers]
+        resourceNames: [kubernetes.io/kube-apiserver-client]
+        verbs: [approve]
+  when: k8s_bastion_cluster_component.name == 'controller'
+  no_log: true
+
+- name: Accumulate the two admitted bastion chart manifests
+  ansible.builtin.set_fact:
+    k8s_bastion_cluster_rendered: "{{ k8s_bastion_cluster_rendered + k8s_bastion_cluster_component_objects }}"
+  no_log: true

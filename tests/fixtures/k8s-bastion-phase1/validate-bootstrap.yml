@@ -10,6 +10,10 @@
     k8s_bastion_enable_controller_staging: false
     k8s_bastion_enable_controller_convergence: false
     k8s_bastion_enable_controller_cutover: false
+    k8s_bastion_runtime_shared_admin_capability_valid: "{{ phase1_shared_admin_capability | default(false) }}"
+    k8s_bastion_admin_group: k8s-admin
+    k8s_bastion_enable_systemd: true
+    k8s_bastion_configure_users: true
   tasks:
     - name: Execute role bootstrap validation
       ansible.builtin.import_tasks: ../../../roles/k8s_bastion_access/tasks/validate_bootstrap.yml

@@ -2,6 +2,11 @@
 - name: Smoke test Kubernetes bastion hosts
   hosts: k8s_bastion
   become: true
+  vars:
+    k8s_bastion_smoke_native: >-
+      {{ (k8s_bastion_enable_issuer_convergence | default(false) | bool)
+         or (k8s_bastion_enable_controller_convergence | default(false) | bool)
+         or (k8s_bastion_enable_controller_cutover | default(false) | bool) }}
   tasks:
     - name: Check bastion Podman version
       ansible.builtin.command:
@@ -87,22 +92,58 @@
         cmd: helm version
       changed_when: false
 
+    - name: Require an explicit admin context for native bastion smoke
+      ansible.builtin.assert:
+        that:
+          - k8s_bastion_cluster_context | default('') is string
+          - k8s_bastion_cluster_context | default('') | trim | length > 0
+        fail_msg: Native bastion smoke requires k8s_bastion_cluster_context.
+      when: k8s_bastion_smoke_native
+
+    - name: Check bastion admin kubeconfig permissions before API access
+      ansible.builtin.stat:
+        path: "{{ k8s_bastion_admin_kubeconfig_path | default('/etc/bastion/admin.kubeconfig') }}"
+        follow: false
+        get_checksum: false
+        get_mime: false
+      register: k8s_bastion_smoke_admin
+
+    - name: Require a root-private bastion admin kubeconfig
+      ansible.builtin.assert:
+        that:
+          - k8s_bastion_smoke_admin.stat.isreg | default(false)
+          - not (k8s_bastion_smoke_admin.stat.islnk | default(false))
+          - k8s_bastion_smoke_admin.stat.uid == 0
+          - k8s_bastion_smoke_admin.stat.gid == 0
+          - k8s_bastion_smoke_admin.stat.mode == '0600'
+          - k8s_bastion_smoke_admin.stat.nlink == 1
+          - k8s_bastion_smoke_admin.stat.size > 0
+        fail_msg: Bastion admin kubeconfig must be a nonempty root-owned single-link regular file with mode 0600.
+
     - name: Check Kubernetes API readiness through bastion admin kubeconfig
       ansible.builtin.command:
-        cmd: >-
-          kubectl --kubeconfig
-          {{ k8s_bastion_admin_kubeconfig_path | default('/etc/bastion/admin.kubeconfig') }}
-          get --raw=/readyz
+        argv: >-
+          {{ ['timeout', '--kill-after=5s', '45s', 'kubectl',
+              '--kubeconfig=' ~ (k8s_bastion_admin_kubeconfig_path | default('/etc/bastion/admin.kubeconfig')),
+              '--request-timeout=30s']
+             + (['--context=' ~ k8s_bastion_cluster_context] if k8s_bastion_smoke_native else [])
+             + ['get', '--raw=/readyz'] }}
       changed_when: false
+      check_mode: false
+      no_log: true
 
     - name: Check Kubernetes node visibility through bastion admin kubeconfig
       ansible.builtin.command:
-        cmd: >-
-          kubectl --kubeconfig
-          {{ k8s_bastion_admin_kubeconfig_path | default('/etc/bastion/admin.kubeconfig') }}
-          get nodes --no-headers
+        argv: >-
+          {{ ['timeout', '--kill-after=5s', '45s', 'kubectl',
+              '--kubeconfig=' ~ (k8s_bastion_admin_kubeconfig_path | default('/etc/bastion/admin.kubeconfig')),
+              '--request-timeout=30s']
+             + (['--context=' ~ k8s_bastion_cluster_context] if k8s_bastion_smoke_native else [])
+             + ['get', 'nodes', '--no-headers'] }}
       register: k8s_bastion_smoke_nodes
       changed_when: false
+      check_mode: false
+      no_log: true
 
     - name: Assert Kubernetes nodes are visible through bastion admin kubeconfig
       ansible.builtin.assert:
@@ -113,6 +154,8 @@
     - name: Check Kubernetes bastion installed files
       ansible.builtin.stat:
         path: "{{ item }}"
+        get_checksum: false
+        get_mime: false
       loop:
         - "{{ k8s_bastion_policy_path | default('/etc/bastion/access-policy.yaml') }}"
         - "{{ k8s_bastion_admin_kubeconfig_path | default('/etc/bastion/admin.kubeconfig') }}"
@@ -126,6 +169,165 @@
           - item.stat.exists
         fail_msg: "Expected Kubernetes bastion file missing: {{ item.item }}"
       loop: "{{ k8s_bastion_smoke_files.results }}"
+
+    - name: Check optional bastion client-signing CA
+      when: k8s_bastion_client_ca_src | default('') | length > 0
+      block:
+        - name: Inspect installed bastion client-signing CA
+          ansible.builtin.stat:
+            path: "{{ k8s_bastion_client_ca_path | default('/etc/bastion/client-ca.crt') }}"
+            follow: false
+            get_checksum: false
+            get_mime: false
+          register: k8s_bastion_smoke_client_ca
+
+        - name: Require installed root-owned bastion client-signing CA
+          ansible.builtin.assert:
+            that:
+              - k8s_bastion_smoke_client_ca.stat.isreg | default(false)
+              - not (k8s_bastion_smoke_client_ca.stat.islnk | default(false))
+              - k8s_bastion_smoke_client_ca.stat.uid == 0
+              - k8s_bastion_smoke_client_ca.stat.gid == 0
+              - k8s_bastion_smoke_client_ca.stat.mode == '0644'
+              - k8s_bastion_smoke_client_ca.stat.size > 0
+            fail_msg: Configured bastion client-signing CA must be a nonempty root-owned regular file with mode 0644.
+
+    - name: Check automatic bastion issuer credential readiness
+      when:
+        - k8s_bastion_enable_automatic_user_bootstrap | default(false) | bool
+        - k8s_bastion_enable_issuer_convergence | default(false) | bool
+      block:
+        - name: Check bastion issuer refresh timer state  # noqa: command-instead-of-module
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - --kill-after=5s
+              - 15s
+              - systemctl
+              - show
+              - bastion-refresh-issuer-credential.timer
+              - --property=LoadState
+              - --property=UnitFileState
+              - --property=ActiveState
+          register: k8s_bastion_smoke_issuer_timer
+          changed_when: false
+          check_mode: false
+          failed_when: >-
+            k8s_bastion_smoke_issuer_timer.rc != 0
+            or 'LoadState=loaded' not in k8s_bastion_smoke_issuer_timer.stdout_lines
+            or 'UnitFileState=enabled' not in k8s_bastion_smoke_issuer_timer.stdout_lines
+            or 'ActiveState=active' not in k8s_bastion_smoke_issuer_timer.stdout_lines
+
+        # An inactive oneshot is normal, but Result=success alone also describes
+        # a service that has never run. Require an observed successful exit.
+        - name: Check last bastion issuer refresh service result  # noqa: command-instead-of-module
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - --kill-after=5s
+              - 15s
+              - systemctl
+              - show
+              - bastion-refresh-issuer-credential.service
+              - --property=LoadState
+              - --property=ActiveState
+              - --property=Result
+              - --property=ExecMainCode
+              - --property=ExecMainStatus
+              - --property=ExecMainExitTimestampMonotonic
+          register: k8s_bastion_smoke_issuer_service
+          changed_when: false
+          check_mode: false
+          failed_when: >-
+            k8s_bastion_smoke_issuer_service.rc != 0
+            or 'LoadState=loaded' not in k8s_bastion_smoke_issuer_service.stdout_lines
+            or 'ActiveState=inactive' not in k8s_bastion_smoke_issuer_service.stdout_lines
+            or 'Result=success' not in k8s_bastion_smoke_issuer_service.stdout_lines
+            or 'ExecMainCode=1' not in k8s_bastion_smoke_issuer_service.stdout_lines
+            or 'ExecMainStatus=0' not in k8s_bastion_smoke_issuer_service.stdout_lines
+            or (k8s_bastion_smoke_issuer_service.stdout_lines
+                | select('match', '^ExecMainExitTimestampMonotonic=[1-9][0-9]*$') | list | length) != 1
+
+        - name: Inspect bastion issuer credential directory and file
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            follow: false
+            get_checksum: false
+            get_mime: false
+          loop:
+            - /run/bastion-issuer
+            - /run/bastion-issuer/issuer.kubeconfig
+          register: k8s_bastion_smoke_issuer_paths
+
+        - name: Require root-private bastion issuer credential paths
+          ansible.builtin.assert:
+            that:
+              - item.stat.exists
+              - not (item.stat.islnk | default(false))
+              - item.stat.uid == 0
+              - item.stat.gid == 0
+              - >-
+                (item.item == '/run/bastion-issuer' and item.stat.isdir and item.stat.mode == '0700')
+                or (item.item == '/run/bastion-issuer/issuer.kubeconfig' and item.stat.isreg
+                    and item.stat.mode == '0600' and item.stat.nlink == 1 and item.stat.size > 0)
+            fail_msg: Bastion issuer credential requires a root-owned 0700 directory and nonempty single-link 0600 regular file.
+          loop: "{{ k8s_bastion_smoke_issuer_paths.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Check bastion issuer credential authenticated identity
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - --kill-after=5s
+              - 45s
+              - kubectl
+              - --kubeconfig=/run/bastion-issuer/issuer.kubeconfig
+              - --context=bastion-issuer
+              - --request-timeout=30s
+              - auth
+              - whoami
+              - -o
+              - json
+          register: k8s_bastion_smoke_issuer_identity
+          changed_when: false
+          check_mode: false
+          no_log: true
+
+        - name: Require the scoped bastion issuer ServiceAccount identity
+          ansible.builtin.assert:
+            that:
+              - >-
+                (k8s_bastion_smoke_issuer_identity.stdout | from_json).status.userInfo.username
+                == 'system:serviceaccount:bastion-system:bastion-bootstrap-client'
+            quiet: true
+          no_log: true
+
+        # This exact named proxy GET is admitted by the bootstrap-client Role.
+        # /readyz returns {"status":"ready"}; it never issues or revokes a token.
+        - name: Check named bastion issuer readiness using the scoped credential
+          ansible.builtin.command:
+            argv:
+              - timeout
+              - --kill-after=5s
+              - 45s
+              - kubectl
+              - --kubeconfig=/run/bastion-issuer/issuer.kubeconfig
+              - --context=bastion-issuer
+              - --request-timeout=30s
+              - get
+              - --raw=/api/v1/namespaces/bastion-system/services/bastion-token-issuer:http/proxy/readyz
+          register: k8s_bastion_smoke_issuer_ready
+          changed_when: false
+          check_mode: false
+          no_log: true
+
+        - name: Require named bastion issuer readiness
+          ansible.builtin.assert:
+            that:
+              - (k8s_bastion_smoke_issuer_ready.stdout | from_json).status == 'ready'
+            quiet: true
+          no_log: true
 
     - name: Check bootstrap daemon is enabled when configured  # noqa: command-instead-of-module
       ansible.builtin.command:
@@ -173,6 +375,22 @@
         - name: bastion-cluster-status.timer
           enabled: "{{ k8s_bastion_enable_cluster_status_timer | default(true) }}"
       when: item.enabled | bool
+
+    - name: Require disabled legacy CSR owners to be inactive  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: [timeout, --kill-after=5s, 15s, systemctl, show, "{{ item }}", --property=ActiveState, --property=UnitFileState]
+      loop:
+        - bastion-csr-approver.timer
+        - bastion-csr-cleanup.timer
+        - bastion-csr-approver.service
+        - bastion-csr-cleanup.service
+      register: k8s_bastion_smoke_csr_owner
+      changed_when: false
+      failed_when: >-
+        k8s_bastion_smoke_csr_owner.rc != 0
+        or 'ActiveState=inactive' not in k8s_bastion_smoke_csr_owner.stdout_lines
+        or (item.endswith('.timer') and 'UnitFileState=disabled' not in k8s_bastion_smoke_csr_owner.stdout_lines)
+      when: not (k8s_bastion_enable_csr_timers | default(true) | bool)
 
     - name: List bastion timers for diagnostics  # noqa: command-instead-of-module
       ansible.builtin.command:

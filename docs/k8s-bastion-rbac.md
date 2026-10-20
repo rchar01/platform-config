@@ -70,9 +70,10 @@ require separate retirement.
 Full host convergence requires manifest capability `namespace-policy-v1` for
 scoped policy. A legacy target is also refused over an installed scoped or
 unassessable policy, including the empty-source workflow. Compatible targets can
-repair old configuration. This is a dependency check, not permission to lift the
-automatic-bootstrap gate or bypass release pins. General embedded-credential
-downgrade compatibility remains separate rollback work.
+repair old configuration. Namespace capability alone does not enable automatic
+login: its additional runtime/managed-user checks are described in
+[User Bootstrap Modes](k8s-bastion.md#user-bootstrap-modes). General
+embedded-credential downgrade compatibility remains separate rollback work.
 
 ## Binding Ownership and Reconciliation
 

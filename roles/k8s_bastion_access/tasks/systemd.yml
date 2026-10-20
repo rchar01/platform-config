@@ -16,18 +16,16 @@
     - bastion-cert-renew.timer
     - bastion-cluster-status.service
     - bastion-cluster-status.timer
+    - bastion-refresh-issuer-credential.service
+    - bastion-refresh-issuer-credential.timer
+  when: >-
+    item not in ['bastion-refresh-issuer-credential.service', 'bastion-refresh-issuer-credential.timer']
+    or (k8s_bastion_enable_automatic_user_bootstrap | bool and k8s_bastion_enable_issuer_convergence)
   notify: Reload systemd
   register: k8s_bastion_systemd_units_result
 
 - name: Flush systemd reload before enabling units
   ansible.builtin.meta: flush_handlers
-
-- name: Manage Kubernetes bastion bootstrap daemon
-  ansible.builtin.systemd:
-    name: bastion-bootstrapd.service
-    enabled: "{{ k8s_bastion_enable_automatic_user_bootstrap | bool }}"
-    state: "{{ 'started' if (k8s_bastion_enable_automatic_user_bootstrap | bool) else 'stopped' }}"
-  when: not (ansible_check_mode and k8s_bastion_systemd_units_result is changed)
 
 - name: Manage Kubernetes bastion timers
   ansible.builtin.systemd:
@@ -44,3 +42,15 @@
     - name: bastion-cluster-status.timer
       enabled: "{{ k8s_bastion_enable_cluster_status_timer }}"
   when: not (ansible_check_mode and k8s_bastion_systemd_units_result is changed)
+
+# Stopping a timer does not stop a oneshot it has already activated.
+- name: Stop disabled Kubernetes bastion CSR service owners
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: stopped
+  loop:
+    - bastion-csr-approver.service
+    - bastion-csr-cleanup.service
+  when:
+    - not (k8s_bastion_enable_csr_timers | bool)
+    - not (ansible_check_mode and k8s_bastion_systemd_units_result is changed)

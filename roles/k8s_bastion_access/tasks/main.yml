@@ -18,6 +18,14 @@
 - name: Install Kubernetes bastion login profile
   ansible.builtin.import_tasks: profile.yml
 
+- name: Install Kubernetes bastion systemd units
+  ansible.builtin.import_tasks: systemd.yml
+  when: k8s_bastion_enable_systemd
+
+- name: Converge native Kubernetes bastion cluster services
+  ansible.builtin.import_tasks: cluster_services.yml
+  when: k8s_bastion_enable_issuer_convergence
+
 - name: Configure Kubernetes bastion users from policy
   ansible.builtin.import_tasks: users.yml
   when: k8s_bastion_configure_users
@@ -26,8 +34,8 @@
   ansible.builtin.import_tasks: cluster_rbac.yml
   when: k8s_bastion_manage_cluster_rbac
 
-- name: Install Kubernetes bastion systemd units
-  ansible.builtin.import_tasks: systemd.yml
+- name: Start Kubernetes bastion login recovery after access is ready
+  ansible.builtin.import_tasks: bootstrap_daemon.yml
   when: k8s_bastion_enable_systemd
 
 - name: Create Kubernetes bastion symlinks

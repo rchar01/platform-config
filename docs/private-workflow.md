@@ -241,34 +241,13 @@ state and SSH identity have been reviewed.
 
 ## Kubernetes Bastion Inputs
 
-Private inventory should point the bastion role at private non-secret files and outside-Git secret files:
-
-```yaml
-k8s_bastion_policy_src: ../platform-private/config/files/k8s-bastion/homelab/access-policy.yaml
-k8s_bastion_admin_kubeconfig_src: "{{ k8s_bastion_local_secret_config_dir }}/k8s-bastion/homelab/admin.kubeconfig"
-k8s_bastion_ca_src: ../platform-private/config/files/k8s-bastion/homelab/ca.crt
-```
-
-`k8s_bastion_policy_src` must be the final rendered access policy. Policy rendering and private overlay merging happen before Ansible or outside this repository.
-
-When using the shared renderer from `platform-tools`, validate and render the private source policy before running Ansible:
-
-```bash
-platform-bastion-policy validate \
-  --input ../platform-private/config/files/k8s-bastion/homelab/access-policy.yaml
-
-platform-bastion-policy render-host \
-  --input ../platform-private/config/files/k8s-bastion/homelab/access-policy.yaml \
-  --output /tmp/k8s-bastion-access-policy.yaml
-
-platform-bastion-policy render-csr-configmap \
-  --input ../platform-private/config/files/k8s-bastion/homelab/access-policy.yaml \
-  --name bastion-csr-policy \
-  --namespace bastion-system \
-  --output /tmp/bastion-csr-policy.configmap.yaml
-```
-
-`platform-tools` renders files only. `platform-config` still owns installing the host policy and applying Kubernetes resources through explicit playbook or operator workflow steps.
+Keep account declarations, public SSH keys, complete access policy, public CA
+files and chart values in private configuration; keep admin kubeconfigs and SSH
+private keys outside Git. The [canonical bastion guide](k8s-bastion.md#protected-inputs)
+defines controller-visible paths and the account/access workflow. Native
+convergence renders the CSR ConfigMap from the same policy it installs on the
+host. For standalone rendering and schema details, see the
+[policy CLI reference](https://codeberg.org/rch/platform-tools/src/branch/main/docs/bastion-policy.md).
 
 ## Secrets
 
@@ -314,10 +293,5 @@ ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml --check --di
 
 Then apply from the selected environment only after confirming the target hosts and variables are correct.
 
-After a successful bastion apply, run the smoke playbook:
-
-```bash
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/k8s-bastion-smoke.yml --limit k8s-bastion-01
-```
-
-The smoke playbook is non-changing and checks installed commands, required `/etc/bastion` files, and enabled bastion systemd units.
+For bastion validation, follow the [smoke and first-login steps](k8s-bastion.md#smoke-tests)
+in the canonical guide; host smoke alone does not establish human access.
