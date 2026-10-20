@@ -224,6 +224,13 @@ export ANSIBLE_CALLBACK_PLUGINS="$repo_root/plugins/callback"
 export ANSIBLE_CALLBACKS_ENABLED=platform_config_operation_summary
 export ANSIBLE_LOAD_CALLBACK_PLUGINS=1
 export PLATFORM_CONFIG_OPERATION_SUMMARY_PATH="$summary_events"
+export PLATFORM_CONFIG_OPERATION_PROGRESS=false
+case "$operation" in
+  rke2-bootstrap-plan | rke2-converge-plan | rke2-bootstrap | rke2-deploy)
+    export PLATFORM_CONFIG_OPERATION_PROGRESS=true
+    ;;
+esac
+phase_started_seconds=0
 
 inventory=""
 controller_vars=""
@@ -450,10 +457,25 @@ record_phase() {
   local phase=$1
   local state=$2
   local status=${3:-}
+  local elapsed=0
+  local timing_args=()
+
+  if [[ $PLATFORM_CONFIG_OPERATION_PROGRESS == true ]]; then
+    if [[ $state == started ]]; then
+      phase_started_seconds=$SECONDS
+      printf 'START %s\n' "$phase"
+    else
+      elapsed=$((SECONDS - phase_started_seconds))
+      timing_args=(--elapsed-seconds "$elapsed")
+    fi
+  fi
 
   if [[ $state == completed ]]; then
     "$summary_tool" phase --output "$summary_events" --phase "$phase" \
-      --state "$state" --status "$status"
+      --state "$state" --status "$status" "${timing_args[@]}"
+    if [[ $PLATFORM_CONFIG_OPERATION_PROGRESS == true ]]; then
+      printf 'END   %s - %dm%02ds (command exit=%s)\n' "$phase" "$((elapsed / 60))" "$((elapsed % 60))" "$status"
+    fi
   else
     "$summary_tool" phase --output "$summary_events" --phase "$phase" \
       --state "$state"

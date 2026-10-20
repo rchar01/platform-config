@@ -5,6 +5,7 @@ import json
 import math
 import os
 import stat
+import time
 from typing import Any
 
 from ansible.plugins.callback import CallbackBase
@@ -73,6 +74,45 @@ class CallbackModule(CallbackBase):
     def __init__(self) -> None:
         super().__init__()
         self._write_failed = False
+        self._timed_play: tuple[str, float] | None = None
+        self._batches = {"servers": 0, "workers": 0}
+
+    def _finish_play(self) -> None:
+        if self._timed_play is None:
+            return
+        group, started = self._timed_play
+        self._timed_play = None
+        context = self._context()
+        if context is None:
+            return
+        path, phase = context
+        elapsed = round(time.monotonic() - started, 3)
+        try:
+            _append_record(path, {
+                "schema": 1, "kind": "play-timing", "phase": phase,
+                "group": group, "elapsed_seconds": elapsed,
+            })
+        except OSError:
+            self._write_failed = True
+        self._display.display(
+            f"END   {phase} | {group} batch {self._batches[group]} - {elapsed:.1f}s"
+        )
+
+    def v2_playbook_on_play_start(self, play: Any) -> None:
+        if os.environ.get("PLATFORM_CONFIG_OPERATION_PROGRESS") != "true":
+            return
+        self._finish_play()
+        context = self._context()
+        # Fixed labels only: never publish arbitrary play variables or host data.
+        group = {
+            "Configure RKE2 server nodes": "servers",
+            "Configure RKE2 agent nodes": "workers",
+        }.get(play.get_name())
+        if context is None or group is None:
+            return
+        self._batches[group] += 1
+        self._timed_play = (group, time.monotonic())
+        self._display.display(f"START {context[1]} | {group} batch {self._batches[group]}")
 
     def _context(self) -> tuple[str, str] | None:
         path = os.environ.get("PLATFORM_CONFIG_OPERATION_SUMMARY_PATH", "")
@@ -155,6 +195,7 @@ class CallbackModule(CallbackBase):
         self._write_task(result, "unreachable")
 
     def v2_playbook_on_stats(self, stats: Any) -> None:
+        self._finish_play()
         context = self._context()
         if context is None:
             return

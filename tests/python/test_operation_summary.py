@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from conftest import CommandRunner
 
@@ -138,7 +139,9 @@ def test_summary_renders_unchanged_changed_and_rescued_success(
         "rke2-deployment-runners-plan",
     )
     for phase in phases:
-        _append(events, *_phase(phase))
+        started, completed = _phase(phase)
+        completed["elapsed_seconds"] = 65
+        _append(events, started, completed)
         if phase == "inventory":
             continue
         _append(events, _recap(phase, "server-a", changed=1 if phase == "rke2-plan" else 0))
@@ -146,6 +149,10 @@ def test_summary_renders_unchanged_changed_and_rescued_success(
             _append(events, _recap(phase, "agent-b", rescued=1 if phase == "core-health" else 0))
     _append(
         events,
+        {"schema": 1, "kind": "play-timing", "phase": "rke2-plan",
+         "group": "servers", "elapsed_seconds": 10},
+        {"schema": 1, "kind": "play-timing", "phase": "rke2-plan",
+         "group": "workers", "elapsed_seconds": 20},
         {
             "schema": 1,
             "kind": "task",
@@ -176,6 +183,9 @@ def test_summary_renders_unchanged_changed_and_rescued_success(
     assert "N/A" in result.stdout
     assert "Write RKE2 configuration: agent-b, server-a" in result.stdout
     assert "Observed failed tasks:\n  none" in result.stdout
+    assert "Measured completed phase time: 8m40s" in result.stdout
+    assert any(line.split() == ["rke2-plan", "PASS", "1m05s", "0m10s", "0m20s"]
+               for line in result.stdout.splitlines())
 
 
 @pytest.mark.parametrize("counter", [None, "changed", "failures", "unreachable", "ignored", "rescued", "missing"])
@@ -386,6 +396,21 @@ def test_summary_renders_empty_pre_inventory_failure(
     assert "openbao-a" not in result.stdout
 
 
+def test_rke2_summary_distinguishes_interrupted_and_unstarted_phases(
+    repo_root, isolated_test_dir, command_runner,
+):
+    events = _initialize(repo_root, command_runner, isolated_test_dir, "rke2-bootstrap-plan")
+    _append(events, {"schema": 1, "kind": "host", "host": "server-a", "role": "server"},
+            *_phase("inventory"), _phase("connectivity")[0])
+    result = _render(repo_root, command_runner, events, 143).assert_success()
+    assert "Overall: FAIL" in result.stdout
+    assert any(line.split() == ["connectivity", "INCOMPLETE", "-", "-", "-"]
+               for line in result.stdout.splitlines())
+    assert any(line.split() == ["rke2-plan", "NOT", "RUN", "-", "-", "-"]
+               for line in result.stdout.splitlines())
+    assert "Measured completed phase time: not measured" in result.stdout
+
+
 def test_summary_initializes_only_selected_inventory_hosts(
     repo_root: Path,
     isolated_test_dir: Path,
@@ -490,6 +515,10 @@ def test_summary_marks_missing_applicable_openbao_phase_failed(
 @pytest.mark.parametrize(
     "invalid_record",
     [
+        {"schema": 1, "kind": "play-timing", "phase": "rke2-plan",
+         "group": "workers", "elapsed_seconds": -1},
+        {"schema": 1, "kind": "play-timing", "phase": "rke2-plan",
+         "group": "workers", "elapsed_seconds": float("nan")},
         {
             "schema": 1,
             "kind": "task",
@@ -784,6 +813,64 @@ def test_callback_loads_for_ansible_ad_hoc_commands(
     assert recaps[0]["phase"] == "connectivity"
     assert recaps[0]["host"] == "callback-test"
     assert set(recaps[0]["counters"]) == set(COUNTERS)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_compact_rke2_output_preserves_diff_failure_and_callback_evidence(
+    repo_root, isolated_test_dir, command_runner, fail,
+):
+    events = _initialize(repo_root, command_runner, isolated_test_dir, "rke2-bootstrap-plan")
+    playbook = isolated_test_dir / "reporting.yml"
+    playbook.write_text(yaml.safe_dump([{
+        "name": "Configure RKE2 agent nodes", "hosts": "all", "serial": 1,
+        "gather_facts": False, "any_errors_fatal": True,
+        "tasks": [
+            {"name": "Routine assertion", "ansible.builtin.assert": {"that": [True]},
+             "loop": [{"metadata": "routine-output-sentinel" * 100}]},
+            {"name": "Skipped task", "ansible.builtin.debug": {"msg": "skipped-output"}, "when": False},
+            {"name": "Protected task", "ansible.builtin.debug": {"msg": "secret-output-sentinel"}, "no_log": True},
+            {"name": "Reviewable change", "ansible.builtin.copy": {
+                "dest": str(isolated_test_dir / "predicted-file"), "content": "reviewable-diff\n", "mode": "0600"}},
+            {"name": "Final guard", "ansible.builtin.assert": {
+                "that": [not fail], "fail_msg": "visible-failure-reason"}},
+        ],
+    }]))
+    env = {
+        "ANSIBLE_STDOUT_CALLBACK": "default",
+        "ANSIBLE_CALLBACK_PLUGINS": str(repo_root / "plugins/callback"),
+        "ANSIBLE_CALLBACKS_ENABLED": "platform_config_operation_summary",
+        "PLATFORM_CONFIG_OPERATION_SUMMARY_PATH": str(events),
+        "PLATFORM_CONFIG_OPERATION_PHASE": "rke2-plan",
+        "PLATFORM_CONFIG_OPERATION_PROGRESS": "true",
+    }
+    argv = ["ansible-playbook", "-i", "worker-a,worker-b,", "-c", "local", playbook, "--check", "--diff"]
+    verbose = command_runner.run(argv, environment=env)
+    # Reuse the same check-mode input; the predicted copy creates no target file.
+    events.write_text("")
+    compact = command_runner.run(argv, environment={
+        **env, "ANSIBLE_DISPLAY_OK_HOSTS": "false", "ANSIBLE_DISPLAY_SKIPPED_HOSTS": "false",
+    })
+    assert compact.returncode == verbose.returncode == (2 if fail else 0)
+    assert "routine-output-sentinel" in verbose.stdout
+    assert "routine-output-sentinel" not in compact.stdout
+    assert "skipping:" not in compact.stdout
+    assert "reviewable-diff" in compact.stdout
+    assert "secret-output-sentinel" not in compact.stdout + compact.stderr
+    assert "START rke2-plan | workers batch 1" in compact.stdout
+    assert "END   rke2-plan | workers batch 1" in compact.stdout
+    if fail:
+        assert "visible-failure-reason" in compact.stdout + compact.stderr
+        assert "START rke2-plan | workers batch 2" not in compact.stdout
+    else:
+        assert "START rke2-plan | workers batch 2" in compact.stdout
+        assert len(compact.stdout) < len(verbose.stdout) / 2
+    records = [json.loads(line) for line in events.read_text().splitlines()]
+    recaps = [record for record in records if record["kind"] == "recap"]
+    assert {record["host"] for record in recaps} == ({"worker-a"} if fail else {"worker-a", "worker-b"})
+    assert all(record["counters"]["changed"] == 1 for record in recaps)
+    assert all(record["counters"]["failures"] == int(fail) for record in recaps)
+    assert any(record["kind"] == "play-timing" and record["elapsed_seconds"] > 0 for record in records)
+    assert "secret-output-sentinel" not in events.read_text()
 
 
 def test_launcher_prints_empty_failure_summary_and_cleans_up(

@@ -80,11 +80,12 @@ VM names. The GitLab Runner appears only as execution context; delegated
 localhost, unrelated inventory groups, and the untargeted bastion are excluded.
 
 An opt-in aggregate callback records only the phase, inventory hostname, safe
-task name, outcome category, and recap counters. It never records task results,
+task name, outcome category, recap counters and fixed-label RKE2 play timings.
+It never records task results,
 arguments, values, diffs, addresses, exceptions, or delegated-host data. Raw
 inventory output is reduced to host and role records in an invocation-private
 directory and deleted immediately. The callback event file is mode `0600`, the
-directory is mode `0700`, no summary artifact or cache is published, and the
+directory is mode `0700`, and the
 launcher removes temporary summary state after success, failure, or a handled
 signal. The separate restricted edge plan artifact is not summary scratch and
 must remain available for its matching activation job. Matching ASCII start and
@@ -98,6 +99,29 @@ path. The file must not be a symlink, and its immediate parent must be a
 non-symlink directory with no group or other permissions. The launcher then
 writes the same single terminal summary to that file instead of standard output;
 this internal handoff is not an operator argument.
+
+### RKE2 Progress and Timings
+
+The four ordinary RKE2 bootstrap/convergence routes print `START` and `END`
+messages for each command phase. Base RKE2 plays also report each serial server
+and worker batch. `END` means the interval ended; the command exit code and the
+existing complete-host evidence checks determine success.
+
+The terminal summary includes a phase timing table with `PASS`, `FAIL`,
+`INCOMPLETE` (started without a completion record), or `NOT RUN`. Server and
+worker times are subsets of their base phase, not additional time. Timings are
+controller-observed wall time, including SSH and Ansible overhead. The measured
+completed-phase total excludes CI setup, gaps between commands and interrupted
+phases; it is not the GitLab job duration. Timing observations do not replace
+recap evidence or relax zero-change post-checks.
+
+The `platform-ci` RKE2 component suppresses routine successful/skipped output
+with `ANSIBLE_DISPLAY_OK_HOSTS=false` and `ANSIBLE_DISPLAY_SKIPPED_HOSTS=false`.
+Changed results, reviewable diffs, warnings and failures retain the normal
+callback behavior. It uses the protected summary handoff to print and publish
+one restricted `summary.txt` containing timings and per-host results. No raw
+result payloads or console logs enter that report. See the component's
+[report contract](../../platform-ci/docs/rke2-operations.md#progress-and-reports).
 
 For attended qualification before CI adoption, follow the complete manual
 fresh-install sequence in the [operator runbook](operator-runbook.md). It uses

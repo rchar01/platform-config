@@ -147,7 +147,9 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   are separate private-inventory selections.
 - **Convergence:** use the fixed [RKE2 operations](docs/rke2-operations.md) with
   core-health gates, serial convergence, enabled add-on smoke, and zero-change
-  post-checks. [RPM metadata-signature checking](docs/rke2-operations.md#rpm-repository-trust)
+  post-checks. [Progress and phase timings](docs/rke2-operations.md#rke2-progress-and-timings)
+  accompany the existing per-host summary.
+  [RPM metadata-signature checking](docs/rke2-operations.md#rpm-repository-trust)
   defaults on; any explicit private boolean exception retains package signatures,
   key pins, and HTTPS.
 - **Storage:** [storage-check/apply](docs/storage-check.md) select one literal

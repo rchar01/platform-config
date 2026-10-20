@@ -227,6 +227,9 @@ OPERATIONS = {
     ),
 }
 COUNTERS = ("ok", "changed", "failures", "unreachable", "skipped", "rescued", "ignored")
+RKE2_PROGRESS_OPERATIONS = frozenset({
+    "rke2-bootstrap-plan", "rke2-converge-plan", "rke2-bootstrap", "rke2-deploy",
+})
 OPENBAO_STORAGE_OPERATIONS = frozenset({"openbao-storage-check", "openbao-storage-apply"})
 OPENBAO_PROBE_CA_OPERATIONS = frozenset({"openbao-probe-ca-plan", "openbao-probe-ca-apply"})
 OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS = frozenset({
@@ -866,7 +869,22 @@ def command_phase(args: argparse.Namespace) -> None:
         }
     else:
         raise SummaryError
+    if args.elapsed_seconds is not None:
+        if state != "completed":
+            raise SummaryError
+        record["elapsed_seconds"] = elapsed_seconds(args.elapsed_seconds)
     write_records(args.output, [record], create=False)
+
+
+def elapsed_seconds(value: object) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 604800:
+        raise SummaryError
+    return float(value)
+
+
+def duration(value: float) -> str:
+    seconds = round(value)
+    return f"{seconds // 60}m{seconds % 60:02d}s"
 
 
 def exact_keys(record: dict[str, Any], expected: set[str]) -> None:
@@ -976,6 +994,8 @@ def command_render(args: argparse.Namespace) -> int:
             raise SummaryError
         phases = phases[:phases.index(through) + 1]
     phase_status: dict[str, int | None] = {}
+    phase_times: dict[str, float] = {}
+    play_times: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     failover_results: dict[str, dict[str, Any]] = {}
     recaps: dict[tuple[str, str], dict[str, int]] = {}
     tasks: dict[str, dict[str, set[str]]] = {
@@ -989,10 +1009,16 @@ def command_render(args: argparse.Namespace) -> int:
             expected = {"schema", "kind", "phase", "state"}
             if state == "completed":
                 expected.add("status")
+                if "elapsed_seconds" in record:
+                    expected.add("elapsed_seconds")
             exact_keys(record, expected)
             phase = safe_text(record.get("phase"), 64)
             if phase not in phases:
                 raise SummaryError
+            if "elapsed_seconds" in record:
+                if operation not in RKE2_PROGRESS_OPERATIONS:
+                    raise SummaryError
+                phase_times[phase] = elapsed_seconds(record["elapsed_seconds"])
             if state == "started" and phase not in phase_status:
                 phase_status[phase] = None
             elif (
@@ -1006,6 +1032,15 @@ def command_render(args: argparse.Namespace) -> int:
                 phase_status[phase] = record["status"]
             else:
                 raise SummaryError
+        elif kind == "play-timing":
+            exact_keys(record, {"schema", "kind", "phase", "group", "elapsed_seconds"})
+            phase = safe_text(record.get("phase"), 64)
+            group = safe_text(record.get("group"), 16)
+            if (operation not in RKE2_PROGRESS_OPERATIONS or phase not in phases
+                    or phase not in {"rke2-plan", "rke2-apply", "rke2-post-check"}
+                    or group not in {"servers", "workers"}):
+                raise SummaryError
+            play_times[phase][group] += elapsed_seconds(record["elapsed_seconds"])
         elif kind == "task":
             exact_keys(record, {"schema", "kind", "phase", "host", "outcome", "task"})
             phase = safe_text(record.get("phase"), 64)
@@ -1165,6 +1200,28 @@ def command_render(args: argparse.Namespace) -> int:
     print(f"Operation: {operation}")
     print("Execution context: " + ("GitLab Runner" if os.environ.get("CI") == "true" else "Operator controller"))
     print(f"Overall: {'PASS' if complete else 'FAIL'}")
+    if operation in RKE2_PROGRESS_OPERATIONS:
+        timing_rows = [["PHASE", "STATUS", "ELAPSED", "SERVERS", "WORKERS"]]
+        for phase in phases:
+            if phase not in phase_status:
+                state = "NOT RUN"
+            elif phase_status[phase] is None:
+                state = "INCOMPLETE"
+            elif (phase_status[phase] == 0 and hosts
+                  and all(row[3] in {"PASS", "N/A"} for row in rendered if row[2] == phase)):
+                state = "PASS"
+            else:
+                state = "FAIL"
+            timing_rows.append([
+                phase, state, duration(phase_times[phase]) if phase in phase_times else "-",
+                *(duration(play_times[phase][group]) if group in play_times[phase] else "-"
+                  for group in ("servers", "workers")),
+            ])
+        print()
+        print("Phase timings (wall time; server/worker intervals are subsets, not extra time):")
+        print_table(timing_rows)
+        total = duration(sum(phase_times.values())) if phase_times else "not measured"
+        print(f"Measured completed phase time: {total}")
     if operation in CALICO_MTU_OPERATIONS:
         print(f"Canary node: {canary_node}")
     if operation == "rke2-ingress-none-status":
@@ -1244,6 +1301,7 @@ def parser() -> argparse.ArgumentParser:
     phase.add_argument("--phase", required=True)
     phase.add_argument("--state", required=True)
     phase.add_argument("--status", type=int)
+    phase.add_argument("--elapsed-seconds", type=float)
     render = subparsers.add_parser("render", add_help=False)
     render.add_argument("--input", required=True, type=Path)
     render.add_argument("--status", required=True, type=int)

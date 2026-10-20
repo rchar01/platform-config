@@ -176,6 +176,12 @@
 
 ## RKE2 Runner Boundary
 
+- Ordinary RKE2 bootstrap/convergence reporting reuses the protected summary
+  callback and handoff. Keep timings observational, fixed server/worker labels,
+  incomplete/not-run reporting and all existing recap/zero-change gates. CI owns
+  compact stdout and restricted report publication; never persist raw task
+  results, diffs or credentials in summaries. See [Progress and Timings](docs/rke2-operations.md#rke2-progress-and-timings).
+
 - Ordinary RKE2 convergence has a task-only, read-only all-server CNI guard,
   active in check mode and before base-role dependencies in `rke2.yml`.
   Preserve the Calico default, namespaced defaults and inventory precedence.
