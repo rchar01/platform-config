@@ -1,0 +1,6 @@
+---
+openbao_kubernetes_auth_enabled: false
+openbao_kubernetes_auth: {}
+openbao_kubernetes_namespace: ''
+openbao_kubernetes_configure_token_src: >-
+  {{ lookup('ansible.builtin.env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR') }}/openbao/{{ platform_environment }}/kubernetes-configure.token

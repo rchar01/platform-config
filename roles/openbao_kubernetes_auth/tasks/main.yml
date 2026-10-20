@@ -1,0 +1,192 @@
+---
+- name: Require the dedicated CI route and complete existing cluster declarations
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', 'CI') == 'true'
+      - platform_environment == lookup('ansible.builtin.env', 'PLATFORM_CONFIG_ENV')
+      - >-
+        openbao_kubernetes_configure_token_src ==
+        lookup('ansible.builtin.env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR')
+        ~ '/openbao/' ~ platform_environment ~ '/kubernetes-configure.token'
+      - openbao_kubernetes_auth_enabled is sameas true
+      - ansible_play_hosts_all | sort == groups['openbao'] | sort
+      - groups.get('rke2_servers', []) | length == 3
+      - groups['rke2_servers'] | intersect(groups['openbao']) | length == 0
+      - openbao_kubernetes_auth is mapping
+      - >-
+        openbao_kubernetes_auth.keys() | sort ==
+        ['api_url', 'audience', 'auth_mount', 'ca_configmap', 'kv_mount', 'namespace',
+         'policy', 'role', 'secret_path', 'service_account']
+      - openbao_status_active_member.name in groups['openbao']
+    fail_msg: Kubernetes onboarding requires the explicit CI route and exact private declaration.
+
+- name: Require coherent private onboarding declarations
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].openbao_kubernetes_auth == openbao_kubernetes_auth
+      - hostvars[item].openbao_kubernetes_auth_enabled is sameas true
+      - hostvars[item].openbao_kubernetes_namespace | default('') == openbao_kubernetes_namespace
+  loop: "{{ groups['openbao'] }}"
+
+- name: Select the existing RKE2 bootstrap server and fixed Kubernetes client
+  ansible.builtin.set_fact:
+    _oka: "{{ openbao_kubernetes_auth }}"
+    _oka_server: "{{ groups['rke2_servers'] | sort | first }}"
+    _oka_kubectl: [/var/lib/rancher/rke2/bin/kubectl, --kubeconfig, /etc/rancher/rke2/rke2.yaml, --request-timeout=15s]
+    cacheable: false
+
+- name: Validate the selected Kubernetes resource names before API access
+  ansible.builtin.assert:
+    that:
+      - _oka.namespace is match('^[a-z0-9][a-z0-9-]{0,62}$')
+      - _oka.ca_configmap is match('^[a-z0-9][a-z0-9-]{0,62}$')
+      - _oka.api_url is match('^https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[1-9][0-9]{0,4})?$')
+      - ansible_connection | default('ssh') in ['ssh', 'ansible.builtin.ssh']
+      - not (ansible_keep_remote_files | default(false) | bool)
+
+- name: Inspect the existing root-private RKE2 administrative context
+  ansible.builtin.stat:
+    path: /etc/rancher/rke2/rke2.yaml
+    follow: false
+    get_checksum: false
+  delegate_to: "{{ _oka_server }}"
+  register: _oka_context
+  no_log: true
+
+- name: Require the expected protected Kubernetes context
+  ansible.builtin.assert:
+    that:
+      - _oka_context.stat.isreg | default(false)
+      - not (_oka_context.stat.islnk | default(false))
+      - _oka_context.stat.uid == 0
+      - _oka_context.stat.mode == '0600'
+      - _oka_context.stat.nlink == 1
+  no_log: true
+
+- name: Read the public Kubernetes API CA through the server's existing API context
+  ansible.builtin.command:
+    argv: "{{ _oka_kubectl + ['-n', 'kube-system', 'get', 'configmap', 'kube-root-ca.crt', '-o=jsonpath={.data.ca\\.crt}'] }}"
+  delegate_to: "{{ _oka_server }}"
+  register: _oka_api_ca
+  changed_when: false
+  check_mode: false
+
+- name: Require the workload namespace to be provisioned by its owning workflow
+  ansible.builtin.command:
+    argv: "{{ _oka_kubectl + ['get', 'namespace', _oka.namespace, '-o=name'] }}"
+  delegate_to: "{{ _oka_server }}"
+  changed_when: false
+  check_mode: false
+
+- name: Hold only public trust and declared integration inputs
+  ansible.builtin.set_fact:
+    _oka_service_ca: "{{ lookup('ansible.builtin.file', openbao_tls_ca_src, rstrip=false) }}"
+    _oka_declaration: "{{ _oka | dict2items | rejectattr('key', 'equalto', 'ca_configmap') | items2dict | combine({'api_ca': _oka_api_ca.stdout}) }}"
+
+- name: Verify the reviewed OpenBao service CA bytes
+  ansible.builtin.assert:
+    that:
+      - _oka_service_ca | hash('sha256') == openbao_tls_ca_sha256
+      - "'-----BEGIN CERTIFICATE-----' in _oka_api_ca.stdout"
+      - "'PRIVATE KEY' not in _oka_api_ca.stdout"
+      - _oka_api_ca.stdout | length <= 1048576
+
+- name: Verify Kubernetes API TLS reachability from every OpenBao member
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('ansible.builtin.file', role_path ~ '/files/probe.py') }}"]
+    stdin: "{{ {'url': _oka.api_url ~ '/version', 'ca': _oka_api_ca.stdout, 'allowed': [200, 401, 403]} | to_json }}"
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['openbao'] }}"
+  changed_when: false
+  check_mode: false
+
+- name: Verify the OpenBao client endpoint from the selected Kubernetes server
+  ansible.builtin.command:
+    argv: [python3, -c, "{{ lookup('ansible.builtin.file', role_path ~ '/files/probe.py') }}"]
+    stdin: >-
+      {{ {'url': 'https://' ~ openbao_service_dns ~ ':' ~ (openbao_client_port | default(8200) | string)
+         ~ '/v1/sys/health?standbyok=true', 'ca': _oka_service_ca, 'allowed': [200],
+         'cluster_id': openbao_active_observation.cluster_id} | to_json }}
+  delegate_to: "{{ _oka_server }}"
+  changed_when: false
+  check_mode: false
+
+- name: Admit the designated CA resource before OpenBao writes
+  ansible.builtin.include_tasks: configmap.yml
+
+- name: Configure the integration with transient authentication
+  block:
+    - name: Read only the bounded private configuration credential on the controller
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import os, re, stat, sys
+            fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as source:
+                before = os.fstat(source.fileno())
+                if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid()
+                        or before.st_nlink != 1 or stat.S_IMODE(before.st_mode) not in (0o400, 0o600)
+                        or not 0 < before.st_size <= 4096):
+                    raise SystemExit('Invalid configuration credential metadata')
+                data = source.read(4097)
+                after = os.fstat(source.fileno())
+            fields = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+            if any(getattr(before, k) != getattr(item, k) for item in
+                   (after, os.stat(sys.argv[1], follow_symlinks=False)) for k in fields):
+                raise SystemExit('Configuration credential changed during read')
+            if data.endswith(b'\n'):
+                data = data[:-1]
+            if re.fullmatch(rb'[!-~]{1,4096}', data) is None:
+                raise SystemExit('Invalid configuration credential')
+            sys.stdout.write(data.decode('ascii'))
+          - "{{ openbao_kubernetes_configure_token_src }}"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_become: false
+      register: _oka_token
+      no_log: true
+      changed_when: false
+      check_mode: false
+
+    - name: Reconcile only the declared OpenBao Kubernetes-auth objects
+      openbao_kubernetes_auth:
+        endpoint: "https://{{ openbao_status_active_member.dns }}:{{ openbao_backend_port | default(18200) }}"
+        ca_path: /etc/openbao/tls/ca.crt
+        token: "{{ _oka_token.stdout }}"
+        cluster_id: "{{ openbao_active_observation.cluster_id }}"
+        openbao_namespace: "{{ openbao_kubernetes_namespace }}"
+        declaration: "{{ _oka_declaration }}"
+      delegate_to: "{{ openbao_status_active_member.name }}"
+      vars:
+        ansible_connection: ansible.builtin.ssh
+        ansible_become: true
+        ansible_become_user: root
+        ansible_become_method: ansible.builtin.sudo
+        ansible_pipelining: true
+        ansible_ssh_pipelining: true
+      async: 0
+      register: _oka_result
+      no_log: true
+
+    - name: Report configuration reconciliation without authentication material
+      ansible.builtin.debug:
+        msg: "OpenBao Kubernetes-auth declaration {{ 'requires reconciliation' if _oka_result.changed else 'matches' }}."
+
+    - name: Write only the designated CA ConfigMap using optimistic concurrency
+      ansible.builtin.command:
+        argv: "{{ _oka_kubectl + [('replace' if _oka_configmap.stdout else 'create'), '-f', '-'] }}"
+        stdin: "{{ _oka_cm_desired | to_json }}"
+      delegate_to: "{{ _oka_server }}"
+      changed_when: true
+      when: not ansible_check_mode and _oka_cm_changed
+      no_log: true
+  always:
+    - name: Clear transient configuration authentication results
+      ansible.builtin.set_fact:
+        _oka_token: {}
+        _oka_result: {}
+        cacheable: false
+      no_log: true

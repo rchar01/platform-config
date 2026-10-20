@@ -15,6 +15,14 @@ from typing import Any
 
 
 OPERATIONS = {
+    "openbao-kubernetes-configure-plan": (
+        "inventory", "connectivity", "openbao-kubernetes-configure-check",
+    ),
+    "openbao-kubernetes-configure": (
+        "inventory", "connectivity", "openbao-kubernetes-configure-check",
+        "openbao-kubernetes-configure", "openbao-kubernetes-configure-idempotence",
+        "openbao-kubernetes-configure-post-check",
+    ),
     "openbao-haproxy-local-prepare-plan": (
         "inventory", "connectivity", "openbao-haproxy-local-prepare-check",
     ),
@@ -232,6 +240,7 @@ RKE2_PROGRESS_OPERATIONS = frozenset({
 })
 OPENBAO_STORAGE_OPERATIONS = frozenset({"openbao-storage-check", "openbao-storage-apply"})
 OPENBAO_PROBE_CA_OPERATIONS = frozenset({"openbao-probe-ca-plan", "openbao-probe-ca-apply"})
+OPENBAO_KUBERNETES_OPERATIONS = frozenset({"openbao-kubernetes-configure-plan", "openbao-kubernetes-configure"})
 OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS = frozenset({
     "openbao-haproxy-local-prepare-plan", "openbao-haproxy-local-prepare",
 })
@@ -259,11 +268,13 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
     {
+        "openbao-kubernetes-configure-idempotence",
+        "openbao-kubernetes-configure-post-check",
         "openbao-initial-preflight",
         "openbao-probe-ca-post-check",
         "openbao-haproxy-local-prepare-idempotence",
@@ -614,6 +625,38 @@ def validate_openbao_active_transport(inventory: dict[str, Any], selected: set[s
             raise SummaryError
 
 
+def validate_openbao_kubernetes_transport(inventory: dict[str, Any], path: Path) -> None:
+    selected = group_hosts(inventory, "openbao")
+    servers = group_hosts(inventory, "rke2_servers")
+    if (len(selected) != 3 or len(servers) != 3 or not servers <= group_hosts(inventory, "rke2_cluster")
+            or selected & group_hosts(inventory, "rke2_cluster")):
+        raise SummaryError
+    hostvars = inventory.get("_meta", {}).get("hostvars", {})
+    scope = selected | {sorted(servers)[0]}
+    for host in scope:
+        safe_host(host)
+        if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}", host) is None
+                or host in inventory or not isinstance(hostvars.get(host), dict)
+                or hostvars[host].get("ansible_connection", "ssh") not in ("ssh", "ansible.builtin.ssh")):
+            raise SummaryError
+    canonical = hostvars[sorted(selected)[0]]
+    for host in selected:
+        values = hostvars[host]
+        if (values.get("openbao_active_status_via_ssh") is not True
+                or values.get("openbao_kubernetes_auth_enabled") is not True
+                or not isinstance(values.get("openbao_kubernetes_auth"), dict)
+                or values["openbao_kubernetes_auth"] != canonical.get("openbao_kubernetes_auth")):
+            raise SummaryError
+    values = transport_controller_vars(path)
+    if set(values.get("platform_ci_ssh_private_key_files", {})) != scope:
+        raise SummaryError
+    if "platform_ci_ssh_private_key_files_by_target" not in values:
+        raise SummaryError
+    validate_target_keys(values, hostvars, scope)
+    if len({(hostvars[h].get("ansible_host", h), hostvars[h].get("ansible_port", 22)) for h in scope}) != len(scope):
+        raise SummaryError
+
+
 def openbao_probe_ca_host(inventory: dict[str, Any], path: Path) -> str:
     selected = group_hosts(inventory, "openbao")
     validate_openbao_active_transport(inventory, selected, path)
@@ -766,6 +809,10 @@ def command_hosts(args: argparse.Namespace) -> None:
                             "role": "registry" if host in registry else "registry-client"})
     elif operation in OPENBAO_OPERATIONS:
         selected = group_hosts(inventory, "openbao")
+        if operation in OPENBAO_KUBERNETES_OPERATIONS:
+            if getattr(args, "controller_vars", None) is None:
+                raise SummaryError
+            validate_openbao_kubernetes_transport(inventory, args.controller_vars)
         if operation in OPENBAO_ACTIVE_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS:
             if getattr(args, "controller_vars", None) is None:
                 raise SummaryError
@@ -1142,7 +1189,7 @@ def command_render(args: argparse.Namespace) -> int:
                     if (
                         recap["failures"] > 0
                         or recap["unreachable"] > 0
-                        or (operation in ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS and recap["ok"] == 0)
+                        or (operation in ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)

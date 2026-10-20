@@ -7,6 +7,7 @@ usage() {
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
     'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
+    'CI-only OpenBao Kubernetes onboarding: openbao-kubernetes-configure-plan, openbao-kubernetes-configure' \
     'CI-only stopped OpenBao HAProxy local preparation: openbao-haproxy-local-prepare-plan, openbao-haproxy-local-prepare' \
     'CI-only RKE2 ingress chart preparation: rke2-ingress-none-prepare-plan, rke2-ingress-none-prepare-apply' \
     'CI-only RKE2 ingress removal: rke2-ingress-none-plan, rke2-ingress-none-apply, rke2-ingress-none-status, rke2-ingress-none-recover' \
@@ -93,6 +94,7 @@ case "$operation" in
   openbao-pki-prepare-plan | openbao-pki-prepare | openbao-pki-request-plan | openbao-pki-request | openbao-pki-activate-plan | openbao-pki-activate | openbao-pki-install-plan | openbao-pki-install | openbao-pki-test-plan | openbao-pki-test | openbao-bootstrap-start | openbao-bootstrap-complete-plan | openbao-bootstrap-complete) ;;
   openbao-host-plan | openbao-host-apply | openbao-stage-plan | openbao-stage-apply) ;;
   openbao-probe-ca-plan | openbao-probe-ca-apply) ;;
+  openbao-kubernetes-configure-plan | openbao-kubernetes-configure) ;;
   openbao-haproxy-local-prepare-plan | openbao-haproxy-local-prepare) ;;
   registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
@@ -284,6 +286,13 @@ openbao_active=false
 ingress_none=false
 calico_mtu=false
 case "$operation" in
+  openbao-kubernetes-configure-plan | openbao-kubernetes-configure)
+    [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "OpenBao Kubernetes configuration requires the GitLab CI lane"
+    if [[ $operation == openbao-kubernetes-configure ]]; then
+      [[ ${CI_JOB_MANUAL:-} == true ]] || fail "OpenBao Kubernetes configuration requires a manual action"
+    fi
+    openbao_active=true
+    ;;
   rke2-calico-mtu-canary-*)
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "RKE2 Calico MTU routes require the GitLab CI lane"
     if [[ $operation == rke2-calico-mtu-canary-apply || $operation == rke2-calico-mtu-canary-rollback ]]; then
@@ -596,6 +605,21 @@ case "$operation" in
 esac
 
 case "$operation" in
+  openbao-kubernetes-configure-plan | openbao-kubernetes-configure)
+    require_phase_evidence inventory
+    ping_group connectivity openbao
+    require_phase_evidence connectivity
+    run_playbook openbao-kubernetes-configure-check playbooks/openbao-kubernetes-configure.yml openbao --check
+    require_phase_evidence openbao-kubernetes-configure-check
+    if [[ $operation == openbao-kubernetes-configure ]]; then
+      run_playbook openbao-kubernetes-configure playbooks/openbao-kubernetes-configure.yml openbao
+      require_phase_evidence openbao-kubernetes-configure
+      run_playbook openbao-kubernetes-configure-idempotence playbooks/openbao-kubernetes-configure.yml openbao
+      require_phase_evidence openbao-kubernetes-configure-idempotence
+      run_playbook openbao-kubernetes-configure-post-check playbooks/openbao-kubernetes-configure.yml openbao --check
+      require_phase_evidence openbao-kubernetes-configure-post-check
+    fi
+    ;;
   rke2-calico-mtu-canary-plan | rke2-calico-mtu-canary-apply | rke2-calico-mtu-canary-rollback-plan | rke2-calico-mtu-canary-rollback)
     require_phase_evidence inventory
     # Full-cohort controller guards precede target I/O on the selected server only.

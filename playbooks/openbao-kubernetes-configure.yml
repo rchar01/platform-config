@@ -1,0 +1,15 @@
+---
+- name: Authenticate the existing OpenBao cluster without service convergence
+  ansible.builtin.import_playbook: maintenance/openbao-status.yml
+
+- name: Configure one declared Kubernetes client on the active OpenBao member
+  hosts: openbao
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Reconcile the declared integration once per cluster
+      ansible.builtin.include_role:
+        name: openbao_kubernetes_auth
+      run_once: true # noqa run-once[task]

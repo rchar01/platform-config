@@ -1,0 +1,43 @@
+---
+- name: Read the designated public CA ConfigMap
+  ansible.builtin.command:
+    argv: "{{ _oka_kubectl + ['-n', _oka.namespace, 'get', 'configmap', _oka.ca_configmap, '--ignore-not-found', '-o=json'] }}"
+  delegate_to: "{{ _oka_server }}"
+  register: _oka_configmap
+  changed_when: false
+  check_mode: false
+
+- name: Prepare the public CA resource with its current version
+  vars:
+    current: "{{ (_oka_configmap.stdout | from_json) if _oka_configmap.stdout else {} }}"
+    metadata:
+      name: "{{ _oka.ca_configmap }}"
+      namespace: "{{ _oka.namespace }}"
+      labels:
+        app.kubernetes.io/managed-by: platform-config
+        app.kubernetes.io/part-of: openbao-kubernetes-auth
+  ansible.builtin.set_fact:
+    _oka_cm_current: "{{ current }}"
+    _oka_cm_changed: "{{ current.get('data', {}) != {'ca.crt': _oka_service_ca} }}"
+    _oka_cm_desired: >-
+      {{ current | combine({'apiVersion': 'v1', 'kind': 'ConfigMap', 'data': {'ca.crt': _oka_service_ca},
+         'metadata': current.get('metadata', {}) | combine(metadata, recursive=true)}) }}
+  no_log: true
+
+- name: Refuse foreign or conflicting CA resources
+  ansible.builtin.assert:
+    that:
+      - not _oka_cm_current.get('metadata', {}).get('deletionTimestamp')
+      - not _oka_cm_current.get('metadata', {}).get('ownerReferences')
+      - not _oka_cm_current.get('binaryData')
+      - >-
+        not _oka_cm_current or not _oka_cm_changed or
+        (_oka_cm_current.metadata.get('labels', {}).get('app.kubernetes.io/managed-by') == 'platform-config'
+         and _oka_cm_current.metadata.get('labels', {}).get('app.kubernetes.io/part-of') == 'openbao-kubernetes-auth')
+    fail_msg: The named CA ConfigMap conflicts with its declared owner or trust; review before replacement.
+
+- name: Report predicted CA ConfigMap creation or update
+  ansible.builtin.debug:
+    msg: "ConfigMap {{ _oka.namespace }}/{{ _oka.ca_configmap }} requires reconciliation."
+  changed_when: true
+  when: ansible_check_mode and _oka_cm_changed
