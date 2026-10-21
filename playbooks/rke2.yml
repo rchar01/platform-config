@@ -12,6 +12,8 @@
 
     - name: Inspect ingress selection and absence across all inventory servers
       ansible.builtin.include_tasks: ../roles/rke2/tasks/ingress_preflight.yml
+      vars:
+        rke2_ingress_allow_external: true
       when: inventory_hostname == ansible_play_hosts_all[0]
 
     - name: Inspect CNI selection across all inventory servers

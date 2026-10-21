@@ -6,6 +6,8 @@
 
 - name: Guard ingress selection before RKE2 role mutations
   ansible.builtin.import_tasks: ingress_preflight.yml
+  vars:
+    rke2_ingress_allow_external: true
 
 - name: Guard CNI selection before RKE2 role mutations
   ansible.builtin.import_tasks: cni_preflight.yml

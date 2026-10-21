@@ -619,6 +619,161 @@ def resource(kind, name, **metadata):
     return {"apiVersion": "v1", "kind": kind, "metadata": {"name": name, **metadata}}
 
 
+EXTERNAL_KONG = {
+    "class": "kong", "controller": "ingress-controllers.konghq.com/kong",
+    "prerequisites_release": "gateway-prerequisites", "prerequisites_namespace": "platform-space",
+    "release": "gateway-app", "namespace": "application-space",
+}
+
+
+def external_kong_documents(workloads=True):
+    def owned(kind, name, release, namespace):
+        doc = resource(kind, name, uid=name + "-uid", labels={
+            "app.kubernetes.io/managed-by": "Helm", "app.kubernetes.io/instance": release,
+            "app.kubernetes.io/name": "kong",
+        }, annotations={"meta.helm.sh/release-name": release, "meta.helm.sh/release-namespace": namespace})
+        if kind != "IngressClass":
+            doc["metadata"]["namespace"] = namespace
+        return doc
+
+    ingress_class = owned("IngressClass", "kong", EXTERNAL_KONG["prerequisites_release"],
+                          EXTERNAL_KONG["prerequisites_namespace"])
+    ingress_class["spec"] = {"controller": EXTERNAL_KONG["controller"]}
+    objects = []
+    if workloads:
+        deployment = owned("Deployment", "gateway", EXTERNAL_KONG["release"], EXTERNAL_KONG["namespace"])
+        deployment["apiVersion"] = "apps/v1"
+        objects.append(deployment)
+        for kind, name, parent in (("ReplicaSet", "gateway-rs", deployment),
+                                   ("Pod", "gateway-pod", None)):
+            parent = parent or objects[-1]
+            child = resource(kind, name, namespace=EXTERNAL_KONG["namespace"], uid=name + "-uid",
+                             labels={"app.kubernetes.io/name": "kong"}, ownerReferences=[{
+                                 "apiVersion": parent["apiVersion"], "kind": parent["kind"],
+                                 "name": parent["metadata"]["name"], "uid": parent["metadata"]["uid"],
+                                 "controller": True,
+                             }])
+            child["apiVersion"] = "apps/v1" if kind == "ReplicaSet" else "v1"
+            objects.append(child)
+    return [{"items": []}, {"items": objects}, {"items": [ingress_class]}]
+
+
+@pytest.mark.parametrize("workloads", [False, True])
+def test_declared_external_kong_admits_prerequisites_and_owned_descendants(ingress_module, workloads):
+    settings = dict(release="kong", addon="kong-ingress", **{"class": "kong"},
+                    controller="kong-controller", gateway="kong-gateway", proxy="kong-gateway-proxy")
+    documents = external_kong_documents(workloads)
+    with pytest.raises(ValueError, match="retained platform ingress resources"):
+        ingress_module.assert_absent(documents, settings)
+    ingress_module.assert_absent(documents, settings | {"external_kong": EXTERNAL_KONG})
+
+
+@pytest.mark.parametrize("change", [
+    "class-owner", "default-class", "controller", "namespace", "release", "managed-by",
+    "pod-parent-uid", "pod-parent-missing", "native-label", "native-addon-label", "native-child-label", "native-chart", "traefik",
+])
+def test_external_kong_never_admits_wrong_or_native_ownership(ingress_module, change):
+    documents = external_kong_documents()
+    class_metadata = documents[2]["items"][0]["metadata"]
+    deployment = documents[1]["items"][0]
+    pod = documents[1]["items"][-1]
+    if change == "class-owner":
+        class_metadata["annotations"]["meta.helm.sh/release-name"] = "foreign"
+    elif change == "default-class":
+        class_metadata["annotations"]["ingressclass.kubernetes.io/is-default-class"] = "true"
+    elif change == "controller":
+        documents[2]["items"][0]["spec"]["controller"] = "foreign.example/controller"
+    elif change == "namespace":
+        deployment["metadata"]["namespace"] = "foreign-space"
+    elif change == "release":
+        deployment["metadata"]["annotations"]["meta.helm.sh/release-name"] = "foreign"
+    elif change == "managed-by":
+        deployment["metadata"]["labels"]["app.kubernetes.io/managed-by"] = "foreign"
+    elif change == "pod-parent-uid":
+        pod["metadata"]["ownerReferences"][0]["uid"] = "foreign-uid"
+    elif change == "pod-parent-missing":
+        documents[1]["items"].pop(1)
+    elif change == "native-label":
+        deployment["metadata"]["labels"]["helmcharts.helm.cattle.io/chart"] = "kong"
+    elif change == "native-addon-label":
+        deployment["metadata"]["labels"]["objectset.rio.cattle.io/id"] = "native-owner"
+    elif change == "native-child-label":
+        pod["metadata"]["labels"]["objectset.rio.cattle.io/id"] = "native-owner"
+    elif change == "native-chart":
+        documents[0]["items"].append(resource("HelmChart", "kong"))
+    elif change == "traefik":
+        deployment["metadata"]["name"] = "rke2-traefik"
+    settings = dict(release="kong", addon="kong-ingress", **{"class": "kong"},
+                    controller="kong-controller", gateway="kong-gateway", proxy="kong-gateway-proxy",
+                    external_kong=EXTERNAL_KONG)
+    with pytest.raises(ValueError, match="retained platform ingress resources"):
+        ingress_module.assert_absent(documents, settings)
+
+
+@pytest.mark.parametrize("declaration", [None, [], True, {"release": "gateway"},
+    EXTERNAL_KONG | {"controller": "foreign.example/controller"},
+    EXTERNAL_KONG | {"namespace": "*"}, EXTERNAL_KONG | {"extra": "ignored"},
+])
+def test_external_kong_rejects_malformed_declarations(ingress_module, declaration):
+    settings = dict(release="kong", addon="kong-ingress", **{"class": "kong"},
+                    controller="kong-controller", gateway="kong-gateway", proxy="kong-gateway-proxy",
+                    external_kong=declaration)
+    with pytest.raises(ValueError, match="external Kong declaration"):
+        ingress_module.assert_absent([{"items": []}] * 3, settings)
+
+
+@pytest.mark.parametrize("play", ["rke2-smoke.yml", "kong-ingress-smoke.yml"])
+@pytest.mark.parametrize("check", [False, True])
+def test_ordinary_smoke_admits_only_declared_external_kong(scenario, play, check):
+    run, _, installed, root, _ = scenario
+    for host in HOSTS[:2]:
+        installed(host)
+    result = run(play=play, check=check, variables={"rke2_external_kong": EXTERNAL_KONG},
+                 state={"documents": external_kong_documents()}).assert_success()
+    assert "changed=0" in result.stdout
+    assert_no_mutation(root)
+
+
+def test_shared_absence_stays_strict_even_with_external_inventory_and_facts(scenario):
+    run, _, _, root, _ = scenario
+    result = run(play="absence", check=True, variables={
+        "rke2_external_kong": EXTERNAL_KONG, "rke2_ingress_external_kong": EXTERNAL_KONG,
+    }, state={"documents": external_kong_documents()}).assert_failure()
+    assert "retained platform ingress resources" in result.stdout
+    assert_no_mutation(root)
+
+
+def test_ordinary_plan_admits_external_kong_through_pre_role_and_role_guards(scenario):
+    run, _, installed, root, targets = scenario
+    for host in HOSTS[:2]:
+        installed(host)
+    before = {path: path.read_bytes() for target in targets.values() for path in target.rglob('*') if path.is_file()}
+    result = run(play="rke2.yml", check=True, variables={"rke2_external_kong": EXTERNAL_KONG},
+                 state={"documents": external_kong_documents()}).assert_success()
+    assert "BASE MUTATION SENTINEL" in result.stdout
+    assert all(path.read_bytes() == content for path, content in before.items())
+    calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
+    assert len([args for args in calls if 'ingressclasses.networking.k8s.io' in args]) >= 2
+    assert not any(action in args for args in calls for action in ('apply', 'delete', 'patch'))
+
+
+def test_external_kong_cohort_disagreement_blocks_before_base_roles(scenario):
+    run, _, _, root, _ = scenario
+    result = run(play="rke2.yml", check=True, variables={"rke2_external_kong": EXTERNAL_KONG},
+                 peer={"agent": {"rke2_external_kong": EXTERNAL_KONG | {"namespace": "foreign"}}}).assert_failure()
+    assert "External Kong ownership must agree" in result.stdout
+    assert not (root / "calls").read_text()
+    assert_no_mutation(root)
+
+
+@pytest.mark.parametrize("declaration", [None, {"release": "gateway"}, EXTERNAL_KONG | {"release": "*"}])
+def test_external_kong_fresh_validation_precedes_any_base_mutation(scenario, declaration):
+    run, _, _, root, _ = scenario
+    run(play="rke2.yml", check=True, variables={"rke2_external_kong": declaration}).assert_failure()
+    assert not (root / "calls").read_text()
+    assert_no_mutation(root)
+
+
 def test_native_absence_boundary_matrix(ingress_module):
     settings = dict(release="kong", addon="kong-ingress", **{"class": "kong"},
                     controller="kong-controller", gateway="kong-gateway", proxy="kong-gateway-proxy")

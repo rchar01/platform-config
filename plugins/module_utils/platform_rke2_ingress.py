@@ -153,10 +153,84 @@ def inspect_local(host: str) -> dict:
     return {"fresh": False, "configs": [read(source) for source in [config, *sources]]}
 
 
+def external_kong_declaration(value):
+    """Optional ordinary-convergence ownership boundary, never an ingress install."""
+    fields = {"class", "controller", "prerequisites_release", "prerequisites_namespace", "release", "namespace"}
+    if not isinstance(value, dict):
+        raise ValueError("invalid external Kong declaration")
+    if not value:
+        return value
+    if set(value) != fields or not all(isinstance(item, str) for item in value.values()):
+        raise ValueError("invalid external Kong declaration")
+    if value["controller"] != "ingress-controllers.konghq.com/kong":
+        raise ValueError("invalid external Kong declaration controller")
+    for field in fields - {"controller"}:
+        limit = 53 if field in {"release", "prerequisites_release"} else 63
+        if not 1 <= len(value[field]) <= limit or not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", value[field]):
+            raise ValueError("invalid external Kong declaration name")
+    if (value["namespace"], value["release"]) == (value["prerequisites_namespace"], value["prerequisites_release"]):
+        raise ValueError("external Kong declaration requires separate release owners")
+    return value
+
+
+def external_helm_owned(resource, release, namespace):
+    metadata = resource["metadata"]
+    labels, annotations = metadata.get("labels") or {}, metadata.get("annotations") or {}
+    if not isinstance(labels, dict) or not isinstance(annotations, dict):
+        return False
+    # RKE2 AddOn/HelmChart objects are never reclassified as external Helm owners.
+    if "helmcharts.helm.cattle.io/chart" in labels or any(
+            key.startswith("objectset.rio.cattle.io/") for key in labels.keys() | annotations.keys()):
+        return False
+    cluster_scoped = resource.get("kind") in {"IngressClass", "ClusterRole", "ClusterRoleBinding"}
+    return (labels.get("app.kubernetes.io/managed-by") == "Helm"
+            and labels.get("app.kubernetes.io/instance") == release
+            and annotations.get("meta.helm.sh/release-name") == release
+            and annotations.get("meta.helm.sh/release-namespace") == namespace
+            and (metadata.get("namespace") in (None, "") if cluster_scoped else metadata.get("namespace") == namespace))
+
+
+def external_kong_workload(resource, declaration, resources):
+    """Controller-created descendants must resolve to the observed Helm owner UID."""
+    metadata = resource["metadata"]
+    name, kind = metadata["name"], resource.get("kind")
+    labels = metadata.get("labels") or {}
+    annotations = metadata.get("annotations") or {}
+    if not isinstance(annotations, dict):
+        return False
+    if (any(name == prefix or name.startswith(prefix + "-") for prefix in (
+            "rke2-traefik", "traefik", "rke2-ingress-nginx", "helm-install-rke2-traefik",
+            "helm-delete-rke2-traefik", "helm-rke2-traefik"))
+            or labels.get("app.kubernetes.io/name") == "traefik"
+            or labels.get("app.kubernetes.io/instance") in {"traefik", "rke2-traefik"}
+            or "helmcharts.helm.cattle.io/chart" in labels
+            or any(key.startswith("objectset.rio.cattle.io/") for key in labels.keys() | annotations.keys())):
+        return False
+    parents = {"ReplicaSet": {"Deployment"}, "Pod": {"ReplicaSet", "DaemonSet", "StatefulSet", "Job"},
+               "Job": {"CronJob"}}
+    owned = external_helm_owned(resource, declaration["release"], declaration["namespace"])
+    if kind in {"Pod", "ReplicaSet"} or kind == "Job" and not owned:
+        references = metadata.get("ownerReferences") or []
+        controllers = [item for item in references if isinstance(item, dict) and item.get("controller") is True]
+        if len(controllers) != 1 or metadata.get("namespace") != declaration["namespace"]:
+            return False
+        owner = controllers[0]
+        if owner.get("kind") not in parents[kind] or not isinstance(owner.get("uid"), str) or not owner["uid"]:
+            return False
+        candidates = [item for item in resources if item.get("kind") == owner["kind"]
+                      and item["metadata"].get("namespace") == metadata["namespace"]
+                      and item["metadata"].get("name") == owner.get("name")
+                      and item["metadata"].get("uid") == owner["uid"]
+                      and item.get("apiVersion") == owner.get("apiVersion")]
+        return len(candidates) == 1 and external_kong_workload(candidates[0], declaration, resources)
+    return owned
+
+
 def assert_absent(documents: list, settings: dict) -> None:
-    """Reject platform controllers and any default class; Gateway CRDs are inert."""
+    """Reject platform ingress and default classes; admit only declared external Kong."""
     if not isinstance(documents, list) or len(documents) != 3:
         raise ValueError("incomplete ingress API observations")
+    external = external_kong_declaration(settings.get("external_kong", {}))
     release = settings["release"]
     chart_names = {"rke2-traefik", "rke2-traefik-crd", "rke2-traefik-config",
                    "rke2-ingress-nginx", "kong", "kong-ingress", release, settings["addon"]}
@@ -177,6 +251,8 @@ def assert_absent(documents: list, settings: dict) -> None:
             metadata = resource["metadata"]
             name = metadata["name"]
             labels = metadata.get("labels") or {}
+            if not isinstance(labels, dict):
+                raise ValueError("malformed ingress API resource labels")
             if index == 0:
                 retained = name in chart_names
             elif index == 1:
@@ -190,6 +266,17 @@ def assert_absent(documents: list, settings: dict) -> None:
                                 "traefik.io/ingress-controller", "ingress-controllers.konghq.com/kong"}
                             or str((metadata.get("annotations") or {}).get(
                                 "ingressclass.kubernetes.io/is-default-class", "false")).lower() == "true")
+            if retained and external:
+                if index == 1:
+                    retained = not external_kong_workload(resource, external, document["items"])
+                elif index == 2:
+                    retained = not (
+                        name == external["class"]
+                        and resource.get("spec") == {"controller": external["controller"]}
+                        and str((metadata.get("annotations") or {}).get(
+                            "ingressclass.kubernetes.io/is-default-class", "false")).lower() == "false"
+                        and not metadata.get("ownerReferences")
+                        and external_helm_owned(resource, external["prerequisites_release"], external["prerequisites_namespace"]))
             if retained:
                 blockers.append(f"{resource.get('kind', 'resource')}/{name}")
     if blockers:
@@ -203,7 +290,10 @@ def main() -> None:
         elif sys.argv[1:] == ["absence"]:
             inputs = json.load(sys.stdin)
             assert_absent(inputs["documents"], inputs["settings"])
-            print("Platform ingress controllers and default IngressClass are absent")
+            if inputs["settings"].get("external_kong"):
+                print("Platform-managed ingress and default IngressClass are absent; declared external Kong admitted (readiness not assessed)")
+            else:
+                print("Platform ingress controllers and default IngressClass are absent")
         else:
             raise ValueError("unsupported ingress observation")
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:

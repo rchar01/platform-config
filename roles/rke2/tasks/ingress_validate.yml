@@ -11,6 +11,7 @@
     rke2_ingress_servers: "{{ rke2_server_group | default(rke2_ingress_defaults.rke2_server_group) }}"
     rke2_ingress_agents: "{{ rke2_agent_group | default(rke2_ingress_defaults.rke2_agent_group) }}"
     rke2_ingress_cluster: "{{ rke2_cluster_group | default(rke2_ingress_defaults.rke2_cluster_group) }}"
+    rke2_ingress_external_kong: "{{ rke2_external_kong | default(rke2_ingress_defaults.rke2_external_kong) }}"
 
 - name: Validate the typed platform ingress selection on every inventory member
   ansible.builtin.assert:
@@ -25,6 +26,36 @@
     {{ (groups.get(rke2_ingress_cluster, []) + groups.get(rke2_ingress_servers, [])
         + groups.get(rke2_ingress_agents, []) + groups.get('rke2_cluster', [])
         + groups.get('rke2_servers', []) + groups.get('rke2_agents', []) + [inventory_hostname]) | unique }}
+
+- name: Require coherent optional external Kong ownership across the cohort
+  ansible.builtin.assert:
+    that:
+      - rke2_ingress_external_kong is mapping
+      - hostvars[item].rke2_external_kong | default(rke2_ingress_defaults.rke2_external_kong) == rke2_ingress_external_kong
+      - rke2_ingress_external_kong | length == 0 or rke2_ingress_selection == 'none'
+    fail_msg: External Kong ownership must agree across the complete cohort and requires platform_ingress_controller none.
+  loop: >-
+    {{ (groups.get(rke2_ingress_cluster, []) + groups.get(rke2_ingress_servers, [])
+        + groups.get(rke2_ingress_agents, []) + groups.get('rke2_cluster', [])
+        + groups.get('rke2_servers', []) + groups.get('rke2_agents', []) + [inventory_hostname]) | unique }}
+
+- name: Validate the external Kong declaration shape
+  ansible.builtin.assert:
+    that:
+      - rke2_ingress_external_kong.keys() | sort == ['class', 'controller', 'namespace', 'prerequisites_namespace', 'prerequisites_release', 'release']
+      - rke2_ingress_external_kong.get('controller') == 'ingress-controllers.konghq.com/kong'
+      - "[rke2_ingress_external_kong.get('namespace'), rke2_ingress_external_kong.get('release')] != [rke2_ingress_external_kong.get('prerequisites_namespace'), rke2_ingress_external_kong.get('prerequisites_release')]"
+    fail_msg: External Kong requires exact class/controller and separate prerequisite/application Helm release owners.
+  when: rke2_ingress_external_kong | length > 0
+
+- name: Validate the external Kong ownership names
+  ansible.builtin.assert:
+    that:
+      - item.value is string and item.value is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+      - item.value | length <= (53 if item.key in ['release', 'prerequisites_release'] else 63)
+    fail_msg: External Kong ownership names must be literal DNS labels, with normal Helm release/namespace limits.
+  loop: "{{ rke2_ingress_external_kong | dict2items | rejectattr('key', 'equalto', 'controller') | list }}"
+  when: rke2_ingress_external_kong | length > 0
 
 - name: Detect ingress absence intent across the whole inventory cohort
   ansible.builtin.set_fact:

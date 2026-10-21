@@ -51,7 +51,8 @@
             'class': hostvars[rke2_ingress_kong_host].kong_ingress_class_name | default('kong'),
             'controller': hostvars[rke2_ingress_kong_host].kong_ingress_controller_deployment_name | default(rke2_ingress_kong_release ~ '-controller'),
             'gateway': hostvars[rke2_ingress_kong_host].kong_ingress_gateway_deployment_name | default(rke2_ingress_kong_release ~ '-gateway'),
-            'proxy': hostvars[rke2_ingress_kong_host].kong_ingress_proxy_service_name | default(rke2_ingress_kong_release ~ '-gateway-proxy')
+            'proxy': hostvars[rke2_ingress_kong_host].kong_ingress_proxy_service_name | default(rke2_ingress_kong_release ~ '-gateway-proxy'),
+            'external_kong': (rke2_ingress_external_kong | default({})) if (rke2_ingress_allow_external | default(false)) else {}
           }} | to_json }}
   delegate_to: "{{ rke2_ingress_api_host }}"
   vars:

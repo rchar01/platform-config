@@ -58,6 +58,8 @@ rke2_sysctl:
 # Ordinary convergence requires this to match the installed native selector.
 rke2_cni: calico
 platform_ingress_controller: traefik
+# Ordinary none validation may admit explicitly owned external Kong resources.
+rke2_external_kong: {}
 rke2_disable: []
 rke2_tls_sans: []
 rke2_extra_config: {}

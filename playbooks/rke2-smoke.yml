@@ -25,6 +25,8 @@
 
     - name: Verify ingress selection and actively qualify none
       ansible.builtin.include_tasks: ../roles/rke2/tasks/ingress_preflight.yml
+      vars:
+        rke2_ingress_allow_external: true
       when: inventory_hostname == ansible_play_hosts_all[0]
 
     - name: Require an installed cluster for ingress none smoke
