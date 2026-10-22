@@ -142,16 +142,23 @@ raise SystemExit(1 if failure else 0)
 """
 
 
-def test_rke2_playbook_is_serial_and_fatal(repo_root: Path) -> None:
+def test_rke2_playbook_has_bounded_mode_aware_batches_and_fatal_guards(repo_root: Path) -> None:
     plays = yaml.safe_load((repo_root / "playbooks/rke2.yml").read_text())
 
     assert [play["hosts"] for play in plays] == [
         "rke2_servers:rke2_agents", "rke2_servers", "rke2_agents", "rke2_servers",
     ]
-    assert all(play["serial"] == 1 for play in plays[1:3])
+    assert plays[1]["name"] == "Configure RKE2 server nodes"
+    assert plays[2]["name"] == "Configure RKE2 agent nodes"
+    assert "ansible_check_mode" in plays[1]["serial"]
+    assert "ansible_check_mode" in plays[2]["serial"]
+    assert "100%" in plays[1]["serial"] and "100%" in plays[2]["serial"]
+    assert "rke2_execution_worker_batch_size" in plays[2]["serial"]
     assert all(play["any_errors_fatal"] is True for play in plays)
-    assert all("roles" not in play and play["strategy"] == "linear" for play in (plays[0], plays[-1]))
-    assert plays[0]["tasks"][0]["ansible.builtin.include_tasks"].endswith("coredns_preflight.yml")
+    assert all(play["strategy"] == "linear" for play in plays)
+    assert all("roles" not in play for play in (plays[0], plays[-1]))
+    assert plays[0]["tasks"][0]["ansible.builtin.include_tasks"].endswith("execution_preflight.yml")
+    assert "when" not in plays[0]["tasks"][0]
     assert plays[-1]["tasks"][0]["ansible.builtin.include_tasks"].endswith("coredns_smoke.yml")
 
 

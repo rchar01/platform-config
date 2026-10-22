@@ -1,11 +1,14 @@
 ---
-- name: Guard CoreDNS, ingress and CNI before all base roles and their dependencies
+- name: Guard execution, CoreDNS, ingress and CNI before all base roles and their dependencies
   hosts: rke2_servers:rke2_agents
   become: true
   gather_facts: false
   any_errors_fatal: true
   strategy: linear
   tasks:
+    - name: Admit RKE2 batching across the inventory before any base-role dependency
+      ansible.builtin.include_tasks: ../roles/rke2/tasks/execution_preflight.yml
+
     - name: Inspect all server sources and cluster-wide CoreDNS inputs
       ansible.builtin.include_tasks: ../roles/rke2/tasks/coredns_preflight.yml
       when: inventory_hostname == ansible_play_hosts_all[0]
@@ -23,7 +26,8 @@
 - name: Configure RKE2 server nodes
   hosts: rke2_servers
   become: true
-  serial: 1
+  serial: "{{ '100%' if ansible_check_mode else 1 }}"
+  strategy: linear
   any_errors_fatal: true
   roles:
     - firewalld
@@ -32,7 +36,11 @@
 - name: Configure RKE2 agent nodes
   hosts: rke2_agents
   become: true
-  serial: 1
+  serial: >-
+    {{ '100%' if ansible_check_mode else
+       (hostvars[ansible_play_hosts_all[0]].rke2_execution_worker_batch_size
+        if ansible_play_hosts_all | length > 0 else 1) }}
+  strategy: linear
   any_errors_fatal: true
   roles:
     - firewalld

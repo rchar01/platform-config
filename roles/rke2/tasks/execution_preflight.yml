@@ -1,0 +1,53 @@
+---
+# Admit scheduling before base-role dependencies; never promote defaults over inventory.
+- name: Read RKE2 execution defaults in a separate namespace
+  ansible.builtin.include_vars:
+    file: "{{ (role_path | default(playbook_dir ~ '/../roles/rke2')) }}/defaults/main.yml"
+    name: rke2_execution_defaults
+
+- name: Resolve inventory-owned RKE2 execution settings
+  ansible.builtin.set_fact:
+    rke2_execution_worker_batch_size: "{{ rke2_worker_batch_size | default(rke2_execution_defaults.rke2_worker_batch_size) }}"
+    rke2_execution_servers: "{{ rke2_server_group | default(rke2_execution_defaults.rke2_server_group) }}"
+    rke2_execution_agents: "{{ rke2_agent_group | default(rke2_execution_defaults.rke2_agent_group) }}"
+    rke2_execution_cluster: "{{ rke2_cluster_group | default(rke2_execution_defaults.rke2_cluster_group) }}"
+
+- name: Require a bounded integer RKE2 worker batch size
+  ansible.builtin.assert:
+    that:
+      - rke2_execution_worker_batch_size | type_debug == 'int'
+      - rke2_execution_worker_batch_size in [1, 2]
+    fail_msg: rke2_worker_batch_size must be the integer 1 or 2; strings, booleans and serial expressions are not accepted.
+
+- name: Require a complete disjoint RKE2 execution cohort
+  ansible.builtin.assert:
+    that:
+      - groups.get(rke2_execution_servers, []) | length > 0
+      - inventory_hostname in groups.get(rke2_execution_cluster, [])
+      - groups.get(rke2_execution_servers, []) | intersect(groups.get(rke2_execution_agents, [])) | length == 0
+      - >-
+        groups.get(rke2_execution_cluster, []) | sort ==
+        (groups.get(rke2_execution_servers, []) + groups.get(rke2_execution_agents, [])) | unique | sort
+    fail_msg: RKE2 execution requires the complete declared server/worker inventory, including unselected peers.
+
+- name: Require identical RKE2 worker batching across the inventory cohort
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].rke2_worker_batch_size | default(rke2_execution_defaults.rke2_worker_batch_size) | type_debug == 'int'
+      - hostvars[item].rke2_worker_batch_size | default(rke2_execution_defaults.rke2_worker_batch_size) == rke2_execution_worker_batch_size
+      - hostvars[item].rke2_server_group | default(rke2_execution_defaults.rke2_server_group) == rke2_execution_servers
+      - hostvars[item].rke2_agent_group | default(rke2_execution_defaults.rke2_agent_group) == rke2_execution_agents
+      - hostvars[item].rke2_cluster_group | default(rke2_execution_defaults.rke2_cluster_group) == rke2_execution_cluster
+    fail_msg: RKE2 worker batching and inventory groups must agree across all control-plane and worker nodes.
+  loop: "{{ groups[rke2_execution_cluster] }}"
+
+- name: Require running worker intent for paired RKE2 apply batches
+  ansible.builtin.assert:
+    that:
+      - (hostvars[item].rke2_service_enabled | default(rke2_execution_defaults.rke2_service_enabled)) is sameas true
+      - hostvars[item].rke2_service_state | default(rke2_execution_defaults.rke2_service_state) == 'started'
+    fail_msg: Paired worker apply requires enabled/started intent on every worker so each batch must pass node readiness.
+  loop: "{{ groups.get(rke2_execution_agents, []) }}"
+  when:
+    - not ansible_check_mode
+    - rke2_execution_worker_batch_size == 2

@@ -1,5 +1,8 @@
 ---
 rke2_version: v1.35.5+rke2r2
+# Apply remains serial unless private inventory explicitly selects worker pairs.
+# Check-mode host parallelism is independent of this setting; see the operations guide.
+rke2_worker_batch_size: 1
 # Public upstream example. Private inventory may replace these HTTPS base URLs
 # with approved mirrors; keep repository layout and package pins coherent.
 rke2_rpm_common_repository_url: https://rpm.rancher.io/rke2/stable/common/centos/10/noarch

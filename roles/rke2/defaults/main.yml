@@ -26,6 +26,8 @@ rke2_token_src: ""
 rke2_cluster_group: rke2_cluster
 rke2_server_group: rke2_servers
 rke2_agent_group: rke2_agents
+# Shared playbook apply: control-plane nodes stay serial; workers may opt into pairs.
+rke2_worker_batch_size: 1
 rke2_bootstrap_host: "{{ groups[rke2_server_group][0] }}"
 rke2_bootstrap_host_address: "{{ hostvars[rke2_bootstrap_host].ansible_host | default(rke2_bootstrap_host) }}"
 rke2_server_url: "https://{{ rke2_bootstrap_host_address }}:9345"

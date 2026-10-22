@@ -146,9 +146,11 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   aliases. [Pod DNS and Helm repository trust](docs/rke2-operations.md#static-dns-for-pods)
   are separate private-inventory selections.
 - **Convergence:** use the fixed [RKE2 operations](docs/rke2-operations.md) with
-  core-health gates, serial convergence, enabled add-on smoke, and zero-change
+  core-health gates, serial control-plane apply, enabled add-on smoke, and zero-change
   post-checks. [Progress and phase timings](docs/rke2-operations.md#rke2-progress-and-timings)
   accompany the existing per-host summary.
+  [Execution batches](docs/rke2-operations.md#execution-batches) parallelize check-mode
+  hosts and permit inventory-selected worker pairs; worker apply defaults to one.
   [RPM metadata-signature checking](docs/rke2-operations.md#rpm-repository-trust)
   defaults on; any explicit private boolean exception retains package signatures,
   key pins, and HTTPS.

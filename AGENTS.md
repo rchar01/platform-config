@@ -176,6 +176,19 @@
 
 ## RKE2 Runner Boundary
 
+- Shared `rke2.yml` checks run server then worker plays with within-play host
+  parallelism bounded by Ansible forks; keep linear strategy and fatal errors.
+  Apply keeps control-plane nodes serial and workers at inventory-owned
+  `rke2_worker_batch_size`, strict integer `1` (default) or `2`, cohort-equal and
+  admitted task-only before dependencies. Pairs require enabled/started worker
+  intent and all-member readiness before advancement. Shared bootstrap/direct/site
+  invocations inherit scheduling; earlier site plays remain outside the barrier.
+  No drain/PDB orchestration or rollback; Node Ready is not workload recovery.
+  Check mode retains repository-policy temporary helper staging, not literal
+  filesystem-read-only behavior. Keep add-on ordering and summary gates; offline
+  overlap tests do not qualify live speedup or paired-worker availability. See
+  [Execution Batches](docs/rke2-operations.md#execution-batches).
+
 - Ordinary RKE2 bootstrap/convergence reporting reuses the protected summary
   callback and handoff. Keep timings observational, fixed server/worker labels,
   incomplete/not-run reporting and all existing recap/zero-change gates. CI owns

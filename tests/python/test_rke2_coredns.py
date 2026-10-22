@@ -107,7 +107,7 @@ def scenario(repo_root, isolated_test_dir, command_runner):
         (role / "tasks" / path.name).write_text(text)
     # The fixed playbook also runs real task-only ingress and CNI validators. Their
     # namespaced defaults are supplied by the defaults directory copied above.
-    for name in ("ingress_preflight.yml", "ingress_validate.yml", "ingress_inspect.yml", "ingress_absence.yml",
+    for name in ("execution_preflight.yml", "ingress_preflight.yml", "ingress_validate.yml", "ingress_inspect.yml", "ingress_absence.yml",
                  "cni_inspect.yml"):
         shutil.copyfile(repo_root / "roles/rke2/tasks" / name, role / "tasks" / name)
     cni_preflight = (repo_root / "roles/rke2/tasks/cni_preflight.yml").read_text()
@@ -627,7 +627,13 @@ def test_smoke_playbook_imports_tasks_without_loading_role_defaults_or_dependenc
     task = smoke["tasks"][0]
     assert task["ansible.builtin.include_tasks"] == "../roles/rke2/tasks/coredns_smoke.yml"
     fixed = yaml.safe_load((repo_root / "playbooks/rke2.yml").read_text())
-    assert fixed[0]["tasks"][0]["ansible.builtin.include_tasks"].endswith("coredns_preflight.yml")
+    assert [task["ansible.builtin.include_tasks"] for task in fixed[0]["tasks"]] == [
+        "../roles/rke2/tasks/execution_preflight.yml",
+        "../roles/rke2/tasks/coredns_preflight.yml",
+        "../roles/rke2/tasks/ingress_preflight.yml",
+        "../roles/rke2/tasks/cni_preflight.yml",
+    ]
+    assert "when" not in fixed[0]["tasks"][0]
     assert fixed[-1]["tasks"][0]["ansible.builtin.include_tasks"].endswith("coredns_smoke.yml")
     assert [p["hosts"] for p in fixed[1:-1]] == ["rke2_servers", "rke2_agents"]
     assert "roles" not in fixed[0] and "roles" not in fixed[-1]

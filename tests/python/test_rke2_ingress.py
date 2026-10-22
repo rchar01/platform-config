@@ -357,7 +357,8 @@ class ActionModule(ActionBase):
 ''')
     production = yaml.safe_load((root / "playbooks/rke2.yml").read_text())
     serial = next(play for play in production if play["name"] == "Configure RKE2 server nodes")
-    assert serial["serial"] == 1 and serial["roles"] == ["firewalld", "rke2"]
+    assert serial["serial"] == "{{ '100%' if ansible_check_mode else 1 }}"
+    assert serial["roles"] == ["firewalld", "rke2"]
     serial.pop("roles")
     serial["tasks"] = [
         {"ansible.builtin.set_fact": {"fixture_role_boundary_reached": False}},

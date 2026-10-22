@@ -103,8 +103,9 @@ this internal handoff is not an operator argument.
 ### RKE2 Progress and Timings
 
 The four ordinary RKE2 bootstrap/convergence routes print `START` and `END`
-messages for each command phase. Base RKE2 plays also report each serial server
-and worker batch. `END` means the interval ended; the command exit code and the
+messages for each command phase. Base RKE2 plays also report each server
+and worker batch, including parallel check-mode plays and opted-in worker pairs.
+`END` means the interval ended; the command exit code and the
 existing complete-host evidence checks determine success.
 
 The terminal summary includes a phase timing table with `PASS`, `FAIL`,
@@ -122,6 +123,60 @@ callback behavior. It uses the protected summary handoff to print and publish
 one restricted `summary.txt` containing timings and per-host results. No raw
 result payloads or console logs enter that report. See the component's
 [report contract](../../platform-ci/docs/rke2-operations.md#progress-and-reports).
+
+### Execution Batches
+
+`playbooks/rke2.yml` preserves its task-only all-host admission before base-role
+dependencies, then completes the server play before the worker play and final
+CoreDNS verification. Both base plays use the linear strategy and fatal errors.
+In check mode (plan and post-check), each base play selects all its hosts in one
+batch; Ansible's existing fork limit bounds actual concurrency. This does not
+parallelize command phases, add-on convergence or smoke checks.
+
+Normal control-plane apply stays serial. Worker apply defaults to serial and may
+opt into pairs through a cohort-equal private inventory declaration:
+
+```yaml
+# Declare for the complete RKE2 cluster, not only the workers.
+rke2_worker_batch_size: 2
+```
+
+Only native integers `1` and `2` are accepted. Type, range and complete-inventory
+agreement, including unselected peers, are validated before dependencies or host
+changes. Paired apply also requires boolean enabled and `started` service intent
+on every worker, so no member can bypass the existing readiness gates. Every
+enabled/started node must pass local service and Node Ready checks; servers also
+pass supervisor and API readiness. With the linear strategy all batch members
+must finish before another batch starts. Any failure stops advancement; it does
+not roll back changes already made on peers.
+
+The same scheduling applies to bootstrap and ordinary convergence because both
+use this shared playbook, as do direct and `site.yml` invocations. Existing
+bootstrap source/pristine preflight is unchanged. Earlier `site.yml` plays remain
+outside this barrier, and role-only invocation does not acquire playbook batching.
+
+Worker pairs may concurrently change repository/trust/firewall state, install
+packages and reboot or restart workers. There is no automatic cordon/drain or
+PDB-aware eviction. Review workload replicas, placement and capacity for two
+unavailable workers before opting in; Node Ready does not establish workload
+recovery. Keep `1` until paired apply is qualified for the selected environment.
+Check mode skips RKE2 service mutation and predicts ordinary configuration writes,
+but retains existing temporary helper staging/cleanup for repository-policy
+validation. Do not describe the complete check-mode path as filesystem-read-only.
+
+Compare a fresh no-change DEV plan/apply/post-check against the serial baseline,
+including complete per-host recaps, batch timing, all smoke results and zero-change
+post-checks. Offline scheduling fixtures cover host overlap and failure barriers,
+not real SSH/API load, package behavior, reboots or workload availability. Live
+speedup and paired-worker availability require separate DEV and target qualification.
+
+Focused offline execution checks use the shipped playbook/validator and synthetic
+host operations with production readiness predicates:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 180s \
+  python -m pytest -n 0 -x --durations=10 tests/python/test_rke2_execution.py
+```
 
 For attended qualification before CI adoption, follow the complete manual
 fresh-install sequence in the [operator runbook](operator-runbook.md). It uses
@@ -433,10 +488,10 @@ bootstrap that failed after package installation; the guard intentionally does
 not resume a partially installed node. The convergence plan and deployment
 require core cluster health without requiring the desired Traefik or kube-vip
 state, so those managed resources can be repaired. RKE2 convergence runs servers
-before agents with `serial: 1` and `any_errors_fatal: true`, then reconciles
-kube-vip and the optional GitLab Runner before verifying all enabled layers.
+before agents with fatal errors and the [mode-aware batch policy](#execution-batches),
+then reconciles kube-vip and the optional GitLab Runner before verifying all enabled layers.
 Each enabled, started node must recover its local service and Kubernetes Node
-`Ready` condition before the next serial host can start. Server nodes must also
+`Ready` condition before the next apply batch can start. Server nodes must also
 recover the supervisor port and local API
 `/readyz` response. RKE2-specific firewall policy is reconciled before the API
 and Node readiness gates. This deployment path is for an existing healthy
