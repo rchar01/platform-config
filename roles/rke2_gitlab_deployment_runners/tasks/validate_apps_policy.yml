@@ -15,6 +15,7 @@
     - name: Validate Apps policy schema
       ansible.builtin.assert:
         that:
+          - _dr.apps_default_secret_create | type_debug == 'bool'
           - _dr.apps_policy is mapping
           - _dr.apps_policy.keys() | sort == ['checks', 'objects']
           - _dr.apps_policy.objects | type_debug == 'list'
@@ -57,10 +58,13 @@
              and item.rules[0].verbs == ['get'])
           - >-
             item.metadata.namespace | default('') != 'default' or
-            (item.rules | length == 1 and item.rules[0].keys() | sort == ['apiGroups', 'resourceNames', 'resources', 'verbs']
+            ((item.rules | length == 1 or
+              (_dr.apps_default_secret_create and item.rules | length == 2 and
+               item.rules[1] == {'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create']}))
+             and item.rules[0].keys() | sort == ['apiGroups', 'resourceNames', 'resources', 'verbs']
              and item.rules[0].apiGroups == [''] and item.rules[0].resources == ['secrets']
              and item.rules[0].verbs == ['get'])
-        fail_msg: Cluster scope is named namespace reads; default scope is named Secret reads only.
+        fail_msg: Cluster scope is named namespace reads; default permits named Secret reads and an explicitly opted-in create-only rule.
       loop: "{{ _dr.apps_policy.objects | selectattr('kind', 'in', ['Role', 'ClusterRole']) | list }}"
 
     - name: Validate Apps policy rule and query types

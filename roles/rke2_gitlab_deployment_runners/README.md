@@ -74,6 +74,7 @@ All common settings below use the prefix **`rke2_gitlab_deployment_runner_`**:
 | `platform_acceptance_namespace` | Empty and required: platform's CI-created canary Namespace name |
 | `platform_policy` | `{rules: [], checks: []}`; private resource PolicyRules and effective-authorization assertions for the fixed platform job identity |
 | `apps_policy` | `{objects: [], checks: []}`; optional private RBAC objects and assertions for the fixed Apps job identity |
+| `apps_default_secret_create` | `false`; permit an explicit create-only Secret rule in `default` alongside named reads |
 | `egress` | Empty and required: list of exact `{address: IPv4literal, ports: [TCP integers]}` mappings |
 
 The four manager/job namespaces and both acceptance names must all be distinct,
@@ -261,6 +262,17 @@ manager, acceptance or system namespaces. `default` permits only get on explicit
 named Secrets; cluster scope permits only get on explicitly named Namespaces.
 Other namespaces must already exist and be Active; the role does not create or
 claim them.
+
+For an approved installer compatibility requirement, set
+`rke2_gitlab_deployment_runner_apps_default_secret_create: true` and declare a
+second rule on the existing `default` Role with exactly `apiGroups: ['']`,
+`resources: [secrets]`, and `verbs: [create]`. The first rule remains named Secret
+reads. This opt-in does not grant anything by itself and does not permit updates,
+patches, deletes, listing or unnamed reads. Kubernetes RBAC cannot restrict CREATE
+by name: the resulting job identity can create any new Secret in `default`.
+Require positive CREATE and negative mutation assertions in private policy.
+To revoke this compatibility grant, remove the CREATE rule and disable the opt-in
+together, then converge; merely disabling the flag rejects the old declaration.
 
 Rules reject wildcard groups/resources/verbs/names, collection deletion and
 privilege-management verbs. Only get/list/watch/create/update/patch/delete are

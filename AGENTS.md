@@ -333,6 +333,11 @@
   complete per-server phase evidence; post-check must report zero changes. See
   [Deployment Runners](roles/rke2_gitlab_deployment_runners/README.md).
 
+- Private Apps policy permits named Secret reads in `default`; the explicit
+  `apps_default_secret_create` opt-in additionally accepts only a separate
+  Secret CREATE rule. Keep the default false, reject mutation/listing there,
+  and document that CREATE cannot be restricted to particular Secret names.
+
 - Deployment Runner live HelmChart smoke normalizes only helm-controller `0.17.1`
   defaults (`driver: secret`, `failurePolicy: reinstall`, omitted boolean
   `createNamespace: false`). Keep strict types, complete remaining-spec comparison,

@@ -56,9 +56,20 @@ def seed_namespaces(fixture):
     return state
 
 
-def test_apps_policy_converges_and_smoke_checks_real_bound_identity(harness):
+@pytest.mark.parametrize('create_default', [False, True])
+def test_apps_policy_converges_and_smoke_checks_real_bound_identity(harness, create_default):
     root, fixture, config, run = harness
     selected = policy()
+    config[PREFIX + 'apps_default_secret_create'] = create_default
+    if create_default:
+        selected['objects'][2]['rules'].append({'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create']})
+    selected['checks'] += [
+        {'verb': 'create', 'resource': 'secrets', 'namespace': 'default', 'allowed': create_default},
+        {'verb': 'update', 'resource': 'secrets/example-key', 'namespace': 'default', 'allowed': False},
+        {'verb': 'patch', 'resource': 'secrets/example-key', 'namespace': 'default', 'allowed': False},
+        {'verb': 'delete', 'resource': 'secrets/example-key', 'namespace': 'default', 'allowed': False},
+        {'verb': 'list', 'resource': 'secrets', 'namespace': 'default', 'allowed': False},
+    ]
     config[POLICY] = selected
     before = seed_namespaces(fixture)
     before['secret/default/example-key'] = {'apiVersion': 'v1', 'kind': 'Secret',
@@ -121,6 +132,7 @@ def test_apps_policy_rejects_invalid_scope_and_identity_before_io(harness, comma
     role = root / 'roles' / ROLE
     defaults = yaml.safe_load((role / 'defaults/main.yml').read_text())
     assert defaults[POLICY] == {'objects': [], 'checks': []}
+    assert defaults[PREFIX + 'apps_default_secret_create'] is False
     dr = {name.removeprefix(PREFIX): value for name, value in (defaults | config).items() if name.startswith(PREFIX)}
     selected = policy()
     schema = 'Validate Apps policy schema'
@@ -176,6 +188,34 @@ def test_apps_policy_rejects_invalid_scope_and_identity_before_io(harness, comma
     playbook.write_text(yaml.safe_dump([{'hosts': 'rke2_servers', 'gather_facts': False, 'tasks': tasks}]))
     result = command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', playbook], timeout=90).assert_success()
     assert 'synthetic-sensitive-marker' not in result.stdout + result.stderr
+    assert not (fixture / 'calls.jsonl').exists()
+
+
+def test_default_secret_create_requires_boolean_opt_in_and_exact_rule(harness, command_runner):
+    root, fixture, config, _ = harness
+    role = root / 'roles' / ROLE
+    defaults = yaml.safe_load((role / 'defaults/main.yml').read_text())
+    dr = {name.removeprefix(PREFIX): value for name, value in (defaults | config).items() if name.startswith(PREFIX)}
+    create_rule = {'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create']}
+    cases = [(False, create_rule, 'Validate Apps Role and ClusterRole scope')]
+    cases += [(flag, create_rule, 'Validate Apps policy schema') for flag in ('true', 1, None)]
+    cases += [(True, create_rule | change, 'Validate Apps Role and ClusterRole scope') for change in (
+        {'verbs': ['create', 'update']}, {'verbs': ['patch']}, {'verbs': ['delete']},
+        {'verbs': ['list']}, {'verbs': ['watch']}, {'resources': ['configmaps']},
+        {'resourceNames': ['example-key']}, {'apiGroups': ['other']})]
+    tasks = []
+    for index, (enabled, rule, failed_task) in enumerate(cases):
+        selected = policy()
+        selected['objects'][2]['rules'].append(rule)
+        tasks.append({'name': f'Reject unsafe default create rule {index}', 'block': [
+            {'ansible.builtin.include_tasks': str(role / 'tasks/validate_apps_policy.yml'),
+             'vars': {'_dr': dr | {'apps_policy': selected, 'apps_default_secret_create': enabled},
+                      '_dr_instances': config[ROLE]}},
+            {'ansible.builtin.fail': {'msg': 'Unexpected default create rule acceptance'}},
+        ], 'rescue': [{'ansible.builtin.assert': {'that': 'ansible_failed_task.name == ' + json.dumps(failed_task)}}]})
+    playbook = root / 'default-secret-create-validation.yml'
+    playbook.write_text(yaml.safe_dump([{'hosts': 'rke2_servers', 'gather_facts': False, 'tasks': tasks}]))
+    command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', playbook], timeout=90).assert_success()
     assert not (fixture / 'calls.jsonl').exists()
 
 

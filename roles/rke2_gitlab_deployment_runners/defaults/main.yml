@@ -24,4 +24,5 @@ rke2_gitlab_deployment_runner_platform_policy:
 rke2_gitlab_deployment_runner_apps_policy:
   objects: []
   checks: []
+rke2_gitlab_deployment_runner_apps_default_secret_create: false
 rke2_gitlab_deployment_runner_egress: []
