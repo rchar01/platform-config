@@ -19,11 +19,10 @@
     that:
       - >-
         not _dr_metadata or
-        (_dr_metadata.get('labels', {}).get('app.kubernetes.io/managed-by') == 'platform-config'
-         and _dr_metadata.get('labels', {}).get('app.kubernetes.io/part-of') == 'rke2-gitlab-deployment-runners'
-         and _dr_metadata.get('labels', {}).get('app.kubernetes.io/component') == item.item.metadata.labels['app.kubernetes.io/component'])
+         (_dr_metadata.get('labels', {}) | combine(item.item.metadata.labels)) == _dr_metadata.get('labels', {})
       - not _dr_metadata.get('deletionTimestamp')
       - not _dr_metadata.get('ownerReferences')
+      - not _dr_metadata.get('annotations', {}).get('meta.helm.sh/release-name')
       - not _deployment_runner_smoke or _dr_metadata | length > 0
   loop: "{{ _dr_ownership.results }}"
   loop_control:

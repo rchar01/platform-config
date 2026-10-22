@@ -1,23 +1,24 @@
 ---
-- name: Validate typed platform policy and authorization assertions
+- name: Validate typed deployment policy and authorization assertions
   vars:
+    _dr_policy: "{{ _dr_policy_value | default(_dr.platform_policy) }}"
     _dr_policy_identifier: '[a-z](?:[a-z0-9-]*[a-z0-9])?'
     _dr_policy_label: '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
     _dr_policy_group: '{{ _dr_policy_label }}(?:\.{{ _dr_policy_label }})*'
     # Named authorizer APIs can use slash-delimited names and literal stars.
     _dr_policy_name: '[A-Za-z0-9*][A-Za-z0-9._:/*-]*'
   block:
-    - name: Validate platform policy schema
+    - name: Validate deployment policy schema
       ansible.builtin.assert:
         that:
-          - _dr.platform_policy is mapping
-          - _dr.platform_policy.keys() | sort == ['checks', 'rules']
-          - _dr.platform_policy.rules | type_debug == 'list'
-          - _dr.platform_policy.checks | type_debug == 'list'
-          - (_dr.platform_policy.rules | length > 0) == (_dr.platform_policy.checks | length > 0)
-        fail_msg: Platform policy requires exactly rules and checks lists, either both empty or both nonempty.
+          - _dr_policy is mapping
+          - _dr_policy.keys() | sort == ['checks', 'rules']
+          - _dr_policy.rules | type_debug == 'list'
+          - _dr_policy.checks | type_debug == 'list'
+          - (_dr_policy.rules | length > 0) == (_dr_policy.checks | length > 0)
+        fail_msg: Deployment policy requires exactly rules and checks lists, either both empty or both nonempty.
 
-    - name: Validate platform resource PolicyRules
+    - name: Validate deployment resource PolicyRules
       ansible.builtin.assert:
         that:
           - item is mapping
@@ -43,9 +44,9 @@
             item.resourceNames is not defined or 'create' not in item.verbs or
             item.resources | reject('search', '/') | list | length == 0
         fail_msg: Require explicit resource PolicyRules without wildcard groups/resources/verbs, bind, escalate or extra fields.
-      loop: "{{ _dr.platform_policy.rules }}"
+      loop: "{{ _dr_policy.rules }}"
 
-    - name: Validate platform authorization check schema
+    - name: Validate deployment authorization check schema
       ansible.builtin.assert:
         that:
           - item is mapping
@@ -61,26 +62,26 @@
             item.subresource is not defined or
             (item.subresource is string and item.subresource is match('^' ~ _dr_policy_identifier ~ '\Z'))
         fail_msg: Checks require verb, resource TYPE[.GROUP][/NAME], namespace, boolean allowed and optional explicit subresource only.
-      loop: "{{ _dr.platform_policy.checks }}"
+      loop: "{{ _dr_policy.checks }}"
 
-    - name: Require unambiguous platform policy assertions
+    - name: Require unambiguous deployment policy assertions
       vars:
         _dr_policy_queries: >-
           {%- set queries = [] -%}
-          {%- for check in _dr.platform_policy.checks -%}
+          {%- for check in _dr_policy.checks -%}
           {%- set ignored = queries.append([check.verb, check.resource, check.namespace,
                                             check.subresource | default('')] | join('|')) -%}
           {%- endfor -%}
           {{ queries }}
       ansible.builtin.assert:
         that: _dr_policy_queries | unique(case_sensitive=true) | length == _dr_policy_queries | length
-        fail_msg: Each platform policy query must have exactly one expected result.
+        fail_msg: Each deployment policy query must have exactly one expected result.
 
-    - name: Require positive and negative platform policy assertions
+    - name: Require positive and negative deployment policy assertions
       ansible.builtin.assert:
         that:
           - >-
-            _dr.platform_policy.rules | length == 0 or
-            (_dr.platform_policy.checks | selectattr('allowed', 'equalto', true) | list | length > 0
-             and _dr.platform_policy.checks | selectattr('allowed', 'equalto', false) | list | length > 0)
-        fail_msg: A configured platform policy requires at least one allow and one deny assertion.
+            _dr_policy.rules | length == 0 or
+            (_dr_policy.checks | selectattr('allowed', 'equalto', true) | list | length > 0
+             and _dr_policy.checks | selectattr('allowed', 'equalto', false) | list | length > 0)
+        fail_msg: A configured deployment policy requires at least one allow and one deny assertion.

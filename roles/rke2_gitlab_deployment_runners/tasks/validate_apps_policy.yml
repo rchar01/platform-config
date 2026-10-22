@@ -1,0 +1,111 @@
+---
+- name: Validate declared Apps policy objects and bound job identity
+  vars:
+    _dr_apps_label: '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    _dr_apps_name: '[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?'
+    _dr_apps_instance: "{{ _dr_instances | selectattr('profile', 'equalto', 'apps') | first }}"
+    _dr_apps_protected_namespaces: >-
+      {{ (_dr_instances | map(attribute='manager_namespace') | list)
+         + (_dr_instances | map(attribute='job_namespace') | list)
+         + [_dr.acceptance_namespace, _dr.platform_acceptance_namespace, 'gitlab-runner'] }}
+  # A malformed input could accidentally include a Secret. Reject it without
+  # exposing the submitted object in an assertion/loop result.
+  no_log: true
+  block:
+    - name: Validate Apps policy schema
+      ansible.builtin.assert:
+        that:
+          - _dr.apps_policy is mapping
+          - _dr.apps_policy.keys() | sort == ['checks', 'objects']
+          - _dr.apps_policy.objects | type_debug == 'list'
+          - _dr.apps_policy.checks | type_debug == 'list'
+          - (_dr.apps_policy.objects | length > 0) == (_dr.apps_policy.checks | length > 0)
+        fail_msg: Apps policy requires objects and checks, both empty or both configured.
+
+    - name: Validate Apps policy object identity and ownership schema
+      ansible.builtin.assert:
+        that:
+          - item is mapping
+          - "['apiVersion', 'kind', 'metadata'] | difference(item.keys()) | length == 0"
+          - item.apiVersion == 'rbac.authorization.k8s.io/v1'
+          - item.kind in ['Role', 'RoleBinding', 'ClusterRole', 'ClusterRoleBinding']
+          - item.keys() | sort == (['apiVersion', 'kind', 'metadata', 'rules'] if item.kind in ['Role', 'ClusterRole'] else ['apiVersion', 'kind', 'metadata', 'roleRef', 'subjects'])
+          - item.metadata is mapping
+          - item.metadata.keys() | sort == (['labels', 'name', 'namespace'] if item.kind in ['Role', 'RoleBinding'] else ['labels', 'name'])
+          - item.metadata.name is string and item.metadata.name is match('^' ~ _dr_apps_name ~ '\Z')
+          - item.metadata.labels is mapping
+          - item.metadata.labels.keys() | sort == ['app.kubernetes.io/managed-by', 'app.kubernetes.io/part-of']
+          - item.metadata.labels.values() | select('string') | list | length == 2
+          - item.metadata.labels.values() | reject('match', '^' ~ _dr_apps_label ~ '\Z') | list | length == 0
+          - item.metadata.labels['app.kubernetes.io/managed-by'] != 'Helm'
+          - >-
+            item.kind not in ['Role', 'RoleBinding'] or
+            (item.metadata.namespace is string and item.metadata.namespace is match('^' ~ _dr_apps_label ~ '\Z')
+             and not item.metadata.namespace.startswith('kube-')
+             and item.metadata.namespace not in _dr_apps_protected_namespaces)
+        fail_msg: Apps policy accepts explicit inventory-owned RBAC outside executor/acceptance/system namespaces only.
+      loop: "{{ _dr.apps_policy.objects }}"
+
+    - name: Validate Apps Role and ClusterRole scope
+      ansible.builtin.assert:
+        that:
+          - item.rules | type_debug == 'list' and item.rules | length > 0
+          - >-
+            item.kind != 'ClusterRole' or
+            (item.rules | length == 1 and item.rules[0].keys() | sort == ['apiGroups', 'resourceNames', 'resources', 'verbs']
+             and item.rules[0].apiGroups == [''] and item.rules[0].resources == ['namespaces']
+             and item.rules[0].verbs == ['get'])
+          - >-
+            item.metadata.namespace | default('') != 'default' or
+            (item.rules | length == 1 and item.rules[0].keys() | sort == ['apiGroups', 'resourceNames', 'resources', 'verbs']
+             and item.rules[0].apiGroups == [''] and item.rules[0].resources == ['secrets']
+             and item.rules[0].verbs == ['get'])
+        fail_msg: Cluster scope is named namespace reads; default scope is named Secret reads only.
+      loop: "{{ _dr.apps_policy.objects | selectattr('kind', 'in', ['Role', 'ClusterRole']) | list }}"
+
+    - name: Validate Apps policy rule and query types
+      ansible.builtin.import_tasks: validate_policy.yml
+      vars:
+        _dr_policy_value:
+          rules: "{{ _dr.apps_policy.objects | selectattr('rules', 'defined') | map(attribute='rules') | list | flatten(levels=1) }}"
+          checks: "{{ _dr.apps_policy.checks }}"
+
+    - name: Restrict Apps resource verbs and literal names
+      ansible.builtin.assert:
+        that:
+          - item.verbs | difference(['get', 'list', 'watch', 'create', 'update', 'patch', 'delete']) | length == 0
+          - item.resourceNames | default([]) | select('search', '\*') | list | length == 0
+        fail_msg: Apps policy forbids wildcard names, collection deletion and privilege-management verbs.
+      loop: "{{ _dr.apps_policy.objects | selectattr('rules', 'defined') | map(attribute='rules') | list | flatten(levels=1) }}"
+
+    - name: Require every binding to target only the fixed Apps job
+      ansible.builtin.assert:
+        that:
+          - item.subjects == [{'kind':'ServiceAccount', 'name':'rke2-gitlab-apps-job', 'namespace':_dr_apps_instance.job_namespace}]
+          - item.roleRef is mapping
+          - item.roleRef.keys() | sort == ['apiGroup', 'kind', 'name']
+          - item.roleRef.apiGroup == 'rbac.authorization.k8s.io'
+          - item.roleRef.kind == ('Role' if item.kind == 'RoleBinding' else 'ClusterRole')
+          - item.roleRef.name is string and item.roleRef.name is match('^' ~ _dr_apps_name ~ '\Z')
+        fail_msg: Apps policy may bind only its declared roles to the existing Apps job identity.
+      loop: "{{ _dr.apps_policy.objects | selectattr('kind', 'in', ['RoleBinding', 'ClusterRoleBinding']) | list }}"
+
+    - name: Require one matching binding per declared Apps role
+      vars:
+        _dr_apps_roles: >-
+          {%- set result = [] -%}
+          {%- for object in _dr.apps_policy.objects if object.kind in ['Role', 'ClusterRole'] -%}
+          {%- set ignored = result.append([object.kind, object.metadata.namespace | default(''), object.metadata.name] | join('|')) -%}
+          {%- endfor -%}
+          {{ result }}
+        _dr_apps_references: >-
+          {%- set result = [] -%}
+          {%- for object in _dr.apps_policy.objects if object.kind in ['RoleBinding', 'ClusterRoleBinding'] -%}
+          {%- set ignored = result.append([object.roleRef.kind, object.metadata.namespace | default(''), object.roleRef.name] | join('|')) -%}
+          {%- endfor -%}
+          {{ result }}
+      ansible.builtin.assert:
+        that:
+          - _dr_apps_roles | sort == _dr_apps_references | sort
+          - _dr_apps_roles | unique(case_sensitive=true) | length == _dr_apps_roles | length
+        fail_msg: Every Apps role requires exactly one matching binding; external role references are forbidden.

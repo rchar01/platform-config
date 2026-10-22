@@ -37,11 +37,11 @@
     that:
       - >-
         not _dr_current or
-        (_dr_current.metadata.labels.get('app.kubernetes.io/managed-by') == 'platform-config'
-         and _dr_current.metadata.labels.get('app.kubernetes.io/part-of') == 'rke2-gitlab-deployment-runners'
-         and _dr_current.metadata.labels.get('app.kubernetes.io/component') == _dr_desired.metadata.labels['app.kubernetes.io/component'])
+         (_dr_current.get('metadata', {}).get('labels', {}) | combine(_dr_desired.metadata.labels))
+         == _dr_current.get('metadata', {}).get('labels', {})
       - not _dr_current.get('metadata', {}).get('deletionTimestamp')
       - not _dr_current.get('metadata', {}).get('ownerReferences')
+      - not _dr_current.get('metadata', {}).get('annotations', {}).get('meta.helm.sh/release-name')
   no_log: true
 
 - name: Report predicted deployment Runner reconciliation

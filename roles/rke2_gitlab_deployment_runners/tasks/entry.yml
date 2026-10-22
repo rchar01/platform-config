@@ -40,6 +40,22 @@
         _dr_objects: "{{ lookup('ansible.builtin.template', 'resources.yaml.j2') | from_yaml_all | list }}"
       when: inventory_hostname == _dr_leader
 
+    - name: Require unique managed resource identities
+      vars:
+        _dr_object_ids: >-
+          {%- set result = [] -%}
+          {%- for object in _dr_objects -%}
+          {%- set ignored = result.append([object.kind, object.metadata.namespace | default(''), object.metadata.name] | join('|')) -%}
+          {%- endfor -%}
+          {{ result }}
+      ansible.builtin.assert:
+        that: _dr_object_ids | unique(case_sensitive=true) | length == _dr_object_ids | length
+      when: inventory_hostname == _dr_leader
+
+    - name: Require pre-provisioned Apps policy namespaces
+      ansible.builtin.import_tasks: apps_namespaces.yml
+      when: inventory_hostname == _dr_leader
+
     - name: Guard all live ownership before any write
       ansible.builtin.import_tasks: ownership.yml
       when: inventory_hostname == _dr_leader

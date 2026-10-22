@@ -172,6 +172,8 @@ if 'get' in args and 'auth' not in args:
                  and data['runner-registration-token'] == ''
                  and len(data['runner-token']) <= 684)
         print('token:' + data['runner-token'] if valid else 'invalid', end='')
+    elif '-o=jsonpath={.status.phase}' in args:
+        print(result.get('status', {}).get('phase', ''), end='')
     else:
         print(json.dumps(result['metadata'] if '-o=jsonpath={.metadata}' in args else result))
 elif '--dry-run=server' in args:
@@ -194,6 +196,8 @@ elif '--dry-run=server' in args:
 elif ('create' in args or 'replace' in args) and 'auth' not in args:
     obj = json.load(sys.stdin)
     k = key(obj['kind'], obj['metadata']['name'], obj['metadata'].get('namespace', ''))
+    if 'replace' in args and (root / 'replace-conflict').exists():
+        sys.exit(1)
     if 'create' in args and k in state:
         sys.exit(1)
     if 'replace' in args and (k not in state or obj['metadata']['resourceVersion'] != state[k]['metadata']['resourceVersion']):
@@ -205,6 +209,9 @@ elif 'auth' in args:
     verb, resource = args[pos + 1:pos + 3]
     raw, _, name = resource.partition('/')
     resource, _, group = raw.partition('.')
+    subresource = next((a.split('=', 1)[1] for a in args if a.startswith('--subresource=')), '')
+    if subresource:
+        resource += '/' + subresource
     identity = next(a.removeprefix('--as=') for a in args if a.startswith('--as='))
     _, _, identity_ns, sa = identity.split(':')
     ns = option('-n')
@@ -226,6 +233,9 @@ elif 'auth' in args:
                 allowed = True
     if (root / 'leak-auth').exists():
         allowed = True
+    if ((root / 'apps-auth-fail').exists() and sa == 'rke2-gitlab-apps-job'
+            and resource == 'secrets' and name == 'example-key' and ns == 'default'):
+        allowed = False
     print('yes' if allowed else 'no')
     sys.exit(0 if allowed else 1)
 elif 'rollout' in args:

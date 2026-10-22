@@ -219,3 +219,7 @@ apiVersion: helm.cattle.io/v1
 kind: HelmChart
 {{ metadata(release, 'kube-system', runner.profile) }}
 {% endfor %}
+{% for object in _dr.apps_policy.objects %}
+---
+{{ object | to_nice_yaml }}
+{% endfor %}

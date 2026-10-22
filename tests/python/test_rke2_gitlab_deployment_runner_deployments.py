@@ -109,7 +109,7 @@ def test_platform_policy_render_and_reversible_reconcile(harness, command_runner
             }, 'vars': {'_dr': dr, '_dr_instances': config[ROLE], '_dr_job_images': image_allowlists(dr)}})
 
     # Render the production command expression, including baseline argv and the
-    # optional flag. The shared API double does not implement subresource RBAC.
+    # optional flag, independently of the API double's small RBAC evaluator.
     argv_probes = [probe('apps', False, 'create', 'pods', 'apps-jobs', True),
                    probe('platform', False, 'create', 'namespaces', '', False)] + [
         check | {'identity_namespace': 'platform-jobs', 'account': PLATFORM_JOB}
@@ -308,11 +308,11 @@ def test_empty_rbac_rules_native_round_trip_comparisons(harness, command_runner)
 def test_platform_policy_schema_rejects_malformed_data_before_io(harness, command_runner):
     root, fixture, config, run = harness
     role = root / 'roles' / ROLE
-    schema_task = 'Validate platform policy schema'
-    rule_task = 'Validate platform resource PolicyRules'
-    check_task = 'Validate platform authorization check schema'
-    query_task = 'Require unambiguous platform policy assertions'
-    pair_task = 'Require positive and negative platform policy assertions'
+    schema_task = 'Validate deployment policy schema'
+    rule_task = 'Validate deployment resource PolicyRules'
+    check_task = 'Validate deployment authorization check schema'
+    query_task = 'Require unambiguous deployment policy assertions'
+    pair_task = 'Require positive and negative deployment policy assertions'
     cases = [(value, schema_task) for value in (None, False, 0, '', [], {}, {'rules': []}, {'checks': []},
                                                EMPTY_POLICY | {'subjects': []})]
     for field in ('rules', 'checks'):

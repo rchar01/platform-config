@@ -60,3 +60,7 @@
 {% for check in _dr.platform_policy.checks %}
 {{ probe(platform.job_namespace, 'rke2-gitlab-platform-job', check.verb, check.resource, check.namespace, check.allowed, check.subresource | default(none)) }}
 {% endfor %}
+{% set apps = _dr_instances | selectattr('profile', 'equalto', 'apps') | first %}
+{% for check in _dr.apps_policy.checks %}
+{{ probe(apps.job_namespace, 'rke2-gitlab-apps-job', check.verb, check.resource, check.namespace, check.allowed, check.subresource | default(none)) }}
+{% endfor %}

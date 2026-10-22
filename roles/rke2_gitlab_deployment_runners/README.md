@@ -73,6 +73,7 @@ All common settings below use the prefix **`rke2_gitlab_deployment_runner_`**:
 | `acceptance_namespace` | Empty and required: apps ConfigMap acceptance namespace |
 | `platform_acceptance_namespace` | Empty and required: platform's CI-created canary Namespace name |
 | `platform_policy` | `{rules: [], checks: []}`; private resource PolicyRules and effective-authorization assertions for the fixed platform job identity |
+| `apps_policy` | `{objects: [], checks: []}`; optional private RBAC objects and assertions for the fixed Apps job identity |
 | `egress` | Empty and required: list of exact `{address: IPv4literal, ports: [TCP integers]}` mappings |
 
 The four manager/job namespaces and both acceptance names must all be distinct,
@@ -204,8 +205,9 @@ job capabilities are dropped, privileged execution and privilege escalation are
 disabled, and required affinity excludes control-plane nodes. Concurrency is one;
 manager and build/helper resource bounds follow the legacy role.
 
-- **Apps jobs:** ConfigMap `create` in `acceptance_namespace`; `get`, `patch` and
-  `delete` only on `runner-acceptance` there. No general deployment permissions.
+- **Apps jobs by default:** ConfigMap `create` in `acceptance_namespace`; `get`,
+  `patch` and `delete` only on `runner-acceptance` there. The optional private Apps
+  policy adds reviewed deployment rights without changing the Runner identity.
 - **Platform jobs by default:** Namespace `create`; `get` and `delete` only on
   `platform_acceptance_namespace`. CRD `create`; `get`, `patch` and `delete` only
   on `runnerchecks.acceptance.platform.example`. No Namespace patch/update,
@@ -230,6 +232,55 @@ The default grants do not permit NetworkPolicy mutation. A custom platform polic
 can permit it, including in executor namespaces; the manager can also exercise
 its job identity. NetworkPolicy ownership and container admission do not bound
 the effective authority of a trusted bootstrap job.
+
+### Private Apps Policy
+
+Select existing private declarations through
+`rke2_gitlab_deployment_runner_apps_policy`, for example:
+
+```yaml
+rke2_gitlab_deployment_runner_apps_policy:
+  objects: "{{ lookup('ansible.builtin.file', inventory_dir ~ '/files/apps-rbac.yml') | from_yaml_all | list }}"
+  checks: "{{ lookup('ansible.builtin.file', inventory_dir ~ '/files/apps-checks.json') | from_json }}"
+```
+
+Both lists are empty by default; the original acceptance contract is preserved.
+Configured inputs require both objects and checks, with positive and negative
+assertions using the same query schema as the Platform policy. All checks bind to
+`rke2-gitlab-apps-job` in the declared Apps job namespace, with inherited
+ServiceAccount/authenticated groups. They run in the existing convergence smoke
+phase; the existing zero-change post-check includes the declared RBAC.
+
+Objects are only `rbac.authorization.k8s.io/v1` Roles, RoleBindings, ClusterRoles
+and ClusterRoleBindings. Metadata contains `name`, `labels`, and `namespace` for
+namespaced kinds. Ownership labels are exactly `app.kubernetes.io/managed-by`
+and `app.kubernetes.io/part-of`, with explicit lowercase DNS-label values; Helm
+ownership is forbidden. Keep those labels stable when moving an existing
+inventory-owned policy into convergence. Namespaced roles cannot target executor,
+manager, acceptance or system namespaces. `default` permits only get on explicitly
+named Secrets; cluster scope permits only get on explicitly named Namespaces.
+Other namespaces must already exist and be Active; the role does not create or
+claim them.
+
+Rules reject wildcard groups/resources/verbs/names, collection deletion and
+privilege-management verbs. Only get/list/watch/create/update/patch/delete are
+allowed. Bindings must reference a role in the declaration, with exactly one
+binding per role, and target only the fixed Apps job ServiceAccount. Duplicate
+resource identities, including collisions with normal Runner objects, fail
+before writes. Kubernetes anti-escalation and binding checks remain enabled.
+
+Declared objects retain their private ownership labels. The ordinary pre-write
+and resource-version-bound guards require those exact labels, reject Helm/foreign
+ownership and preserve unrelated metadata/UIDs. An unchanged policy already
+applied by an administrator is therefore reusable without relabeling. A policy
+with foreign ownership requires separate review, not automatic adoption.
+
+Convergence never generates, reads or rotates application key Secrets. Named
+Secret authorization checks do not require those Secrets to exist. Key bootstrap
+and application readiness remain separate operations. An empty list or removing
+an object does **not** prune/revoke previously applied Apps grants; review explicit
+revocation separately. Effective manager authority includes its job identity, so
+review all projects allowed to use the Apps Runner.
 
 ### Private Platform Policy
 

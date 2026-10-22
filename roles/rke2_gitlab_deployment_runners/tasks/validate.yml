@@ -99,6 +99,9 @@
 - name: Validate platform deployment policy
   ansible.builtin.import_tasks: validate_policy.yml
 
+- name: Validate optional Apps deployment policy
+  ansible.builtin.import_tasks: validate_apps_policy.yml
+
 - name: Validate pinned chart images and required egress
   ansible.builtin.assert:
     that:
