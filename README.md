@@ -107,6 +107,9 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
 
 ### RKE2
 
+- **Scheduling labels:** RKE2 smoke checks inventory-declared `rke2_extra_config.node-label`
+  entries against live Node labels, allowing unrelated labels and reporting missing
+  or incorrect values without changing nodes.
 - **CNI convergence guard:** [read-only all-server inspection](docs/rke2-operations.md#cni-convergence-guard)
   rejects installed CNI changes before RKE2 base roles, including in check mode.
   The default remains Calico; a CNI migration requires a separate qualified workflow.

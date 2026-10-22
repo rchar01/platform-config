@@ -1,0 +1,28 @@
+---
+- name: Read Kubernetes Node labels
+  ansible.builtin.command:
+    argv:
+      - "{{ rke2_smoke_kubectl }}"
+      - --kubeconfig
+      - "{{ rke2_smoke_kubeconfig }}"
+      - get
+      - node
+      - "{{ hostvars[rke2_smoke_label_host].rke2_node_name | default(rke2_smoke_label_host) }}"
+      - -o=json
+  register: rke2_smoke_label_node
+  check_mode: false
+  changed_when: false
+
+- name: Require inventory-declared Node labels
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - "'=' in item"
+      - rke2_smoke_actual_labels.get(item.split('=', 1)[0]) == item.split('=', 1)[1]
+    fail_msg: >-
+      Node {{ hostvars[rke2_smoke_label_host].rke2_node_name | default(rke2_smoke_label_host) }}
+      requires {{ item }}; observed value:
+      {{ rke2_smoke_actual_labels.get(item.split('=', 1)[0], '<missing>') }}.
+  vars:
+    rke2_smoke_actual_labels: "{{ (rke2_smoke_label_node.stdout | from_json).metadata.get('labels', {}) }}"
+  loop: "{{ rke2_smoke_node_labels }}"

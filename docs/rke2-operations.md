@@ -40,6 +40,12 @@ or arbitrary Ansible arguments. CI generates the controller-variable file for
 strict per-host SSH identities and clears password-based SSH and become values
 without disabling inventory-authorized passwordless privilege escalation.
 
+RKE2 smoke verifies each node's inventory-declared `rke2_extra_config.node-label`
+entries against live Kubernetes Node labels, allowing unrelated labels. Missing
+or incorrect values fail the read-only check; nodes without declared labels are
+skipped. RKE2's `node-label` setting applies at registration: label existing Node
+objects separately with `kubectl`; smoke does not repair them or restart services.
+
 Each mutating RKE2 bootstrap/convergence route performs exactly one live base
 apply and one live apply for each enabled add-on. After all smoke suites pass, it runs the base, kube-vip,
 and both GitLab Runner playbooks with `--check --diff`. Every applicable post-check

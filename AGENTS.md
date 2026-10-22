@@ -176,6 +176,10 @@
 
 ## RKE2 Runner Boundary
 
+- RKE2 smoke reads each inventory node's declared `rke2_extra_config.node-label`
+  entries and requires matching live labels, allowing unrelated labels. Keep this
+  check read-only and active in check mode; do not repair labels or restart nodes.
+
 - Shared `rke2.yml` checks run server then worker plays with within-play host
   parallelism bounded by Ansible forks; keep linear strategy and fatal errors.
   Apply keeps control-plane nodes serial and workers at inventory-owned
