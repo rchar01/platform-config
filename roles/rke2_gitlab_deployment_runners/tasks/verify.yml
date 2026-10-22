@@ -51,16 +51,10 @@
 
 - name: Inspect effective manager and job authorization including inherited groups
   ansible.builtin.command:
-    argv: >-
-      {{ _dr_kubectl + ['auth', 'can-i', item.verb, item.resource,
-         '--as=system:serviceaccount:' ~ item.identity_namespace ~ ':' ~ item.account,
-         '--as-group=system:serviceaccounts', '--as-group=system:serviceaccounts:' ~ item.identity_namespace,
-         '--as-group=system:authenticated'] + (['-n', item.namespace] if item.namespace else [])
-         + (['--subresource=' ~ item.subresource] if item.subresource is defined else []) }}
-  loop: "{{ _dr_probes }}"
-  loop_control:
-    label: "{{ item.account }}:{{ item.verb }}:{{ item.resource }}:{{ item.namespace }}"
-  register: _dr_auth
+    argv:
+      - "{{ ansible_facts.discovered_interpreter_python | default(ansible_python_interpreter | default('/usr/bin/python3')) }}"
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/authorization-probes.py') }}"
+    stdin: "{{ {'kubectl': _dr_kubectl, 'probes': _dr_probes} | to_json }}"
   check_mode: false
   changed_when: false
-  failed_when: _dr_auth.rc not in [0, 1] or _dr_auth.stdout | trim != ('yes' if item.allowed else 'no')

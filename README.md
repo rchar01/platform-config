@@ -154,6 +154,8 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   accompany the existing per-host summary.
   [Execution batches](docs/rke2-operations.md#execution-batches) parallelize check-mode
   hosts and permit inventory-selected worker pairs; worker apply defaults to one.
+  [Transport and authorization batching](docs/rke2-operations.md#transport-and-authorization-batching)
+  reduce repeated SSH/Ansible overhead while preserving native authorization checks.
   [RPM metadata-signature checking](docs/rke2-operations.md#rpm-repository-trust)
   defaults on; any explicit private boolean exception retains package signatures,
   key pins, and HTTPS.

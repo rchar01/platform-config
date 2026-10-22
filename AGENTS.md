@@ -199,6 +199,15 @@
   compact stdout and restricted report publication; never persist raw task
   results, diffs or credentials in summaries. See [Progress and Timings](docs/rke2-operations.md#rke2-progress-and-timings).
 
+- Deployment Runner smoke batches the complete authorization matrix in one
+  target-side invocation but keeps native `kubectl auth can-i` probes sequential,
+  with exact identities/groups, namespace/subresource, API timeout and existing
+  rc/stdout acceptance. Validate all probes before I/O, bound/reap each child,
+  reject incomplete execution and suppress native output in errors. No installed
+  helper, persistent results, reduced coverage or concurrency/batch-size change.
+  SSH reuse/custody belongs to `platform-ci`; keep phase evidence and zero-change
+  gates. See [Authorization Verification](roles/rke2_gitlab_deployment_runners/README.md#batched-authorization-verification).
+
 - Ordinary RKE2 convergence has a task-only, read-only all-server CNI guard,
   active in check mode and before base-role dependencies in `rke2.yml`.
   Preserve the Calico default, namespaced defaults and inventory precedence.

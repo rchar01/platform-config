@@ -16,6 +16,27 @@ and service allowlists. The fixed policies below close that admission gap. See u
 [Kubernetes image checks](https://gitlab.com/gitlab-org/gitlab-runner/-/blob/v18.11.3/executors/kubernetes/kubernetes.go)
 and [allowlist exemptions](https://gitlab.com/gitlab-org/gitlab-runner/-/blob/v18.11.3/common/allowed_images.go).
 
+## Batched Authorization Verification
+
+Smoke renders the complete existing manager/job authorization matrix, including
+private Apps/platform policy assertions, then runs it in one target-side Python
+invocation. The source is passed directly from `files/authorization-probes.py`;
+there is no installed helper or persistent result file. Every probe still invokes
+native `kubectl auth can-i` sequentially, with the same kubeconfig, 30-second API
+timeout, ServiceAccount identity, all three impersonated groups, namespace and
+optional subresource. This removes repeated Ansible transport without increasing
+API concurrency or changing node apply batches.
+
+The complete matrix is validated before any probe. Each native child has a
+35-second process bound. As before, only return codes `0`/`1` and the exact
+expected trimmed `yes`/`no` response are accepted. A mismatch, command error or
+timeout fails the task; it reports a zero-based failed probe index and bounded
+reason instead of native stdout/stderr. Execution stops on the first failure;
+an incomplete matrix cannot succeed. Successful output reports the completed
+probe count. Check-mode smoke runs the same observations without repairing RBAC
+or changing service state. Native authorization requests remain distinct from
+real job execution and live workload qualification.
+
 ## Configuration
 
 Keep real declarations in private inventory and authentication tokens outside

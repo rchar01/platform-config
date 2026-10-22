@@ -1,6 +1,8 @@
 """Synthetic policy contracts; the API double does not qualify live authority."""
 import copy
+import importlib.util
 import json
+import sys
 
 import yaml
 
@@ -108,23 +110,21 @@ def test_platform_policy_render_and_reversible_reconcile(harness, command_runner
                 'dest': str(root / f'{label}-{template}.yml'), 'mode': '0600',
             }, 'vars': {'_dr': dr, '_dr_instances': config[ROLE], '_dr_job_images': image_allowlists(dr)}})
 
-    # Render the production command expression, including baseline argv and the
-    # optional flag, independently of the API double's small RBAC evaluator.
+    # Check production native argv independently of the API double's RBAC evaluator.
     argv_probes = [probe('apps', False, 'create', 'pods', 'apps-jobs', True),
                    probe('platform', False, 'create', 'namespaces', '', False)] + [
         check | {'identity_namespace': 'platform-jobs', 'account': PLATFORM_JOB}
         for check in SUBRESOURCE_POLICY['checks'][-2:]]
     prefix = [str(fixture / 'kubectl'), '--kubeconfig', '/synthetic/kubeconfig', '--request-timeout=30s']
-    tasks += [
-        {'ansible.builtin.set_fact': {'_test_argv': auth_task['ansible.builtin.command']['argv']},
-         'vars': {'_dr_kubectl': prefix}, 'loop': argv_probes, 'register': '_test_argv_results'},
-        {'ansible.builtin.copy': {'dest': str(root / 'argv.json'), 'mode': '0600',
-                                 'content': '{{ _test_argv_results.results | map(attribute="ansible_facts._test_argv") | list | to_json }}'}},
-    ]
     playbook = root / 'policy-render.yml'
     playbook.write_text(yaml.safe_dump([{'hosts': 'rke2_servers', 'gather_facts': False, 'tasks': tasks}]))
     command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', playbook], timeout=60).assert_success()
-    for item, argv in zip(argv_probes, json.loads((root / 'argv.json').read_text()), strict=True):
+    spec = importlib.util.spec_from_file_location('runner_auth', role / 'files/authorization-probes.py')
+    assert spec is not None and spec.loader is not None
+    auth = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(auth)
+    for item in argv_probes:
+        argv = auth.probe_argv(prefix, item)
         assert argv == prefix + [
             'auth', 'can-i', item['verb'], item['resource'],
             '--as=system:serviceaccount:' + item['identity_namespace'] + ':' + item['account'],
@@ -228,15 +228,18 @@ def test_platform_policy_render_and_reversible_reconcile(harness, command_runner
         # Exercise the actual verify command task and all rendered custom probes,
         # with a small baseline sample rather than hundreds of subprocesses.
         playbook.write_text(yaml.safe_dump([{'hosts': 'rke2_servers', 'gather_facts': False,
-                                            'vars': {'_dr_kubectl': [str(fixture / 'kubectl')], '_dr_probes': selected},
+                                            'vars': {'_dr_kubectl': prefix, '_dr_probes': selected,
+                                                     'role_path': str(role),
+                                                     'ansible_python_interpreter': sys.executable},
                                             'tasks': [auth_task]}]))
         command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', playbook, '--check'],
                            environment=environment, timeout=30).assert_success()
         assert state_path.read_bytes() == before
     calls = [json.loads(line) for line in (fixture / 'calls.jsonl').read_text().splitlines()]
     assert sum(call[0] == 'replace' for call in calls) == 2
-    assert sum(call[0] == 'auth' for call in calls) == 2 * (len(sample) + len(EXAMPLE_POLICY['checks']))
-    assert all(call[0] in ('get', 'replace', 'auth') for call in calls)
+    assert sum(call[:3] == prefix[1:] and call[3] == 'auth' for call in calls) == 2 * (
+        len(sample) + len(EXAMPLE_POLICY['checks']))
+    assert all(call[0] in ('get', 'replace') or call[:4] == prefix[1:] + ['auth'] for call in calls)
     assert not list((fixture / 'manifests').iterdir())
 
 

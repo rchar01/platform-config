@@ -130,6 +130,30 @@ one restricted `summary.txt` containing timings and per-host results. No raw
 result payloads or console logs enter that report. See the component's
 [report contract](../../platform-ci/docs/rke2-operations.md#progress-and-reports).
 
+### Transport and Authorization Batching
+
+Compatible `platform-ci` components can reuse job-local SSH connections without
+increasing host apply concurrency. The component owns the key-bound control
+sockets and verified shutdown before credential cleanup; the config launcher
+continues to run each phase and require complete evidence before advancement.
+Pipelining is already enabled in `ansible.cfg` and is separate from SSH reuse.
+See the component's [SSH reuse contract](../../platform-ci/docs/rke2-operations.md#job-local-ssh-reuse).
+
+Deployment Runner smoke also batches the full effective-authorization matrix
+into one target-side invocation. It retains sequential native `kubectl auth can-i`
+calls and every positive/negative assertion, reducing repeated Ansible transport
+rather than API coverage. See [authorization verification](../roles/rke2_gitlab_deployment_runners/README.md#batched-authorization-verification).
+
+Qualify these optimizations first on DEV using reviewed immutable config and CI
+pins in a fresh pipeline. Keep existing node batching and compare no-change
+phase timings, complete per-host results, smoke and zero-change post-checks with
+the baseline. Confirm successful transport cleanup, including a protected failure
+case in the synthetic fixture before the live run. Offline loopback SSH and
+synthetic authorization tests do not establish real Runner/node SSH behavior,
+managed-node reboot handling, live API acceptance or a performance improvement.
+Promote each change only after the DEV evidence is reviewed; no source pin is
+selected automatically by the launcher.
+
 ### Execution Batches
 
 `playbooks/rke2.yml` preserves its task-only all-host admission before base-role
