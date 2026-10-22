@@ -288,6 +288,11 @@ grants remain. An empty Runner instance list still skips reconciliation entirely
 Downgrading managed rules does **not** undo prior administrative actions, remove
 independently created grants or credentials, or prove complete revocation.
 
+Reconciliation and smoke treat absent or `null` live `Role`/`ClusterRole` rules
+as an empty list, matching the native empty-rule round-trip. Desired manifests
+still declare `rules: []`. Nonempty rules, malformed values and other managed
+fields retain exact comparison; ownership and resource-version guards are unchanged.
+
 Treat configured platform jobs and their manager as trusted cluster bootstrap
 actors, independently of the selected build image. The policy owner must review
 effective authority and meaningful allow/deny assertions. Native RBAC escalation

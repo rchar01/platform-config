@@ -214,7 +214,7 @@ def test_platform_policy_render_and_reversible_reconcile(harness, command_runner
         applied = run(tasks_from='reconcile', settings=settings).assert_success()
         assert 'changed=1' in applied.stdout
         assert json.loads(state_path.read_text()) == retained | {
-            DEPLOYMENT_ROLE: retained[DEPLOYMENT_ROLE] | {'rules': objects[label][DEPLOYMENT_ROLE]['rules']}}
+            DEPLOYMENT_ROLE: retained[DEPLOYMENT_ROLE] | {'rules': objects[label][DEPLOYMENT_ROLE]['rules'] or None}}
         before = state_path.read_bytes()
         for check in (False, True):
             replay = run(tasks_from='reconcile', settings=settings, check=check).assert_success()
@@ -238,6 +238,71 @@ def test_platform_policy_render_and_reversible_reconcile(harness, command_runner
     assert sum(call[0] == 'auth' for call in calls) == 2 * (len(sample) + len(EXAMPLE_POLICY['checks']))
     assert all(call[0] in ('get', 'replace', 'auth') for call in calls)
     assert not list((fixture / 'manifests').iterdir())
+
+
+def test_empty_rbac_rules_native_round_trip_comparisons(harness, command_runner):
+    root, fixture, _, _ = harness
+    role = root / 'roles' / ROLE
+    verify = next(task for task in yaml.safe_load((role / 'tasks/verify.yml').read_text())
+                  if task['name'] == 'Require exact policy RBAC account and namespace settings')
+    cases = []
+    for kind in ('Role', 'ClusterRole'):
+        desired = {
+            'apiVersion': 'rbac.authorization.k8s.io/v1', 'kind': kind,
+            'metadata': {'name': 'empty-policy', 'labels': {
+                'app.kubernetes.io/managed-by': 'platform-config',
+                'app.kubernetes.io/part-of': 'rke2-gitlab-deployment-runners',
+                'app.kubernetes.io/component': 'platform',
+            }}, 'rules': [],
+        }
+        if kind == 'Role':
+            desired['metadata']['namespace'] = 'platform-jobs'
+        for observed in ({}, {'rules': None}, {'rules': []}):
+            cases.append((desired, observed, True))
+        for rules in (False, 0, '', {}, [POLICY_RULE]):
+            cases.append((desired, {'rules': rules}, False))
+        configured = desired | {'rules': [POLICY_RULE]}
+        for observed, matches in (({}, False), ({'rules': None}, False), ({'rules': [POLICY_RULE]}, True)):
+            cases.append((configured, observed, matches))
+    # Empty-list normalization is specific to RBAC rules, not other list fields.
+    binding = {key: value for key, value in cases[-1][0].items() if key != 'rules'} | {
+        'kind': 'ClusterRoleBinding', 'subjects': [],
+        'roleRef': {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': 'empty-policy'},
+    }
+    cases.append((binding, {'subjects': None}, False))
+
+    tasks = []
+    for index, (desired, observed, matches) in enumerate(cases):
+        live = {key: value for key, value in desired.items() if key != 'rules'} | observed
+        live['metadata'] = desired['metadata'] | {'uid': 'fixture-policy', 'resourceVersion': '7'}
+        object_key = '/'.join((desired['kind'].lower(), desired['metadata'].get('namespace', ''),
+                               desired['metadata']['name']))
+        state = {object_key: live}
+        assertion = copy.deepcopy(verify)
+        assertion['vars'] |= {'_dr_verified': {'results': [{'stdout': json.dumps(live), 'item': desired}]}}
+        if not matches:
+            assertion = {'block': [assertion, {'ansible.builtin.fail': {'msg': 'Unexpected verification success'}}],
+                         'rescue': [{'ansible.builtin.assert': {
+                             'that': 'ansible_failed_task.name == ' + json.dumps(verify['name'])}}]}
+        tasks += [
+            {'name': f'Seed live representation {index}', 'ansible.builtin.copy': {
+                'dest': str(fixture / 'state.json'), 'content': json.dumps(state), 'mode': '0600'},
+             'check_mode': False, 'changed_when': False},
+            {'ansible.builtin.include_tasks': str(role / 'tasks/reconcile.yml'), 'vars': {
+                '_dr_desired': desired, '_dr_kubectl': [str(fixture / 'kubectl')]}},
+            {'ansible.builtin.assert': {'that': [
+                '_dr_changed == ' + ('false' if matches else 'true'),
+                "lookup('ansible.builtin.file', " + json.dumps(str(fixture / 'state.json'))
+                + ') | from_json == _test_expected_state',
+            ]}, 'vars': {'_test_expected_state': state}},
+            assertion,
+        ]
+    playbook = root / 'rbac-round-trip.yml'
+    playbook.write_text(yaml.safe_dump([{'hosts': 'rke2_servers', 'gather_facts': False, 'tasks': tasks}]))
+    command_runner.run(['ansible-playbook', '-i', root / 'inventory.yml', playbook, '--check'],
+                       environment={'DEPLOYMENT_RUNNER_FIXTURE': str(fixture)}, timeout=120).assert_success()
+    calls = [json.loads(line) for line in (fixture / 'calls.jsonl').read_text().splitlines()]
+    assert len(calls) == len(cases) and all(call[0] == 'get' for call in calls)
 
 
 def test_platform_policy_schema_rejects_malformed_data_before_io(harness, command_runner):

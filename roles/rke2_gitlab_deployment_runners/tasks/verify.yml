@@ -18,10 +18,15 @@
   vars:
     _dr_live: "{{ item.stdout | from_json }}"
     _dr_fields: "{{ item.item.keys() | difference(['metadata']) }}"
+    # Match reconciliation's narrow native empty-RBAC representation allowance.
+    _dr_live_comparable: >-
+      {{ _dr_live | combine({'rules': []})
+         if _dr_live.get('kind') in ['Role', 'ClusterRole'] and _dr_live.get('rules') is none
+         else _dr_live }}
   ansible.builtin.assert:
     that:
       - >-
-        (_dr_live | dict2items | selectattr('key', 'in', _dr_fields) | items2dict)
+        (_dr_live_comparable | dict2items | selectattr('key', 'in', _dr_fields) | items2dict)
         == (item.item | dict2items | rejectattr('key', 'equalto', 'metadata') | items2dict)
       - _dr_live.metadata.labels | combine(item.item.metadata.labels) == _dr_live.metadata.labels
   loop: "{{ _dr_verified.results }}"

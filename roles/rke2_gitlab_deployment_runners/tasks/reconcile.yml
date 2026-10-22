@@ -13,10 +13,15 @@
   vars:
     _dr_current: "{{ _dr_current_result.stdout | from_json if _dr_current_result.stdout else {} }}"
     _dr_fields: "{{ _dr_desired.keys() | difference(['metadata']) }}"
+    # Native empty RBAC rules may be absent/null; other fields and values stay exact.
+    _dr_current_comparable: >-
+      {{ _dr_current | combine({'rules': []})
+         if _dr_current.get('kind') in ['Role', 'ClusterRole'] and _dr_current.get('rules') is none
+         else _dr_current }}
   ansible.builtin.set_fact:
     _dr_changed: >-
       {{ not _dr_current
-         or (_dr_current | dict2items | selectattr('key', 'in', _dr_fields) | items2dict)
+         or (_dr_current_comparable | dict2items | selectattr('key', 'in', _dr_fields) | items2dict)
             != (_dr_desired | dict2items | rejectattr('key', 'equalto', 'metadata') | items2dict)
          or _dr_current.get('metadata', {}).get('labels', {}) | combine(_dr_desired.metadata.labels)
             != _dr_current.get('metadata', {}).get('labels', {}) }}

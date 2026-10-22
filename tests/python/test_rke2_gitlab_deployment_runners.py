@@ -131,7 +131,7 @@ def test_real_convergence_check_idempotence_render_and_read_only_smoke(
     assert len([v for v in state.values() if v['kind'] == 'ValidatingAdmissionPolicyBinding']) == 2
     for obj in state.values():
         if obj['kind'] in ('Role', 'ClusterRole'):
-            for rule in obj['rules']:
+            for rule in obj['rules'] if obj['rules'] is not None else []:
                 assert '*' not in rule['verbs'] + rule['resources'] + rule['apiGroups']
         if obj['kind'] == 'ServiceAccount':
             assert obj['automountServiceAccountToken'] is True

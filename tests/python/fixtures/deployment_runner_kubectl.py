@@ -30,6 +30,9 @@ def put(obj):
     metadata = obj['metadata']
     metadata.setdefault('uid', 'fixture-' + metadata['name'])
     metadata.setdefault('resourceVersion', '1')
+    if obj['kind'] in ('Role', 'ClusterRole') and obj.get('rules') == []:
+        # Native RBAC round-trip: empty PolicyRule slices can serialize as null.
+        obj['rules'] = None
     if obj['kind'] == 'NetworkPolicy':
         # Kubernetes v1.35 networking/v1 defaults and JSON omitempty semantics.
         # Do not recursively remove empty objects: ingress: [{}] allows traffic.
@@ -215,7 +218,7 @@ elif 'auth' in args:
             continue
         ref = binding['roleRef']
         role = state[key(ref['kind'], ref['name'], ns if ref['kind'] == 'Role' else '')]
-        for rule in role['rules']:
+        for rule in role['rules'] if role['rules'] is not None else []:
             if ((verb in rule['verbs'] or '*' in rule['verbs'])
                     and (resource in rule['resources'] or '*' in rule['resources'])
                     and (group in rule['apiGroups'] or '*' in rule['apiGroups'])
