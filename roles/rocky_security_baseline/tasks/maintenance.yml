@@ -1,0 +1,24 @@
+---
+- name: Admit the shared baseline
+  ansible.builtin.import_tasks: admit.yml
+
+- name: Authorize this host and reviewed baseline after inspecting the plan
+  ansible.builtin.pause:
+    prompt: >-
+      This apply updates the reviewed packages and selects the verified normal boot default,
+      preserving fallback kernels without rebooting. Type apply {{ inventory_hostname }}
+      {{ rocky_security_baseline.id }} to authorize this baseline.
+  register: _rocky_security_approval
+  when: not ansible_check_mode
+
+- name: Require exact operator authorization
+  ansible.builtin.assert:
+    that:
+      - >-
+        _rocky_security_approval.user_input | default('')
+        == 'apply ' ~ inventory_hostname ~ ' ' ~ rocky_security_baseline.id
+    fail_msg: Security maintenance requires exact interactive host and baseline authorization.
+  when: not ansible_check_mode
+
+- name: Apply or check the reviewed baseline
+  ansible.builtin.import_tasks: apply.yml

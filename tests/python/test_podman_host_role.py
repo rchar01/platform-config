@@ -11,9 +11,28 @@ def load_yaml(path: Path):
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
+def main_tasks(repo_root: Path):
+    root = repo_root / "roles/podman_host/tasks"
+    tasks = load_yaml(root / "main.yml")
+    provider = tasks[1]
+    assert provider["ansible.builtin.import_tasks"] == "provider.yml"
+    assert provider["vars"] == {
+        "_podman_host_versionlock_package_spec": "{{ podman_host_versionlock_package }}",
+        "_podman_host_package_install_weak_deps": True,
+    }
+    package = tasks[2]
+    assert package["ansible.builtin.import_tasks"] == "package.yml"
+    assert package["vars"] == {
+        "_podman_host_package_allow_downgrade": True,
+        "_podman_host_package_install_weak_deps": True,
+        "_podman_host_package_specs": "{{ podman_host_package_nevra }}",
+    }
+    return tasks[:1] + load_yaml(root / "provider.yml") + load_yaml(root / "package.yml") + tasks[3:]
+
+
 def test_podman_host_requires_exact_nevra_and_versionlock(repo_root: Path) -> None:
     defaults = load_yaml(repo_root / "roles/podman_host/defaults/main.yml")
-    tasks = load_yaml(repo_root / "roles/podman_host/tasks/main.yml")
+    tasks = main_tasks(repo_root)
     assert tasks[0]["ansible.builtin.import_tasks"] == "validate.yml"
     tasks = load_yaml(repo_root / "roles/podman_host/tasks/validate.yml") + tasks
     by_name = {task["name"]: task for task in tasks}
@@ -32,14 +51,15 @@ def test_podman_host_requires_exact_nevra_and_versionlock(repo_root: Path) -> No
     assert "^podman-" in validation["ansible.builtin.assert"]["that"][1]
     install = by_name["Install exact Podman package"]["ansible.builtin.dnf"]
     assert install == {
-        "name": "{{ podman_host_package_nevra }}",
+        "name": "{{ _podman_host_package_specs }}",
         "state": "present",
-        "allow_downgrade": True,
+        "allow_downgrade": "{{ _podman_host_package_allow_downgrade }}",
+        "install_weak_deps": "{{ _podman_host_package_install_weak_deps }}",
     }
 
 
 def test_podman_host_verifies_identity_before_socket(repo_root: Path) -> None:
-    tasks = load_yaml(repo_root / "roles/podman_host/tasks/main.yml")
+    tasks = main_tasks(repo_root)
     names = [task["name"] for task in tasks]
     by_name = {task["name"]: task for task in tasks}
 
@@ -73,7 +93,7 @@ def test_podman_host_verifies_identity_before_socket(repo_root: Path) -> None:
 
 
 def test_podman_host_preserves_unrelated_versionlocks(repo_root: Path) -> None:
-    tasks = load_yaml(repo_root / "roles/podman_host/tasks/main.yml")
+    tasks = main_tasks(repo_root)
     by_name = {task["name"]: task for task in tasks}
     build = by_name["Build the exact Podman versionlock list"]
     converge = by_name["Converge the exact Podman versionlock atomically"]
@@ -151,7 +171,7 @@ def test_podman_registry_remaps_are_direct_and_optional(repo_root: Path) -> None
 
 
 def test_podman_host_rejects_unsafe_versionlock_paths(repo_root: Path) -> None:
-    tasks = load_yaml(repo_root / "roles/podman_host/tasks/main.yml")
+    tasks = main_tasks(repo_root)
     by_name = {task["name"]: task for task in tasks}
     readiness = by_name["Track Podman versionlock list readiness"]
     existing_requirement = by_name[

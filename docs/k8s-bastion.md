@@ -35,6 +35,10 @@ outside Git. Keep environment-specific execution notes and results private.
 
 VM provisioning belongs to the upstream infrastructure workflow. A rebuilt
 bastion still needs its Linux accounts and SSH keys before user enrollment.
+For managed Rocky 10.2 package desired state, first follow the separate
+[security baseline](k8s-bastion-security-baseline.md): fresh-host preparation and
+explicit existing-host maintenance share one private baseline. Ordinary access
+convergence does not select package maintenance.
 
 ### Protected Inputs
 

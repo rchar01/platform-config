@@ -1,0 +1,86 @@
+---
+- name: Require one literal Rocky Kubernetes bastion
+  ansible.builtin.assert:
+    that:
+      - ansible_limit | default('') == inventory_hostname
+      - ansible_play_hosts_all | length == 1
+      - inventory_hostname in groups.get('k8s_bastion', [])
+      - inventory_hostname in groups.get('rocky', [])
+      - >-
+        group_names | intersect(['rke2_servers', 'rke2_agents', 'registry',
+          'openbao', 'monitoring']) | length == 0
+    fail_msg: Select one literal, dedicated Rocky k8s_bastion inventory host.
+
+- name: Read operating system identity
+  ansible.builtin.setup:
+    gather_subset: [min]
+    filter: [ansible_distribution, ansible_distribution_version, ansible_architecture]
+
+- name: Require an already prepared Rocky 10.2 host and source policy
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Rocky'
+      - ansible_facts.distribution_version == '10.2'
+      - ansible_facts.architecture == 'x86_64'
+      - rocky_repository_policy_enabled | default(false) is sameas true
+      - rocky_repository_policy_releasever | default('') == '10.2'
+      - rocky_repository_policy_allow_http | default(false) is sameas false
+      - rocky_repository_policy | default({}) | length > 0
+    fail_msg: >-
+      Prepare Rocky 10.2 and its exact private repository policy first.
+      This route does not configure repositories or migrate OS releases.
+
+- name: Load only this route's private baseline
+  ansible.builtin.include_vars:
+    file: "{{ inventory_dir }}/../../files/k8s-bastion/{{ inventory_dir | basename }}/security-baseline.yml"
+    name: rocky_security_baseline
+
+- name: Load Podman defaults without overriding inventory
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../roles/podman_host/defaults/main.yml"
+    name: _rocky_security_podman_defaults
+
+- name: Load bastion package defaults without overriding inventory
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../roles/bastion_host/defaults/main.yml"
+    name: _rocky_security_host_defaults
+
+- name: Load bastion access defaults without running access convergence
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../roles/k8s_bastion_access/defaults/main.yml"
+    name: _rocky_security_access_defaults
+
+- name: Require coherent persisted Podman policy and qualified package paths
+  ansible.builtin.assert:
+    that:
+      - podman_host_package_nevra | default('') | length > 0
+      - platform_podman_package_nevra | default(podman_host_package_nevra) == podman_host_package_nevra
+      - podman_host_package_name | default(_rocky_security_podman_defaults.podman_host_package_name) == 'podman'
+      - >-
+        podman_host_versionlock_package | default(_rocky_security_podman_defaults.podman_host_versionlock_package)
+        == 'python3-dnf-plugin-versionlock'
+      - >-
+        podman_host_versionlock_path | default(_rocky_security_podman_defaults.podman_host_versionlock_path)
+        == '/etc/dnf/plugins/versionlock.list'
+    fail_msg: Persist matching host-scoped Podman pins; do not override inventory on the command line.
+
+- name: Validate preprepared sources using the existing native policy validator
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rocky_repository_policy/files/platform-rocky-repository-policy') }}"
+      - validate
+      - --releasever
+      - '10.2'
+    stdin: "{{ rocky_repository_policy | to_json }}"
+    stdin_add_newline: false
+  changed_when: false
+  check_mode: false
+
+- name: Inspect reviewed security floors and exact remediation availability
+  ansible.builtin.import_tasks: plan.yml
+
+- name: Report baseline package plan and kernel activation separately
+  ansible.builtin.debug:
+    var: _rocky_security_plan

@@ -1,0 +1,44 @@
+---
+- name: Admit the shared baseline
+  ansible.builtin.import_tasks: admit.yml
+
+- name: Inspect existing bastion deployment paths
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop: >-
+    {{ [
+      '/etc/bastion', '/var/lib/bastion', '/usr/local/lib/bastion',
+      '/etc/profile.d/bastion-login.sh', '/etc/sudoers.d/bastion-path',
+      '/usr/local/bin/k8s-login',
+      k8s_bastion_etc_dir | default(_rocky_security_access_defaults.k8s_bastion_etc_dir),
+      k8s_bastion_var_dir | default(_rocky_security_access_defaults.k8s_bastion_var_dir),
+      k8s_bastion_install_dir | default(_rocky_security_access_defaults.k8s_bastion_install_dir),
+      k8s_bastion_profile_path | default(_rocky_security_access_defaults.k8s_bastion_profile_path),
+      (k8s_bastion_bin_dir | default(_rocky_security_access_defaults.k8s_bastion_bin_dir)) ~ '/k8s-login'
+    ] | unique | list }}
+  register: _rocky_security_fresh_paths
+
+- name: Inspect retained bastion systemd units
+  ansible.builtin.find:
+    paths: >-
+      {{ ['/etc/systemd/system', '/usr/lib/systemd/system',
+        k8s_bastion_systemd_dir | default(_rocky_security_access_defaults.k8s_bastion_systemd_dir)] | unique | list }}
+    patterns: ['bastion-*.service', 'bastion-*.timer']
+    file_type: any
+  register: _rocky_security_fresh_units
+
+- name: Require a fresh bastion deployment
+  ansible.builtin.assert:
+    that:
+      - _rocky_security_fresh_paths.results | selectattr('stat.exists') | list | length == 0
+      - _rocky_security_fresh_units.matched == 0
+      - _rocky_security_fresh_units.skipped_paths | length == 0
+    fail_msg: Existing bastion deployment detected; use the explicit security maintenance route.
+
+- name: Establish the shared security baseline
+  ansible.builtin.import_tasks: apply.yml
+
+- name: Prepare the existing bastion host layout and base packages
+  ansible.builtin.include_role:
+    name: bastion_host

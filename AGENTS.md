@@ -118,6 +118,21 @@
 
 ## Kubernetes Bastion Boundary
 
+- Rocky 10.2 security desired state is loaded only by `k8s-bastion-fresh.yml` and
+  `k8s-bastion-security-maintenance.yml`, into a separate namespace. Require one
+  literal dedicated bastion, exact preprepared 10.2 sources, native RPM ordering,
+  required/installed-only package selection and persisted matching Podman pins.
+  Keep Podman package/lock reuse task-only, without meta dependencies, and its
+  security caller downgrade prohibition; ordinary caller semantics remain intact.
+  Resolve with the proposed lock before writes, preserving unrelated locks and
+  rejecting downgrades/erasures. Bootstrap the shared provider then replan before
+  the single Podman-plus-baseline batch; security callers disable weak dependencies.
+  Both applies manage ordinary kernel policy, retain fallbacks and select/verify
+  a matching fixed normal core/modules boot default. Report selected and running
+  kernels separately on every run; maintenance intent includes boot selection.
+  No OS migration, reboot, cluster/CLI convergence or receipts. Native 10.2 hooks
+  remain separately qualified. See `docs/k8s-bastion-security-baseline.md`.
+
 - `platform-config` owns installing and configuring bastion hosts with Ansible.
 - `platform-k8s-bastion` owns runtime commands, libraries, operator tools, and runtime metadata.
 - `docs/k8s-bastion.md` is the canonical operator workflow. The existing

@@ -1,0 +1,90 @@
+---
+- name: Manage ordinary normal-kernel installation policy
+  ansible.builtin.lineinfile:
+    path: /etc/sysconfig/kernel
+    regexp: '^\s*{{ item.key }}='
+    line: "{{ item.key }}={{ item.value }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {key: UPDATEDEFAULT, value: 'yes'}
+    - {key: DEFAULTKERNEL, value: kernel-core}
+
+- name: Preserve installed fallback kernels
+  community.general.ini_file:
+    path: /etc/dnf/dnf.conf
+    section: main
+    option: installonly_limit
+    value: '0'
+    create: false
+
+# Provider bootstrap is the only preliminary package transaction. Preview it
+# separately, then repeat admission with the real installed versionlock plugin.
+- name: Prepare the shared versionlock provider
+  ansible.builtin.import_tasks: ../../podman_host/tasks/provider.yml
+  vars:
+    _podman_host_versionlock_package_spec: "{{ _rocky_security_plan.solver.provider_spec }}"
+    _podman_host_package_install_weak_deps: false
+
+- name: Resolve again after provider bootstrap before publishing the proposed lock
+  ansible.builtin.import_tasks: plan.yml
+  when: not ansible_check_mode
+
+# One reviewed batch includes Podman and all other selected packages; no package
+# batch runs beneath the old Podman lock. Direct imports avoid meta dependencies.
+- name: Converge the shared exact Podman lock and reviewed package batch
+  ansible.builtin.import_tasks: ../../podman_host/tasks/package.yml
+  vars:
+    _podman_host_package_allow_downgrade: false
+    _podman_host_package_install_weak_deps: false
+    _podman_host_package_specs: "{{ _rocky_security_plan.packages + [podman_host_package_nevra] }}"
+    podman_host_package_name: "{{ _rocky_security_podman_defaults.podman_host_package_name }}"
+    podman_host_versionlock_path: "{{ _rocky_security_podman_defaults.podman_host_versionlock_path }}"
+
+- name: Predict the resolved package batch even when the on-disk lock has not converged
+  ansible.builtin.debug:
+    var: _rocky_security_plan.solver
+  changed_when: _rocky_security_plan.solver.batch.install | length > 0
+  when: ansible_check_mode
+
+- name: Reinspect installed package and normal kernel pairs
+  ansible.builtin.import_tasks: plan.yml
+  when: not ansible_check_mode
+
+- name: Require installed baseline and matched normal kernel completion
+  ansible.builtin.assert:
+    that:
+      - _rocky_security_plan.packages | length == 0
+      - not _rocky_security_plan.podman_change
+      - _rocky_security_plan.desired_normal_kernel_installed
+    fail_msg: Baseline or matching normal core/modules pair incomplete; review before continuing.
+  when: not ansible_check_mode
+
+- name: Verify and select the desired normal boot kernel
+  ansible.builtin.import_tasks: boot.yml
+
+- name: Reinspect the selected boot default after apply
+  ansible.builtin.import_tasks: plan.yml
+  when: not ansible_check_mode
+
+- name: Require the verified normal boot default
+  ansible.builtin.assert:
+    that:
+      - _rocky_security_plan.selected_boot_kernel_matches_desired
+      - _rocky_security_plan.selected_boot_kernel_meets_floor
+      - _rocky_security_plan.kernel_policy_matches
+    fail_msg: Selected boot default or kernel policy did not converge.
+  when: not ansible_check_mode
+
+- name: Report installed selected and running kernel state separately
+  ansible.builtin.debug:
+    msg:
+      desired_boot_kernel: "{{ _rocky_security_plan.desired_boot_kernel }}"
+      selected_boot_kernel: "{{ _rocky_security_plan.selected_boot_kernel }}"
+      selected_boot_kernel_meets_floor: "{{ _rocky_security_plan.selected_boot_kernel_meets_floor }}"
+      running_kernel: "{{ _rocky_security_plan.running_kernel }}"
+      running_normal_kernel_meets_floor: "{{ _rocky_security_plan.running_normal_kernel_meets_floor }}"
+      kernel_activation_pending: "{{ _rocky_security_plan.kernel_activation_pending }}"
+      note: Apply selects the next normal boot kernel; reboot and process activation remain separate.

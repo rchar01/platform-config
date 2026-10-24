@@ -1,0 +1,9 @@
+---
+- name: Explicit Rocky 10.2 Kubernetes bastion security maintenance
+  hosts: k8s_bastion
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Plan and explicitly authorize the shared security baseline
+      ansible.builtin.import_tasks: ../roles/rocky_security_baseline/tasks/maintenance.yml

@@ -28,6 +28,9 @@ belong in `platform-tools`. Bastion runtime commands come from the
 The [Kubernetes Bastion operator guide](docs/k8s-bastion.md) is the canonical
 workflow for native issuer/approver deployment, Linux/SSH user provisioning,
 Kubernetes rights, offboarding and credential recovery.
+The separate [Rocky 10.2 bastion security baseline](docs/k8s-bastion-security-baseline.md)
+provides fresh-host package and normal boot-default preparation, plus explicit
+existing-host maintenance against preprepared sources and coherent private Podman pins.
 
 Only safe examples belong here. Keep real inventories, host/group variables,
 access policies, CA files, and non-secret environment configuration in

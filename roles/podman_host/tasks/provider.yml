@@ -1,0 +1,12 @@
+---
+- name: Install Podman versionlock provider
+  ansible.builtin.dnf:
+    name: "{{ _podman_host_versionlock_package_spec }}"
+    state: present
+    install_weak_deps: "{{ _podman_host_package_install_weak_deps }}"
+  register: podman_host_versionlock_package_result
+
+- name: Track Podman versionlock readiness
+  ansible.builtin.set_fact:
+    podman_host_versionlock_ready: >-
+      {{ not (ansible_check_mode and podman_host_versionlock_package_result is changed) }}

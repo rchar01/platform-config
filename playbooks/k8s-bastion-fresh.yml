@@ -1,0 +1,9 @@
+---
+- name: Prepare a fresh Rocky 10.2 Kubernetes bastion
+  hosts: k8s_bastion
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Establish security desired state before ordinary host and access setup
+      ansible.builtin.import_tasks: ../roles/rocky_security_baseline/tasks/fresh.yml
