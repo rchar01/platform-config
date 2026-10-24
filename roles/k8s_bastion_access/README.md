@@ -88,6 +88,14 @@ restart the enabled daemon. An unchanged apply leaves it running. Its writable
 systemd paths remain `/run/bastion-bootstrapd`, `/home`, and
 `/var/lib/bastion/bootstrap-tokens`, with `ProtectSystem=strict`.
 
+The bootstrap daemon, certificate-renewal and cluster-status services set
+`UMask=0077` and `LimitCORE=0`, matching issuer-credential refresh. These establish
+private default file creation and zero soft/hard core-size limits. The status
+probe deliberately publishes `/run/bastion-cluster-status.json` as `0644` by
+chmod before atomic replacement; its login-banner readers need public access.
+Explicit credential/socket modes continue to be owned by the runtime. See the
+[service rollout limits](../../docs/k8s-bastion.md#service-execution-policy).
+
 ## Native Cluster Services
 
 The [operator guide](../../docs/k8s-bastion.md#protected-inputs) lists required
@@ -106,6 +114,15 @@ The issuer selects `image.repository` plus `image.tag: VERSION@sha256:DIGEST`
 Both require NetworkPolicies and reviewed network inputs. Keep chart default
 resource names, ServiceAccounts, RBAC, Service, ConfigMap and PodDisruptionBudget
 enabled, including issuer Service port `http`.
+
+Native convergence labels only the owned `bastion-system` Namespace with
+`pod-security.kubernetes.io/{enforce,audit,warn}: restricted` and all three
+corresponding `*-version: latest` labels, for issuer-only and paired convergence.
+`latest` selects the target API server's policy revision (v1.35 on Kubernetes
+1.35), avoiding a newer-minor pin on other native consumers. Review admission
+again on Kubernetes upgrades. Both charts' default Pod/container security contexts
+meet Restricted requirements; private overrides must retain that compatibility.
+The namespace labels do not enter workload input hashes or force a rollout.
 
 The role stops both legacy CSR timers and their oneshots before publication.
 Installed Helm renders local charts. Bounded, explicit-context kubectl commands

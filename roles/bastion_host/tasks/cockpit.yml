@@ -1,0 +1,29 @@
+---
+- name: Read Cockpit service boot enablement
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - --kill-after=5s
+      - 15s
+      - systemctl
+      - show
+      - cockpit.service
+      - --property=UnitFileState
+      - --value
+  register: bastion_host_cockpit_service_unit_state
+  changed_when: false
+  check_mode: false
+
+# Stop socket activation before stopping any service it has already launched.
+- name: Disable and stop the Cockpit socket
+  ansible.builtin.systemd_service:
+    name: cockpit.socket
+    enabled: false
+    state: stopped
+
+- name: Disable and stop the Cockpit service
+  ansible.builtin.systemd_service:
+    name: cockpit.service
+    # Static units have no install links; disabling one reports change forever.
+    enabled: "{{ omit if bastion_host_cockpit_service_unit_state.stdout == 'static' else false }}"
+    state: stopped

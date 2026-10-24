@@ -1,4 +1,6 @@
 ---
+bastion_host_disable_cockpit: false
+
 bastion_host_base_packages:
   - bash-completion
   - curl

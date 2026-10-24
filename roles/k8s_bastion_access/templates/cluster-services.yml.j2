@@ -1,5 +1,13 @@
+{# Use the target API server's policy revision; native bastions are not tied to one Kubernetes minor. #}
 {% set objects = [
-  {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': 'bastion-system'}},
+  {'apiVersion': 'v1', 'kind': 'Namespace', 'metadata': {'name': 'bastion-system', 'labels': {
+    'pod-security.kubernetes.io/enforce': 'restricted',
+    'pod-security.kubernetes.io/enforce-version': 'latest',
+    'pod-security.kubernetes.io/audit': 'restricted',
+    'pod-security.kubernetes.io/audit-version': 'latest',
+    'pod-security.kubernetes.io/warn': 'restricted',
+    'pod-security.kubernetes.io/warn-version': 'latest'
+  }}},
   {'apiVersion': 'v1', 'kind': 'ServiceAccount',
    'metadata': {'name': 'bastion-bootstrap-client', 'namespace': 'bastion-system'},
    'automountServiceAccountToken': false},

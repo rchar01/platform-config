@@ -6,6 +6,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart={{ k8s_bastion_sbin_dir }}/bastion-cluster-probe
+# The probe explicitly publishes its public login-status cache with mode 0644.
+UMask=0077
+LimitCORE=0
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

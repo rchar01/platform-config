@@ -1,4 +1,14 @@
 ---
+- name: Validate bastion Cockpit management selection
+  ansible.builtin.assert:
+    that:
+      - bastion_host_disable_cockpit | type_debug == 'bool'
+    fail_msg: bastion_host_disable_cockpit must be a boolean.
+
+- name: Disable Cockpit on selected bastions
+  ansible.builtin.import_tasks: cockpit.yml
+  when: bastion_host_disable_cockpit
+
 - name: Install bastion host packages
   ansible.builtin.package:
     name: "{{ bastion_host_base_packages }}"

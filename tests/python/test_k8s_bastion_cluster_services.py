@@ -213,12 +213,28 @@ def test_native_cluster_guards_precede_protected_writes(admission_preflight_fixt
     assert cluster_fixture.state()['objects'] == {}
 
 
-def test_native_cluster_fresh_replay_and_owned_drift(cluster_fixture):
+@pytest.mark.parametrize('controller', [False, True])
+def test_native_cluster_fresh_replay_and_owned_drift(cluster_fixture, controller):
     fixture = cluster_fixture
-    fixture.run(check=True).assert_success()
+    flags = {'k8s_bastion_enable_controller_convergence': controller,
+             'k8s_bastion_enable_controller_cutover': controller}
+    fixture.run(check=True, flags=flags).assert_success()
     assert fixture.state()['objects'] == {}
-    fixture.run().assert_success()
+    fixture.run(flags=flags).assert_success()
     state = fixture.state()
+    desired = fixture.state()
+    psa_labels = {f'pod-security.kubernetes.io/{mode}{suffix}': value
+                  for mode in ('enforce', 'audit', 'warn')
+                  for suffix, value in (('', 'restricted'), ('-version', 'latest'))}
+    namespace = state['objects']['Namespace//bastion-system']
+    assert namespace['metadata']['labels'] == {
+        'app.kubernetes.io/managed-by': 'platform-config',
+        'platform-config.io/bastion-cluster-owner': 'k8s-bastion-access',
+        **psa_labels,
+    }
+    assert [o['metadata']['name'] for o in state['objects'].values() if o['kind'] == 'Namespace'] == ['bastion-system']
+    assert all(not any(k.startswith('pod-security.kubernetes.io/') for k in o['metadata']['labels'])
+               for o in state['objects'].values() if o['kind'] != 'Namespace')
     bootstrap = state['objects']['ClusterRole//bastion-bootstrap-csr-client']
     assert bootstrap['rules'][0]['verbs'] == ['create', 'get']
     assert state['objects']['ClusterRoleBinding//bastion-bootstrap-csr-client']['subjects'][0]['name'] == 'system:bootstrappers:platform-users'
@@ -236,16 +252,18 @@ def test_native_cluster_fresh_replay_and_owned_drift(cluster_fixture):
     }
     assert not any(o['kind'] == 'Secret' for o in state['objects'].values())
     before = len(fixture.trace())
-    replay = fixture.run().assert_success()
+    replay = fixture.run(flags=flags).assert_success()
     assert 'changed=0' in replay.stdout
     assert fixture.state() == state
     assert not any('apply' in args or 'create' in args for tool, args in fixture.trace()[before:] if tool == 'kubectl')
     state['objects']['Role/kube-system/capability-k8s-bootstrap-token-issuer']['rules'][0]['verbs'].append('list')
+    namespace['metadata']['labels']['pod-security.kubernetes.io/enforce'] = 'baseline'
+    del namespace['metadata']['labels']['pod-security.kubernetes.io/warn-version']
     fixture.write(state)
-    fixture.run(check=True).assert_success()
+    fixture.run(check=True, flags=flags).assert_success()
     assert fixture.state() == state
-    fixture.run().assert_success()
-    assert fixture.state()['objects']['Role/kube-system/capability-k8s-bootstrap-token-issuer']['rules'][0]['verbs'] == ['create', 'delete']
+    fixture.run(flags=flags).assert_success()
+    assert fixture.state() == desired  # Label repair must not change workload inputs or rollout hashes.
 
 
 def test_foreign_collision_and_failed_cutover_keep_legacy_off(cluster_fixture, repo_root):

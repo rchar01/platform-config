@@ -55,9 +55,10 @@ controller container**, not merely on the workstation; see [Private Workflow](pr
 Only omission of policy `cluster.clientCaFile` permits fallback to API CA trust.
 Select a runtime whose manifest supports `namespace-policy-v1`,
 `shared-admin-exclusion-v1`, `client-ca-v1` and `issuer-credential-v1` for this
-profile. Runtime `1.2.0` prepares these capabilities; pin the reviewed commit or
-artifact as well as its version. Older development captures can report `1.1.3`
-despite differing from the old release; use exact artifact identity for rollback.
+profile. Runtime `1.2.1` includes these capabilities and bootstrap security fixes;
+pin the reviewed commit or artifact as well as its version. Older development
+captures can report `1.1.3` despite differing from the old release; use exact
+artifact identity for rollback.
 
 Use the [sanitized native input example](../inventories/dev/group_vars/k8s_bastion_user_access.yml.example)
 for chart-values structure. Overlay merging, if used, happens before Ansible;
@@ -87,6 +88,16 @@ Ansible manages:
 Helm renders the reviewed charts; Ansible applies owned differences without a
 Helm release. The role stops the old host CSR timers and oneshots before cluster
 publication. It installs no new signing CA or signing Secret.
+
+The owned `bastion-system` namespace has explicit Restricted Pod Security
+`enforce`, `audit` and `warn` labels, each with version `latest`. This follows the
+target API server's supported policy revision, including v1.35 on RKE2 1.35,
+rather than pinning all native consumers to that minor. Before rollout, confirm
+the namespace-wide scope and review the actual rendered issuer/approver Pods,
+including private security-context overrides and any other namespace consumers.
+Repeat that review on Kubernetes upgrades. Labels alone neither evict existing
+Pods nor restart Deployments. API-server exemptions and actual acceptance/denial
+still need separate admission verification; an offline render is not that proof.
 
 <a id="integration-approval-model"></a>
 <a id="rbac-separation"></a>
@@ -253,6 +264,43 @@ Repeat the same apply after convergence and require zero unexplained changes,
 then check again. Timer-owned credential refresh is independent of Ansible.
 Repeated group changes can indicate conflicting inventory `groups` and policy
 ownership. Do not force initial bootstrap on routine runs.
+
+### Service Execution Policy
+
+The bootstrap daemon, renewal, status and issuer-refresh units use `UMask=0077`
+and `LimitCORE=0`. An access apply reloads changed units and restarts the enabled
+bootstrap daemon after access convergence. Renewal/status oneshots use the new
+settings on their next invocation; a running oneshot retains its existing limits.
+An unchanged apply does not restart the daemon. The status cache remains public
+`0644` JSON: the runtime explicitly sets its mode before atomic publication, so
+the private service umask does not hide it from ordinary login-banner readers.
+
+These settings reduce accidental file/core exposure, not root authority. The
+daemon still shares UID 0 and can read the deployment admin credential; a scoped
+issuer lease is not isolation from that credential. `/proc/<pid>/root` and other
+same-UID access paths also require a separate containment design. Core-size limits
+do not replace host coredump-handler/metadata policy or prevent a privileged
+process from changing its limits. Verify effective service settings after rollout.
+
+### Cockpit Listener
+
+To disable Cockpit on an explicitly selected bastion, set this YAML boolean in
+its private host vars:
+
+```yaml
+bastion_host_disable_cockpit: true
+```
+
+The default `false` leaves Cockpit unmanaged. The ordinary access check/apply
+runs `bastion_host` before Podman and Kubernetes access convergence. After its
+repository-policy dependency, the role validates the selector, disables/stops
+`cockpit.socket`, then stops `cockpit.service` and disables its boot enablement
+when applicable. A static service remains static, with its activation socket
+disabled. Both units must already be installed; packages are retained and no
+mask is installed. Returning the selector to `false` does not re-enable Cockpit.
+Check mode predicts the service changes; repeat apply and check should report
+zero Cockpit changes after convergence. Verify the socket is disabled/inactive
+and the service inactive after the approved apply.
 
 ## First Interactive Login
 
