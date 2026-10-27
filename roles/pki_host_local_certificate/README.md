@@ -4,8 +4,10 @@ Provides target-local certificate lifecycles for the fixed
 `zot-v1` and `openbao-pristine-v1` service adapters, plus initial client request
 and immutable staging through `client-stage-v1`. Normal convergence does not
 invoke this role. Its default task entry point fails closed; the existing public
-server routes select request or activation tasks, while client staging uses the
-two explicit role entry points documented below.
+server routes select request or activation tasks, while client preparation,
+requests and staging use the explicit task entries documented below.
+The separate `etcd-file-v1` path provides fixed initial filesystem preparation,
+request, file-only installation and status with an independently named helper.
 
 Fresh Zot filesystem issuance is also exposed through fixed
 [registry CI operations](../../docs/registry-operations.md), with read-only
@@ -61,15 +63,19 @@ for an already installed exact helper is preserved. Preparation creates no PKI
 state, request, transport configuration or service action.
 
 The agreed [monitoring PKI direction](../../docs/pki-exchange-setup.md#monitoring-pki-direction)
-reuses this model: one exchange, two certificate profiles, service-specific
-activation. The generic `client-p384-sha384-v1` profile is supported by the
-`platform-tools` signer and transport with no alias for its unreleased
-predecessor. It uses the same three public request/six public response files and
-schema-2/v2 signature, trust and replay contracts; leaf keys never leave the host.
+reuses one exchange with service-specific activation. The existing lifecycle
+helpers support `server-p384-sha384-v1` and `client-p384-sha384-v1`; the separate
+initial etcd path supports `etcd-node-p384-sha384-v1`.
+The generic client profile is supported by the `platform-tools` signer and
+transport with no alias for its unreleased predecessor. It uses the same three
+public request/six public response files and schema-2/v2 signature, trust and
+replay contracts; leaf keys never leave the host.
 Tools require explicit inventory days and a positive inventory-bound rollback
-hold, with no writer field, service enum or generic 30-day minimum. Monitoring
-selects 397 days, renewal preparation around 45 days before expiry and at least
-30 days of valid, trusted, unrevoked overlap/rollback after activation.
+hold, with no writer field, service enum or generic 30-day minimum. The approved
+future monitoring policy selects 2192-day (approximately six-year) leaves, routine
+rotation around year five and at least 30 days of valid, trusted, unrevoked
+predecessor overlap/rollback availability after successful replacement activation.
+These private monitoring policy choices add no role or tools defaults.
 Retention enforcement belongs to the pending rotation/renewal adapter. The role
 now creates client requests and stages authenticated responses, but never starts
 Alloy, selects a current certificate, or claims monitoring activation/renewal.
@@ -78,7 +84,51 @@ can consume these staged versions using a protected exact inventory snapshot and
 direct paths. Their process receipt does not convert staging into a PKI active
 lineage. Its exact server profile and existing public server routes remain unchanged.
 
+## Initial Etcd Request and File Installation
+
+The fixed `playbooks/monitoring-etcd-pki-{prepare,request,install,status}.yml`
+entries reuse the existing schema-2 fields/order, v2 namespaces and three/six-file
+exchange for `etcd-node-p384-sha384-v1`. They are task-only, filesystem-only and
+initial-issue-only, with one literal selected host and a coherent declared
+three-member monitoring cohort. See [Initial Monitoring etcd PKI](../../docs/monitoring-etcd-pki.md)
+for prerequisites, private inputs and the sequence.
+
+Preparation pins source bytes and validates trust/CA semantics, protected
+requester identity and existing transfer access before copies. The new fixed
+`platform-monitoring-etcd-pki` reuses the frozen `platform_pki_certificate.py`
+primitives and trust helper, preserving all five OpenBao receipt-bound helper
+bytes. Request generates its key locally. Installation authenticates the response
+directly from the exchange before publishing an immutable eight-file root-only
+version; public exchange payloads remain retained. Unknown/partial stages and
+drift fail closed. There is no installed-state registry, selector or service action.
+Preparation and installation perform real second normal actions with zero-change
+assertions; status and check modes are read-only. Request-after-install is rejected.
+The older lifecycle helpers still reject etcd, and GitLab target transport,
+activation and rotation are separate work. The fixed
+[stopped etcd handoff](../../docs/monitoring-etcd-stopped-stage.md) reuses the
+scope-independent identity/source checks while preserving the literal single-host
+guards above. It requires authenticated installed status on the full cohort and
+copies CA/fullchain/key only on each target into the existing service bundle.
+This source-file publication leaves the PKI version unchanged and does not
+establish runtime or live service qualification.
+
 ## Initial Client Request And Staging
+
+`playbooks/pki-client-prepare.yml` selects the filesystem-only `client_prepare`
+entry before request creation. It supports read-only fresh/exact checks, installs
+only existing helpers, schema-3 trust and fixed exchange parents, and runs native
+`request --check` after preparation. It requires the Python/cryptography and
+signing runtime already installed, a protected requester key and preprovisioned
+non-root transfer access. Task-only inclusion avoids repository-policy dependency
+mutation; absent optional defaults are resolved without replacing inventory.
+Helpers shared with another identity may be absent or byte-exact. Partial or
+foreign identity trust, helper drift, pending/version roots and retained exchange
+payloads are rejected before installation. Repeat normal preparation with zero
+changes, then a zero-change check; never rerun this entry after issuance. Fresh
+check validates metadata and pinned source bytes; prepared check additionally
+authenticates native trust policy and the requester key. Exclude concurrent PKI
+and out-of-band mutations. Preparation does not create a leaf key, CSR, request,
+stage, selector or service state. It does not qualify SSH/SFTP or endpoint access.
 
 The fixed `playbooks/pki-client-request.yml` and `playbooks/pki-client-stage.yml`
 invoke `tasks_from: client_request_publish` and `tasks_from: client_response_stage`
@@ -97,7 +147,7 @@ DNS/IP SANs and current-certificate path must be empty; current certificate dige
 must be `none`. Use separate dedicated state/pending/versions roots per identity
 with pre-provisioned protected parents, disjoint from the exchange and helpers.
 The generic stage checks inventory-selected duration; it does not hard-code a
-397-day validity or implement the monitoring overlap policy.
+monitoring lifetime or implement the monitoring overlap policy.
 
 The existing request helper creates the P-384 private key locally and publishes
 only the three signed public request files. Offline approval/signing remains in

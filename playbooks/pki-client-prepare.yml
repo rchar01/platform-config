@@ -1,0 +1,32 @@
+---
+- name: Prepare one fresh filesystem client certificate exchange
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Require one literal client preparation host
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all == [inventory_hostname]
+          - ansible_limit | default('') == inventory_hostname
+        fail_msg: Client preparation requires an explicit limit naming one inventory host.
+
+    - name: Read optional PKI defaults without replacing inventory inputs
+      ansible.builtin.include_vars:
+        file: ../roles/pki_host_local_certificate/defaults/main.yml
+        name: pki_client_prepare_defaults
+
+    - name: Resolve only absent PKI preparation inputs
+      ansible.builtin.set_fact:
+        "{{ item.key }}": "{{ item.value }}"
+      loop: "{{ pki_client_prepare_defaults | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: item.key not in vars
+
+    - name: Prepare without creating a key or request
+      # Like OpenBao preparation, bypass repository-policy role dependencies.
+      # The read-only admission requires the Python runtime already installed.
+      ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/client_prepare.yml
+      vars:
+        role_path: "{{ playbook_dir }}/../roles/pki_host_local_certificate"

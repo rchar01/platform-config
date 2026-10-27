@@ -1,0 +1,51 @@
+---
+- name: Require a complete monitoring PostgreSQL staging selection
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Require all three monitoring hosts
+      ansible.builtin.assert:
+        that:
+          - groups.get('monitoring', []) | length == 3
+          - >-
+            query('ansible.builtin.inventory_hostnames',
+                  ansible_limit | default('all')) | sort
+            == groups.get('monitoring', []) | sort
+        fail_msg: PostgreSQL staging requires all three monitoring hosts.
+
+- name: Stage stopped monitoring PostgreSQL
+  hosts: monitoring
+  gather_facts: false
+  become: true
+  strategy: linear
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Require explicit complete staging ownership
+      ansible.builtin.assert:
+        that:
+          - groups.get('monitoring', []) | length == 3
+          - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+          - >-
+            query('ansible.builtin.inventory_hostnames',
+                  ansible_limit | default('all')) | sort
+            == groups.get('monitoring', []) | sort
+          - (monitoring_postgres_enabled | default(false)) is sameas true
+        fail_msg: PostgreSQL staging requires all three monitoring hosts explicitly enabled.
+  roles:
+    - monitoring_postgres
+
+- name: Reject unrelated PostgreSQL staging limits
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Require selection of the monitoring cohort
+      ansible.builtin.assert:
+        that:
+          - groups.get('monitoring', []) | length == 3
+          - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+          - >-
+            query('ansible.builtin.inventory_hostnames',
+                  ansible_limit | default('all')) | sort
+            == groups.get('monitoring', []) | sort
+        fail_msg: PostgreSQL staging requires all three monitoring hosts.
+      run_once: true # noqa run-once[task]

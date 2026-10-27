@@ -1,0 +1,39 @@
+---
+- name: Authenticate and render the shared stopped-source contract
+  ansible.builtin.import_tasks: stopped_stage_preflight.yml
+
+- name: Check stopped etcd publication on every host before any write
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/stopped-stage.py') }}"
+      - check
+    stdin: "{{ monitoring_etcd_stopped_stage_inputs | to_json }}"
+  register: monitoring_etcd_stopped_stage_check
+  changed_when: false
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Require complete coherent all-host stopped-stage preflight
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_stopped_stage_check
+    monitoring_etcd_stopped_stage_expected_states: ['fresh', 'staged']
+    monitoring_etcd_stopped_stage_expected_changes: [false]
+
+- name: Publish source files and prove real zero-change replay
+  ansible.builtin.import_tasks: stopped_stage_apply.yml
+  when: not ansible_check_mode
+
+- name: Report the authenticated stopped etcd source state
+  ansible.builtin.debug:
+    msg:
+      state: "{{ monitoring_etcd_stopped_stage_summary.state }}"
+      revision: "{{ monitoring_etcd_stopped_stage_summary.revision }}"
+  vars:
+    monitoring_etcd_stopped_stage_summary: >-
+      {{ (monitoring_etcd_stopped_stage_check.stdout if ansible_check_mode
+          else monitoring_etcd_stopped_stage_postcheck.stdout) | from_json }}

@@ -1,0 +1,43 @@
+---
+- name: Repeat all-host native admission immediately before writes
+  ansible.builtin.import_tasks: runtime_prepare_inspect.yml
+
+- name: Require the original admitted preparation state
+  ansible.builtin.assert:
+    that:
+      - (monitoring_etcd_runtime_observation.stdout | from_json).state == monitoring_etcd_runtime_initial_state
+    fail_msg: Runtime preparation changed after admission; review concurrent or partial work.
+
+- name: Prepare the admitted data and security policy
+  ansible.builtin.import_tasks: runtime_prepare_once.yml
+
+- name: Inspect the first preparation result
+  ansible.builtin.import_tasks: runtime_prepare_inspect.yml
+
+- name: Require complete prepared state before replay
+  ansible.builtin.assert:
+    that:
+      - (monitoring_etcd_runtime_observation.stdout | from_json).state == 'prepared'
+    fail_msg: Runtime preparation did not complete; retain partial state for review.
+
+- name: Repeat the real data and security preparation
+  ansible.builtin.import_tasks: runtime_prepare_once.yml
+
+- name: Require zero changes from every second preparation action
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_data_ownership is not changed
+      - monitoring_etcd_selinux_contexts is not changed
+      - monitoring_etcd_restorecon is not changed
+      - monitoring_etcd_firewalld_rules_result is not changed
+      - monitoring_etcd_firewalld_manifest_result is not changed
+    fail_msg: The second real preparation changed state; retain evidence for review.
+
+- name: Reauthenticate stopped state and security policy after replay
+  ansible.builtin.import_tasks: runtime_prepare_inspect.yml
+
+- name: Require complete prepared post-check
+  ansible.builtin.assert:
+    that:
+      - (monitoring_etcd_runtime_observation.stdout | from_json).state == 'prepared'
+    fail_msg: The read-only runtime-preparation post-check did not verify prepared state.

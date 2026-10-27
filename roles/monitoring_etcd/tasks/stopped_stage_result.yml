@@ -1,0 +1,40 @@
+---
+- name: Require complete all-host native stopped-stage command evidence
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts | sort == groups.monitoring | sort
+      - ansible_play_batch | sort == groups.monitoring | sort
+      - monitoring_etcd_stage_result is mapping
+      - monitoring_etcd_stage_result is not failed
+      - monitoring_etcd_stage_result is not skipped
+      - not (monitoring_etcd_stage_result.unreachable | default(false))
+      - monitoring_etcd_stage_result.rc is integer
+      - monitoring_etcd_stage_result.rc == 0
+      - monitoring_etcd_stage_result.stdout is string
+      - monitoring_etcd_stage_result.stdout | length <= 1024
+      - monitoring_etcd_stage_result.stderr is string
+      - monitoring_etcd_stage_result.stderr | length == 0
+    fail_msg: Stopped etcd staging requires complete successful native evidence for every monitoring host.
+  vars:
+    monitoring_etcd_stage_result: "{{ hostvars[item][monitoring_etcd_stopped_stage_result_key] }}"
+  loop: "{{ groups.monitoring }}"
+  no_log: true
+
+- name: Validate exact all-host native stopped-stage results
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_stage_public is mapping
+      - monitoring_etcd_stage_public.keys() | list | sort == ['changed', 'revision', 'schema', 'state']
+      - monitoring_etcd_stage_public.schema is integer
+      - monitoring_etcd_stage_public.schema == 1
+      - monitoring_etcd_stage_public.changed is boolean
+      - monitoring_etcd_stage_public.changed in monitoring_etcd_stopped_stage_expected_changes
+      - monitoring_etcd_stage_public.state in monitoring_etcd_stopped_stage_expected_states
+      - monitoring_etcd_stage_public.revision == hostvars[item].monitoring_etcd_bundle_revision
+      - monitoring_etcd_stage_public.state == monitoring_etcd_stage_local.state
+    fail_msg: Stopped etcd staging requires coherent exact native results; mixed or partial state requires review.
+  vars:
+    monitoring_etcd_stage_public: "{{ hostvars[item][monitoring_etcd_stopped_stage_result_key].stdout | from_json }}"
+    monitoring_etcd_stage_local: "{{ vars[monitoring_etcd_stopped_stage_result_key].stdout | from_json }}"
+  loop: "{{ groups.monitoring }}"
+  no_log: true

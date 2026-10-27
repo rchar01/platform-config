@@ -1,0 +1,93 @@
+---
+- name: Validate the scope-independent etcd PKI identity
+  ansible.builtin.import_tasks: ../../pki_host_local_certificate/tasks/etcd_validate_identity.yml
+
+- name: Authenticate reviewed etcd sources and filesystem parents
+  ansible.builtin.import_tasks: ../../pki_host_local_certificate/tasks/etcd_sources_common.yml
+
+- name: Authenticate installed helpers trust CA and requester before helper execution
+  ansible.builtin.import_tasks: ../../pki_host_local_certificate/tasks/etcd_inspect.yml
+  vars:
+    pki_etcd_inspect_preparation: false
+
+- name: Require exact complete source and target authentication before installed code
+  ansible.builtin.assert:
+    that:
+      - pki_etcd_inspection is not failed
+      - pki_etcd_inspection is not skipped
+      - not (pki_etcd_inspection.unreachable | default(false))
+      - pki_etcd_inspection.rc is integer
+      - pki_etcd_inspection.rc == 0
+      - >-
+        (pki_etcd_inspection.stdout | from_json) == {'state': 'exact', 'trust': 'exact'}
+    fail_msg: Stopped etcd staging requires exact authenticated installed helpers trust CA and requester inputs.
+  no_log: true
+
+- name: Build the original etcd helper CLI arguments
+  ansible.builtin.import_tasks: ../../pki_host_local_certificate/tasks/etcd_arguments.yml
+
+- name: Authenticate installed etcd certificate status without mutation
+  ansible.builtin.command:
+    argv: "{{ ['/usr/local/libexec/platform-monitoring-etcd-pki', 'status'] + pki_etcd_arguments }}"
+  register: pki_etcd_result
+  changed_when: false
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Validate the original etcd status result contract
+  ansible.builtin.import_tasks: ../../pki_host_local_certificate/tasks/etcd_result.yml
+
+- name: Require completed unchanged installed etcd PKI
+  ansible.builtin.assert:
+    that:
+      - pki_etcd_result is not failed
+      - pki_etcd_result is not skipped
+      - not (pki_etcd_result.unreachable | default(false))
+      - pki_etcd_result.rc is integer
+      - pki_etcd_result.rc == 0
+      - (pki_etcd_result.stdout | from_json).status == 'installed'
+      - (pki_etcd_result.stdout | from_json).changed is sameas false
+    fail_msg: Stopped etcd staging requires authenticated installed PKI with an unchanged status observation.
+  no_log: true
+
+- name: Bind the authenticated immutable etcd version path
+  ansible.builtin.set_fact:
+    monitoring_etcd_stopped_stage_version_path: "{{ (pki_etcd_result.stdout | from_json).version_path }}"
+  no_log: true
+
+- name: Hash fixed target-local etcd PKI files without transferring key bytes
+  ansible.builtin.stat:
+    path: "{{ monitoring_etcd_stopped_stage_version_path }}/{{ item }}"
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  loop:
+    - ca-chain.crt
+    - fullchain.crt
+    - tls.key
+  register: monitoring_etcd_pki_source_stats
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Require protected complete target-local etcd PKI hash inputs
+  ansible.builtin.assert:
+    that:
+      - item is not failed
+      - item is not skipped
+      - not (item.unreachable | default(false))
+      - item.stat.exists
+      - item.stat.isreg
+      - not item.stat.islnk
+      - item.stat.uid == 0
+      - item.stat.gid == 0
+      - item.stat.nlink == 1
+      - item.stat.mode == '0600'
+      - item.stat.checksum is string
+      - item.stat.checksum is match('\A[0-9a-f]{64}\Z')
+    fail_msg: Stopped etcd staging requires protected immutable CA fullchain and key inputs.
+  loop: "{{ monitoring_etcd_pki_source_stats.results }}"
+  no_log: true

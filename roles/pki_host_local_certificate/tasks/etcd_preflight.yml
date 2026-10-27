@@ -1,0 +1,11 @@
+---
+- name: Authenticate current etcd PKI sources
+  ansible.builtin.import_tasks: etcd_sources.yml
+
+- name: Require exact installed etcd PKI prerequisites
+  ansible.builtin.include_tasks: etcd_inspect.yml
+  vars:
+    pki_etcd_inspect_preparation: false
+
+- name: Construct fixed etcd helper arguments
+  ansible.builtin.import_tasks: etcd_arguments.yml

@@ -74,11 +74,12 @@ touching Alloy. Initial process activation is implemented below; certificate
 renewal, rotation and post-completion rollback remain pending.
 Host-native collectors will keep separate Loki and Mimir identities
 and keys on their consuming hosts; tools inventory/review has no writer field
-or Loki/Mimir enum. Monitoring selects 397-day leaves, begins renewal preparation
-around 45 days before expiry and requires at least 30 days of valid, trusted,
-unrevoked overlap/rollback after rotation. Full enforcement belongs to the pending
-rotation adapters; tools require explicit days and a positive inventory-bound
-rollback declaration without a generic 30-day minimum. Renewal/overlap handling and
+or Loki/Mimir enum. The approved future monitoring policy selects 2192-day
+(approximately six-year) leaves, routine rotation around year five and at least
+30 days of valid, trusted, unrevoked predecessor overlap/rollback availability
+after successful replacement activation. Full enforcement belongs to the pending
+rotation adapters. Tools require explicit days and a positive inventory-bound rollback
+declaration without a generic 30-day minimum. Renewal/overlap handling and
 Kubernetes Secret custody remain unimplemented; existing OpenBao certificates or
 routes must not be reused for Alloy. Offline request/signing/staging evidence
 does not establish live lifecycle or delivery qualification.

@@ -57,15 +57,16 @@ class ActionModule(ActionBase):
         sources = self._task.args.get("sources")
         digests = self._task.args.get("sha256")
         ingress_root = self._task.args.get("ingress_root")
-        if set(self._task.args) != {"sources", "sha256", "ingress_root"}:
+        validate_only = set(self._task.args) == {"sources", "sha256", "validate_only"} and self._task.args["validate_only"] is True
+        if not validate_only and set(self._task.args) != {"sources", "sha256", "ingress_root"}:
             raise AnsibleActionFail("trust ingress action accepts only fixed source, digest, and ingress mappings")
         if not isinstance(sources, dict) or set(sources) != set(TRUST_NAMES):
             raise AnsibleActionFail("trust ingress action requires the exact four-key source mapping")
         if not isinstance(digests, dict) or set(digests) != set(TRUST_NAMES):
             raise AnsibleActionFail("trust ingress action requires the exact four-key digest mapping")
-        if not isinstance(ingress_root, str) or not ingress_root.startswith("/") or os.path.normpath(ingress_root) != ingress_root:
+        if not validate_only and (not isinstance(ingress_root, str) or not ingress_root.startswith("/") or os.path.normpath(ingress_root) != ingress_root):
             raise AnsibleActionFail("trust ingress destination must be an absolute canonical path")
-        if self._task.check_mode:
+        if self._task.check_mode and not validate_only:
             raise AnsibleActionFail("trust ingress transfer is unavailable in check mode")
 
         pinned: dict[str, PinnedSource] = {}
@@ -84,6 +85,10 @@ class ActionModule(ActionBase):
                 raise AnsibleActionFail("reviewed trust source paths must be distinct")
             for source in pinned.values():
                 source.recheck()
+
+            if validate_only:
+                result.update(changed=False, status="validated")
+                return result
 
             remote_tmp = self._make_tmp_path()
             changed = False

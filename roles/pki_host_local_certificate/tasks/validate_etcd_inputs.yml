@@ -1,0 +1,11 @@
+---
+- name: Require one literal monitoring etcd PKI identity
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts_all == [inventory_hostname]
+      - ansible_limit | default('') == inventory_hostname
+      - inventory_hostname in groups.get('monitoring', [])
+    fail_msg: Etcd PKI requires one literal monitoring host and explicit issue-only filesystem identity, trust and validity inputs.
+
+- name: Validate the scope-independent etcd PKI identity
+  ansible.builtin.import_tasks: etcd_validate_identity.yml

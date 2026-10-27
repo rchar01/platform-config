@@ -1,0 +1,57 @@
+---
+- name: Perform the normal etcd preparation or read-only fresh check
+  ansible.builtin.import_tasks: etcd_prepare_once.yml
+
+- name: Verify real preparation replay
+  when: not ansible_check_mode
+  block:
+    - name: Repeat normal preparation with the same fixed inputs
+      ansible.builtin.include_tasks: etcd_prepare_once.yml
+
+    - name: Require zero changes from the real second preparation
+      ansible.builtin.assert:
+        that:
+          - (pki_etcd_inspection.stdout | from_json).state == 'exact'
+          - not pki_etcd_helper_copies.changed
+          - not pki_etcd_ca_copy.changed
+          - not pki_etcd_trust_prepare.changed
+          - not pki_etcd_trust_ingress.changed
+          - not pki_host_local_certificate_trust_install_result.changed
+          - pki_host_local_certificate_trust_install_result.stderr | length == 0
+          - not pki_etcd_exchange_creation_required
+        fail_msg: The real second etcd preparation changed state or failed exact replay.
+
+    - name: Repeat read-only preparation post-check
+      ansible.builtin.include_tasks: etcd_prepare_preflight.yml
+
+- name: Authenticate exact preparation through the fixed native request check
+  when: (pki_etcd_inspection.stdout | from_json).state == 'exact'
+  block:
+    - name: Build fixed etcd arguments without a request ID
+      ansible.builtin.import_tasks: etcd_arguments.yml
+
+    - name: Check native etcd request readiness without generating a key or CSR
+      ansible.builtin.command:
+        argv: "{{ ['/usr/local/libexec/platform-monitoring-etcd-pki', 'request'] + pki_etcd_arguments + ['--check'] }}"
+      register: pki_etcd_result
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Validate the public preparation result
+      ansible.builtin.import_tasks: etcd_result.yml
+
+    - name: Require pristine native request readiness
+      ansible.builtin.assert:
+        that:
+          - (pki_etcd_result.stdout | from_json).status == 'would-create'
+          - not (pki_etcd_result.stdout | from_json).changed
+          - (pki_etcd_result.stdout | from_json).request_id is none
+          - (pki_etcd_result.stdout | from_json).version_path is none
+        fail_msg: Etcd preparation did not retain pristine request readiness.
+
+- name: Report etcd preparation without issuance
+  ansible.builtin.debug:
+    msg:
+      state: "{{ (pki_etcd_inspection.stdout | from_json).state }}"
+      request_created: false

@@ -1,0 +1,32 @@
+# Owned by platform-config monitoring_postgres: initial stopped stage only.
+[Unit]
+Description=Monitoring PostgreSQL and Patroni (staged only)
+RequiresMountsFor=/srv/monitoring/postgresql/data /srv/monitoring/postgresql/wal
+
+[Container]
+Image=codeberg.org/rch/postgres-patroni@sha256:d8146b724297381532a7f0b6dcaefd114de4350785e4ac493237ab3202c061d8
+Pull=never
+ContainerName=monitoring-postgres
+Network=host
+User=26:26
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+ShmSize=128m
+Environment=MALLOC_ARENA_MAX=1
+EnvironmentFile=/etc/monitoring/postgres/credentials.env
+Tmpfs=/run/postgresql:rw,noexec,nosuid,nodev,size=16m,mode=1777
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+Tmpfs=/var/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+Tmpfs=/var/spool/pgbackrest:rw,noexec,nosuid,nodev,size=16m,mode=1777
+Volume=/etc/monitoring/postgres/patroni.yml:/etc/patroni/patroni.yml:ro
+Volume=/srv/monitoring/postgresql/data:/var/lib/pgsql/18/data:rw
+Volume=/srv/monitoring/postgresql/wal:/var/lib/pgsql/18/wal:rw
+{% for purpose in ['server', 'peer', 'etcd'] %}
+{% for field, filename in [('ca_file', 'ca.crt'), ('cert_file', 'tls.crt'), ('key_file', 'tls.key')] %}
+Volume={{ monitoring_postgres_pki[purpose][field] }}:/etc/patroni/pki/{{ purpose }}/{{ filename }}:ro
+{% endfor %}
+{% endfor %}
+
+[Service]
+TimeoutStartSec=90

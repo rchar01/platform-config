@@ -1,0 +1,26 @@
+---
+- name: Validate bounded native etcd PKI result fields
+  ansible.builtin.assert:
+    that:
+      - pki_etcd_result.rc == 0
+      - pki_etcd_result.stderr | length == 0
+      - pki_etcd_result.stdout | length <= 8192
+      - pki_etcd_public is mapping
+      - pki_etcd_public.schema is integer
+      - pki_etcd_public.schema == 1
+      - pki_etcd_public.changed is boolean
+      - pki_etcd_public.status in ['would-create', 'not-requested', 'request-pending', 'request-expired', 'response-ready', 'installed']
+      - pki_etcd_public.request_id is none or (pki_etcd_public.request_id is string and pki_etcd_public.request_id is match('\A[0-9a-f]{32}\Z'))
+      - >-
+        (pki_etcd_public.status in ['would-create', 'not-requested'] and pki_etcd_public.request_id is none)
+        or (pki_etcd_public.status not in ['would-create', 'not-requested'] and pki_etcd_public.request_id is not none)
+      - >-
+        pki_etcd_public.version_path is none
+        or (pki_etcd_public.version_path is string and pki_etcd_public.request_id is not none
+            and pki_etcd_public.version_path == pki_host_local_certificate_versions_root ~ '/' ~ pki_etcd_public.request_id)
+      - pki_etcd_public.status != 'installed' or pki_etcd_public.version_path is not none
+      - pki_etcd_public.status == 'installed' or pki_etcd_public.version_path is none
+    fail_msg: The etcd PKI helper returned an incomplete or unsafe result.
+  vars:
+    pki_etcd_public: "{{ pki_etcd_result.stdout | from_json }}"
+  no_log: true

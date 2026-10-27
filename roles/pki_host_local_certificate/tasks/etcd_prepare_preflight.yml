@@ -1,0 +1,8 @@
+---
+- name: Authenticate etcd preparation sources
+  ansible.builtin.import_tasks: etcd_sources.yml
+
+- name: Admit only absent or exact preparation without retained issuance state
+  ansible.builtin.include_tasks: etcd_inspect.yml
+  vars:
+    pki_etcd_inspect_preparation: true

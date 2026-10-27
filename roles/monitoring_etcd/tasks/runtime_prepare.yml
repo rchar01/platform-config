@@ -1,0 +1,54 @@
+---
+- name: Authenticate and render the shared stopped-source contract
+  ansible.builtin.import_tasks: stopped_stage_preflight.yml
+
+- name: Require existing runtime and security lifecycle intent
+  ansible.builtin.assert:
+    that:
+      - firewalld_service_enabled | default(none) is sameas true
+      - firewalld_service_state | default('') == 'started'
+      - firewalld_dependencies_ready | default(true) is sameas true
+      - monitoring_etcd_selinux_manage is sameas true
+      - monitoring_etcd_firewalld_manage is sameas true
+      - monitoring_etcd_bootstrap_require_selinux_enforcing is sameas true
+      - podman_host_package_name | default('podman') == 'podman'
+      - podman_host_versionlock_path | default('/etc/dnf/plugins/versionlock.list') == '/etc/dnf/plugins/versionlock.list'
+      - podman_host_versionlock_package | default('python3-dnf-plugin-versionlock') == 'python3-dnf-plugin-versionlock'
+      - podman_host_package_nevra | default('') is string
+      - podman_host_package_nevra | default('') is match('^podman-[0-9]+:[0-9][A-Za-z0-9._+~-]*-[A-Za-z0-9._+~]+[.]x86_64$')
+      - hostvars[item].podman_host_package_nevra == podman_host_package_nevra
+    fail_msg: Runtime preparation requires preinstalled pinned Podman, active enabled firewalld and enforcing SELinux intent.
+  loop: "{{ groups.monitoring }}"
+
+- name: Build the existing etcd firewall policy without mutation
+  ansible.builtin.import_tasks: firewalld_rules.yml
+
+- name: Bind the fixed runtime-preparation inputs
+  ansible.builtin.set_fact:
+    monitoring_etcd_runtime_inputs:
+      staging_source: "{{ lookup('ansible.builtin.file', role_path ~ '/files/stopped-stage.py') }}"
+      staging: "{{ monitoring_etcd_stopped_stage_inputs }}"
+      security:
+        zone: "{{ monitoring_etcd_firewalld_zone }}"
+        rules: "{{ monitoring_etcd_current_firewalld_rules | unique | sort }}"
+        manifest: "{{ {'zone': monitoring_etcd_firewalld_zone, 'rich_rules': monitoring_etcd_current_firewalld_rules | unique | sort} | to_nice_yaml }}"
+        podman_nevra: "{{ podman_host_package_nevra }}"
+  no_log: true
+
+- name: Admit every host before runtime preparation writes
+  ansible.builtin.import_tasks: runtime_prepare_inspect.yml
+
+- name: Remember the admitted preparation state
+  ansible.builtin.set_fact:
+    monitoring_etcd_runtime_initial_state: "{{ (monitoring_etcd_runtime_observation.stdout | from_json).state }}"
+
+- name: Prepare and prove a real zero-change second action
+  ansible.builtin.import_tasks: runtime_prepare_apply.yml
+  when: not ansible_check_mode
+
+- name: Report stopped etcd runtime preparation
+  ansible.builtin.debug:
+    msg:
+      state: "{{ ('preparation-required' if monitoring_etcd_runtime_initial_state == 'fresh' else 'prepared') if ansible_check_mode else 'prepared' }}"
+      revision: "{{ monitoring_etcd_bundle_revision }}"
+  changed_when: ansible_check_mode and monitoring_etcd_runtime_initial_state == 'fresh'

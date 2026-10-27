@@ -1,0 +1,24 @@
+---
+- name: Validate stopped monitoring etcd configuration and TLS in isolation
+  hosts: all
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require the complete simultaneous monitoring etcd validation scope
+      ansible.builtin.assert:
+        that:
+          - ansible_limit | default('') | length > 0
+          - groups.get('monitoring', []) | length == 3
+          - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+          - ansible_play_batch | sort == groups.get('monitoring', []) | sort
+        fail_msg: Isolated etcd validation requires an explicit limit selecting all three monitoring hosts in one batch.
+
+    - name: Resolve only absent task-only defaults
+      ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/etcd_defaults.yml
+
+    - name: Validate through the fixed isolated runtime entry
+      ansible.builtin.include_tasks: ../roles/monitoring_etcd/tasks/isolated_validate.yml
+      vars:
+        role_path: "{{ playbook_dir }}/../roles/monitoring_etcd"

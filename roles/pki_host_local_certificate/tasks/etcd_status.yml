@@ -1,0 +1,28 @@
+---
+- name: Authenticate current inputs before read-only etcd certificate status
+  ansible.builtin.import_tasks: etcd_preflight.yml
+
+- name: Observe native etcd certificate status without mutation
+  ansible.builtin.command:
+    argv: "{{ ['/usr/local/libexec/platform-monitoring-etcd-pki', 'status'] + pki_etcd_arguments }}"
+  register: pki_etcd_result
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Validate the public etcd status result
+  ansible.builtin.import_tasks: etcd_result.yml
+
+- name: Require an inherently read-only etcd status observation
+  ansible.builtin.assert:
+    that:
+      - not (pki_etcd_result.stdout | from_json).changed
+      - (pki_etcd_result.stdout | from_json).status in ['not-requested', 'request-pending', 'request-expired', 'response-ready', 'installed']
+    fail_msg: Etcd status returned an invalid read-only observation.
+
+- name: Report bounded public etcd certificate status
+  ansible.builtin.debug:
+    msg:
+      status: "{{ (pki_etcd_result.stdout | from_json).status }}"
+      request_id: "{{ (pki_etcd_result.stdout | from_json).request_id }}"
+      version_path: "{{ (pki_etcd_result.stdout | from_json).version_path }}"

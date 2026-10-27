@@ -282,24 +282,51 @@ inventory owns the policy, and htpasswd copying suppresses logs and diffs.
 
 ### Monitoring
 
+The initial [etcd certificate workflow](docs/monitoring-etcd-pki.md) provides
+fixed single-host preparation, target-local request, authenticated file-only
+installation and read-only status. It reuses the offline exchange, verifies real
+preparation/install replay, and keeps service consumption and activation separate.
+The separate [stopped etcd handoff](docs/monitoring-etcd-stopped-stage.md)
+authenticates all three installed identities and their common CA before publishing
+the existing bundle and non-installable Quadlet, with exact zero-change replay.
+The separate [isolated etcd validation](docs/monitoring-etcd-validation.md) route
+checks prerequisites and tests client/peer TLS using temporary target-local copies
+and disposable singleton data. Runtime/security preparation and real-cluster
+bootstrap remain separate.
+An opt-in [local image proof](docs/monitoring-etcd-validation.md#opt-in-image-backed-proof)
+exercises the pinned image's TLS, cleanup and runtime-cap paths with synthetic PKI.
+The separate [stopped runtime preparation](docs/monitoring-etcd-runtime-preparation.md)
+route prepares empty-data ownership and SELinux/firewall policy using preinstalled
+tooling, with real zero-change replay and no systemd or bootstrap actions.
+
 The replacement monitoring stack remains gated. The focused
 [monitoring HAProxy role](roles/monitoring_haproxy/README.md) verifies bundle
 contents and metadata against reviewed inputs before reuse, including in check
 mode; drift is rejected rather than repaired. This does not establish full-stack
 deployment or dev GitLab qualification.
+The [PostgreSQL/Patroni staging role](roles/monitoring_postgres/README.md) validates
+all three targets before publishing only a stopped configuration and Quadlet.
+It requires an explicit private backend port distinct from HAProxy's public
+`5432`, and server certificates covering both direct node and shared service names.
+Bootstrap and activation remain unavailable; the pinned runtime's quorum-validator
+and peer REST hostname-verification limitations must be resolved first.
 The host-native [Alloy role](roles/grafana_alloy/README.md#loki-tls-inputs) supports
 separate Loki mTLS file references with early input/file checks. The shared
 [PKI role](roles/pki_host_local_certificate/README.md#initial-client-request-and-staging)
 supports issue-only client requests and authenticated immutable staging. Alloy's
 [guarded initial start](roles/grafana_alloy/README.md#guarded-initial-start) consumes
 those direct paths with signed inventory binding and failed-start recovery.
-The [fresh Alloy installation workflow](docs/alloy-initial-install.md) provides
-fixed playbooks for boundary review, initial issue/staging, stopped installation,
-preparation and first start.
+The [fresh Alloy installation workflow](docs/alloy-initial-install.md) includes
+fixed playbooks for boundary review, separate filesystem client-PKI preparation
+with native read-only request readiness, initial issue/staging, stopped
+installation, process preparation and first start.
 Its [read-only renewal preflight](roles/grafana_alloy/README.md#read-only-renewal-preflight)
 authenticates the first predecessor and all configured writers, reporting validity under
 the existing locks before a future renewal handoff.
 Renewal, overlap enforcement and full monitoring delivery qualification remain pending.
+The [monitoring certificate policy](docs/pki-exchange-setup.md#monitoring-pki-direction)
+selects 2192-day leaves and routine rotation around year five; issuer validity
+and the complete rotation workflow still require qualification.
 
 ## Repository Family
 

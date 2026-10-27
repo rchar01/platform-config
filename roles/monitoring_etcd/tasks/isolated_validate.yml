@@ -1,0 +1,42 @@
+---
+- name: Authenticate and render the shared stopped-source contract
+  ansible.builtin.import_tasks: stopped_stage_preflight.yml
+
+- name: Bind the exact stopped-source input for isolated validation
+  ansible.builtin.set_fact:
+    monitoring_etcd_isolated_validate_inputs:
+      staging_source: "{{ lookup('ansible.builtin.file', role_path ~ '/files/stopped-stage.py') }}"
+      staging: "{{ monitoring_etcd_stopped_stage_inputs }}"
+  no_log: true
+
+- name: Check isolated etcd prerequisites on every host before any test
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/isolated-validate.py') }}"
+      - check
+    stdin: "{{ monitoring_etcd_isolated_validate_inputs | to_json }}"
+  register: monitoring_etcd_isolated_validate_check
+  changed_when: false
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Require complete all-host isolated-validation prerequisites
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_isolated_validate_check
+    monitoring_etcd_stopped_stage_expected_states: ['ready']
+    monitoring_etcd_stopped_stage_expected_changes: [false]
+
+- name: Run the disposable proof and read-only post-check
+  ansible.builtin.import_tasks: isolated_validate_test.yml
+  when: not ansible_check_mode
+
+- name: Report isolated etcd validation for this invocation
+  ansible.builtin.debug:
+    msg:
+      state: "{{ 'prerequisites-only' if ansible_check_mode else 'validated-this-invocation' }}"
+      revision: "{{ monitoring_etcd_bundle_revision }}"

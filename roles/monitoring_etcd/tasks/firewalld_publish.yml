@@ -1,0 +1,35 @@
+---
+- name: Enable current monitoring etcd firewalld policy
+  ansible.posix.firewalld:
+    zone: "{{ monitoring_etcd_firewalld_zone }}"
+    rich_rule: "{{ monitoring_etcd_firewalld_rule }}"
+    permanent: true
+    immediate: >-
+      {{
+        firewalld_service_state | default('stopped')
+        in ['started', 'restarted', 'reloaded']
+      }}
+    offline: true
+    state: enabled
+  loop: "{{ monitoring_etcd_current_firewalld_rules | unique | sort }}"
+  loop_control:
+    loop_var: monitoring_etcd_firewalld_rule
+  register: monitoring_etcd_firewalld_rules_result
+  when: firewalld_dependencies_ready | default(true) | bool
+
+- name: Write monitoring etcd firewalld manifest
+  ansible.builtin.copy:
+    dest: "{{ monitoring_etcd_firewalld_manifest_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: >-
+      {{
+        {
+          'zone': monitoring_etcd_firewalld_zone,
+          'rich_rules': monitoring_etcd_current_firewalld_rules | unique | sort
+        }
+        | to_nice_yaml
+      }}
+  register: monitoring_etcd_firewalld_manifest_result
+  when: firewalld_dependencies_ready | default(true) | bool

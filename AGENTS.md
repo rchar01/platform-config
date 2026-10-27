@@ -59,7 +59,86 @@
 
 ## Monitoring Boundary
 
-- Fresh Alloy installation uses the fixed boundary/client-request/client-stage,
+- Initial etcd PKI uses fixed `monitoring-etcd-pki-prepare/request/install/status`
+  playbooks, one literal host from the coherent three-member monitoring cohort.
+  Keep task-only pre-consumption guards, empty mounted data, absent service owners,
+  source-pinned helpers/trust/CA and preprovisioned requester/transfer identities.
+  Preparation is read-only in check mode and rejects incomplete retained trust
+  preparation before copies. Require CA issuer SKI and lifetime compatibility
+  before request creation; artifact scan errors must fail closed. Reuse the frozen
+  trust helper and `platform_pki_certificate.py` primitives through the separate
+  initial-only `platform-monitoring-etcd-pki`; keep all five OpenBao receipt-bound
+  helper/module bytes unchanged. Use the same signed three/six-file exchange,
+  authenticate before root-only immutable publication, retain transfer payloads
+  and unknown stages, and reject request-after-install. Prepare/install require
+  real zero-change second actions; status/check remain read-only. No selectors,
+  installed registry, service consumption/start, target renewal or GitLab adapter.
+  Exclude concurrent PKI/lifecycle/out-of-band mutations. Offline interop is not
+  live transfer or service qualification; see `docs/monitoring-etcd-pki.md`.
+
+- `monitoring-etcd-stopped-stage.yml` is a separate full-cohort source-only handoff.
+  Keep task-only linear all-host admission before writes, unchanged Step 3 helpers
+  and literal single-host guards, authenticated installed status and cohort-equal
+  reviewed/installed CA bytes. Derive fixed CA/fullchain/key paths on the target;
+  preserve existing template bytes and ordered bundle contracts. Require the exact
+  preloaded image, empty mount, absent service owners and complete fresh or exact
+  stopped artifacts. Reject scan errors, drift and partial/mixed state without
+  repair or cleanup. Publish exact single-link bundle files, the existing service
+  pointer and a non-installable Quadlet only; require a real zero-change second
+  apply and read-only post-check. No base roles, pulls, data ownership, security
+  policy, systemd actions or native etcd validator. Keep controller-source staging
+  unchanged. File staging does not qualify runtime/TLS/bootstrap or rotation;
+  exclude concurrent lifecycle/out-of-band mutations. See
+  `docs/monitoring-etcd-stopped-stage.md`.
+
+- `monitoring-etcd-validate.yml` is a separate full-cohort task-only isolated
+  proof after exact stopped staging. Reuse authenticated source/bundle admission
+  and hold PKI/destination bindings through target-only temporary copies, test and
+  cleanup. Check mode is prerequisite-only. Preserve TLS/identity bytes; derive
+  only wildcard namespace listeners, singleton membership and an isolated token
+  because fresh three-member client serving requires quorum. Use the pinned
+  preloaded image, network none, descriptor-bound namespace, private tmpfs data,
+  explicit runtime cap and strict client/peer positive and negative TLS probes.
+  Require exact leaf identity, owned CID stop/removal, clean exit and unchanged
+  stopped-state post-check. Retain uncertain cleanup; no receipts, selectors,
+  systemd, policy/data preparation or real bootstrap. Synthetic TLS/command tests
+  are not pinned-image/target-runtime qualification. See
+  `docs/monitoring-etcd-validation.md`.
+
+- `monitoring-etcd-runtime-prepare.yml` is task-only full-cohort stopped data/security
+  preparation. Authenticate installed PKI/staged bytes and all-host prerequisites
+  before writes; require preinstalled pinned tooling/image, active/enabled firewalld
+  and enforcing SELinux. Reuse data ownership and scoped SELinux/firewall tasks;
+  reject partial/mixed/foreign state, preserve unrelated policy, and require real
+  zero-change replay plus read-only post-check. No packages, pulls, PKI/bundle
+  changes, daemon reload, unit generation or service actions. Inspection locks
+  do not span Ansible mutations; exclude concurrent lifecycle/security/out-of-band
+  work. Native host qualification and target-local bootstrap remain separate. See
+  `docs/monitoring-etcd-runtime-preparation.md`.
+
+- `monitoring_postgres` is initial source-file staging only, disabled by default.
+  Require exact full three-host monitoring selection and a linear all-host
+  read-only barrier before either config or Quadlet write. Use dedicated etcd
+  identities, actual local IPv4, exact preloaded runtime, empty independent
+  mounts, target-local protected PKI/credentials and exact source replay. Reject
+  loaded/generated/foreign units, retained processes/containers/data and drift;
+  never repair, initialize, pull, reload systemd or start a service. Keep no
+  handlers, dependencies, Install section, selectors or lifecycle records.
+  Require explicit cohort-equal private database/REST ports, distinct from each
+  other, etcd and the public HAProxy `5432` frontend. Server leaves must cover both
+  direct node DNS and the cohort-equal shared `monitoring_postgres_dns`; verify
+  both hostnames. Client leaves bind controlled DNs without server SANs. Preserve strict
+  quorum and TLS settings; native blocker detection is not validation success.
+  Resolve the pinned Patroni quorum-validator and daemon peer-hostname limitations
+  before any activation path. See `roles/monitoring_postgres/README.md`.
+
+- Monitoring certificate policy selects 2192-day leaves, routine rotation around
+  year five and at least 30 days of valid, trusted, unrevoked predecessor hold
+  after successful replacement. Require sufficient issuer-chain validity; retain
+  existing signer defaults and signed inventory enforcement. Initial staging does
+  not implement rotation. See `docs/pki-exchange-setup.md#monitoring-pki-direction`.
+
+- Fresh Alloy installation uses the fixed boundary/client-prepare/client-request/client-stage,
   stopped-stage, initial-prepare/start/status/recover playbooks, one literal host
   at a time. Keep offline signing separate and client issuance predecessor-free.
   `initial_stage` rejects active/enabled/unknown units and retained process owners
@@ -67,6 +146,18 @@
   Reuse existing roles, defaults and validators; no variable-selected actions or
   automatic inclusion in `site.yml`/combined monitoring. Renewal preflight is not
   a fresh-install prerequisite. See `docs/alloy-initial-install.md`.
+
+- `pki-client-prepare.yml` is filesystem-only, initial-only and task-only: resolve
+  absent defaults without overwriting inventory; require preinstalled Python crypto,
+  protected requester key, reviewed trust and existing non-root transfer identity.
+  Check is read-only, including fresh state. Reuse existing helper/trust installation
+  and fixed exchange parents, then native `request --check` without CSR creation.
+  Shared helpers admit absent/exact bytes; reject drift, partial/foreign trust,
+  retained request/version/exchange state before installation. Require real
+  zero-change preparation replay and post-check before requests; never rerun
+  preparation after issuance. Keep request/staging protocols and dependencies
+  unchanged, and exclude concurrent PKI/out-of-band changes. Metadata readiness
+  is not SSH/SFTP qualification or live monitoring exchange.
 
 - Client PKI request/staging reuses `pki_host_local_certificate` with the fixed
   issue-only `client-stage-v1` adapter and `client-p384-sha384-v1` profile. Preserve

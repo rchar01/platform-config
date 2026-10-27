@@ -3,6 +3,42 @@
 Disabled-by-default convergence contract for the dedicated three-member etcd
 cluster used only by Patroni.
 
+The separate [initial target-local PKI workflow](../../docs/monitoring-etcd-pki.md)
+uses fixed preparation/request/install/status playbooks, one literal member of
+the declared three-host cohort at a time. Its task-only `pki_boundary.yml` rejects
+retained data, configuration and service owners before certificate operations,
+including check mode. Installed versions remain root-only.
+
+`playbooks/monitoring-etcd-stopped-stage.yml` provides the separate
+[target-local source-file handoff](../../docs/monitoring-etcd-stopped-stage.md).
+It requires all three hosts in one linear batch, authenticates their installed
+PKI and common CA before any write, and reuses the bundle contract and templates.
+It publishes the bundle/current link and non-installable Quadlet only, with a real
+zero-change second apply and read-only post-check. Exact replay rejects drift and
+retains partial state. Packages, image pulls, data ownership, security policy,
+systemd actions and disposable runtime validation remain separate prerequisites
+or later gates. The ordinary controller-source convergence described below keeps
+its existing mutation sequence.
+
+The separate [isolated validation](../../docs/monitoring-etcd-validation.md)
+entry, `playbooks/monitoring-etcd-validate.yml`, requires exact stopped artifacts
+and all-host read-only admission. It tests client/peer TLS with temporary local
+PKI copies and a derived singleton in a network-isolated container, verifies
+owned cleanup and rechecks unchanged real state. Check mode observes prerequisites
+only; successful normal execution is evidence for that invocation, not a durable
+bootstrap authorization or three-member/runtime-policy qualification.
+The opt-in [image-backed proof](../../docs/monitoring-etcd-validation.md#opt-in-image-backed-proof)
+exercises these disposable runtime paths with synthetic certificates, including
+malformed configuration and runtime-cap recovery. Full target orchestration and
+host-service SELinux qualification remain separate.
+
+The fixed [runtime-preparation entry](../../docs/monitoring-etcd-runtime-preparation.md),
+`playbooks/monitoring-etcd-runtime-prepare.yml`, reuses data ownership and security
+tasks after coherent all-host admission. It requires preinstalled pinned tooling,
+active/enabled firewalld and enforcing SELinux. Check mode is read-only; normal
+execution requires real zero-change replay and a stopped-state post-check.
+Generated units remain absent; target-local bootstrap is a separate handoff.
+
 This slice locks the official etcd `3.6.14` image by immutable index digest,
 requires an explicit UID/GID `10001` runtime override because the upstream image
 declares root, and renders a host-network Quadlet with a read-only root,

@@ -1,0 +1,68 @@
+---
+- name: Require approved simultaneous stopped-source ownership
+  ansible.builtin.assert:
+    that:
+      - ansible_limit | default('') | length > 0
+      - groups.get('monitoring', []) | length == 3
+      - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+      - ansible_play_batch | sort == groups.get('monitoring', []) | sort
+      - monitoring_etcd_enabled is sameas true
+      - monitoring_etcd_contract_ready is sameas true
+      - monitoring_etcd_orchestration_ready | default(false) is sameas true
+      - monitoring_etcd_converge is sameas true
+      - monitoring_etcd_service_enabled is sameas false
+      - monitoring_etcd_service_state == 'stopped'
+      - monitoring_etcd_bootstrap_ready is sameas false
+      - monitoring_etcd_activation_ready is sameas false
+      - monitoring_etcd_tls_ca_src == ''
+      - monitoring_etcd_tls_cert_src == ''
+      - monitoring_etcd_tls_key_src == ''
+      - monitoring_etcd_data_fstype == 'xfs'
+    fail_msg: Stopped etcd staging requires the full approved inactive cohort and exclusively installed target-local PKI.
+
+- name: Require the approved stopped etcd certificate lifetime
+  ansible.builtin.assert:
+    that:
+      - pki_host_local_certificate_validity_days is integer
+      - pki_host_local_certificate_validity_days == 2192
+    fail_msg: Stopped etcd staging requires the approved 2192-day certificate lifetime.
+
+- name: Validate the shared monitoring etcd service contract
+  ansible.builtin.import_tasks: validate_service.yml
+
+- name: Validate the shared monitoring etcd member contract
+  ansible.builtin.import_tasks: validate_cluster.yml
+
+- name: Reject unapproved stopped etcd template overrides
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_template_node_name | default(monitoring_etcd_node_name) == monitoring_etcd_node_name
+      - monitoring_etcd_template_node_address | default(monitoring_etcd_node_address) == monitoring_etcd_node_address
+      - monitoring_etcd_template_node_dns | default(monitoring_etcd_node_dns) == monitoring_etcd_node_dns
+      - monitoring_etcd_template_log_level | default(monitoring_etcd_log_level) == monitoring_etcd_log_level
+      - monitoring_etcd_quadlet_install_enabled | default(false) is sameas false
+    fail_msg: Stopped etcd templates require the exact local identity, declared logging and no Install section.
+
+- name: Bind the complete cohort-equal etcd configuration
+  ansible.builtin.set_fact:
+    monitoring_etcd_stopped_stage_cohort_contract: >-
+      {%- set ns = namespace(contract={}) -%}
+      {%- for key in (monitoring_etcd_pki_boundary_defaults.keys() | list
+                      + monitoring_etcd_stopped_stage_immutable.keys() | list) -%}
+        {%- if key not in ['monitoring_etcd_node_name', 'monitoring_etcd_node_address',
+                           'monitoring_etcd_node_dns', 'monitoring_etcd_data_mount_source'] -%}
+          {%- set ns.contract = ns.contract | combine({key: vars[key]}) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.contract }}
+  no_log: true
+
+- name: Require all-host configuration agreement and distinct node bindings
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].monitoring_etcd_stopped_stage_cohort_contract == monitoring_etcd_stopped_stage_cohort_contract
+      - groups.monitoring | map('extract', hostvars, 'monitoring_etcd_node_name') | unique | length == 3
+      - groups.monitoring | map('extract', hostvars, 'pki_host_local_certificate_service') | unique | length == 3
+    fail_msg: Stopped etcd staging requires identical cohort configuration and three distinct member and PKI identities.
+  loop: "{{ groups.monitoring }}"
+  no_log: true

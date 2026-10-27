@@ -1,0 +1,15 @@
+---
+- name: Authenticate pinned etcd package trust and CA sources
+  monitoring_etcd_pki_sources:
+    sources: "{{ pki_host_local_certificate_trust_sources }}"
+    sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+    ca_source: "{{ pki_host_local_certificate_reviewed_ca_source }}"
+    ca_sha256: "{{ pki_host_local_certificate_reviewed_ca_sha256 }}"
+    requester_principal: "{{ pki_host_local_certificate_requester_principal }}"
+    response_principal: "{{ pki_host_local_certificate_response_principal }}"
+    validity_days: "{{ pki_host_local_certificate_validity_days }}"
+  register: pki_etcd_sources
+  no_log: true
+
+- name: Validate fixed filesystem exchange parents without mutation
+  ansible.builtin.import_tasks: filesystem_preflight.yml

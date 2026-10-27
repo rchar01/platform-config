@@ -1,0 +1,51 @@
+---
+- name: Build current monitoring etcd firewalld policy
+  ansible.builtin.set_fact:
+    monitoring_etcd_current_firewalld_rules: []
+
+- name: Add monitoring etcd client firewalld policy
+  ansible.builtin.set_fact:
+    monitoring_etcd_current_firewalld_rules: >-
+      {{
+        monitoring_etcd_current_firewalld_rules
+        + [
+          'rule family="ipv4" source address="' ~ monitoring_etcd_source
+          ~ '" port port="' ~ (monitoring_etcd_client_port | string)
+          ~ '" protocol="tcp" accept'
+        ]
+      }}
+  loop: >-
+    {{
+      (
+        monitoring_etcd_cluster_members
+        | map(attribute='address')
+        | map('regex_replace', '$', '/32')
+        | list
+        + monitoring_etcd_client_allowed_sources
+      )
+      | unique
+      | sort
+    }}
+  loop_control:
+    loop_var: monitoring_etcd_source
+
+- name: Add monitoring etcd peer firewalld policy
+  ansible.builtin.set_fact:
+    monitoring_etcd_current_firewalld_rules: >-
+      {{
+        monitoring_etcd_current_firewalld_rules
+        + [
+          'rule family="ipv4" source address="' ~ monitoring_etcd_member.address
+          ~ '/32" port port="' ~ (monitoring_etcd_peer_port | string)
+          ~ '" protocol="tcp" accept'
+        ]
+      }}
+  loop: >-
+    {{
+      monitoring_etcd_cluster_members
+      | rejectattr('name', 'equalto', monitoring_etcd_node_name)
+      | list
+    }}
+  loop_control:
+    loop_var: monitoring_etcd_member
+    label: "{{ monitoring_etcd_member.name }}"

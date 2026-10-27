@@ -1,0 +1,98 @@
+---
+- name: Require the issue-only filesystem etcd identity contract
+  ansible.builtin.assert:
+    that:
+      - pki_host_local_certificate_service is string
+      - pki_host_local_certificate_service is match('\A[a-z0-9][a-z0-9-]{0,62}\Z')
+      - pki_host_local_certificate_target == inventory_hostname
+      - pki_host_local_certificate_requester_principal == inventory_hostname
+      - pki_host_local_certificate_operation == 'issue'
+      - pki_host_local_certificate_profile == 'etcd-node-p384-sha384-v1'
+      - pki_host_local_certificate_service_adapter == 'etcd-file-v1'
+      - pki_host_local_certificate_transport == 'filesystem'
+      - pki_host_local_certificate_current_cert_sha256 == 'none'
+      - pki_host_local_certificate_current_cert_path == ''
+      - pki_host_local_certificate_request_namespace == 'platform-pki-csr-request-v2'
+      - pki_host_local_certificate_subject_cn == ''
+      - pki_host_local_certificate_subject_ou == ''
+      - pki_host_local_certificate_subject_o == ''
+      - pki_host_local_certificate_subject_c == ''
+      - pki_host_local_certificate_inventory_sha256 is string
+      - pki_host_local_certificate_inventory_sha256 is match('\A[0-9a-f]{64}\Z')
+      - pki_host_local_certificate_common_name is string
+      - pki_host_local_certificate_common_name | length > 0
+      - pki_host_local_certificate_common_name == monitoring_etcd_node_dns
+      - pki_host_local_certificate_dns_sans | type_debug == 'list'
+      - pki_host_local_certificate_ip_sans | type_debug == 'list'
+      - pki_host_local_certificate_common_name in pki_host_local_certificate_dns_sans
+      - pki_host_local_certificate_dns_sans | unique | length == pki_host_local_certificate_dns_sans | length
+      - pki_host_local_certificate_ip_sans in [[], [monitoring_etcd_node_address]]
+      - pki_host_local_certificate_validity_days is integer
+      - pki_host_local_certificate_validity_days >= 1
+      - pki_host_local_certificate_validity_days <= 365000
+      - pki_host_local_certificate_minimum_remaining_lifetime_seconds is integer
+      - pki_host_local_certificate_minimum_remaining_lifetime_seconds > 0
+      - pki_host_local_certificate_request_ttl_seconds is integer
+      - pki_host_local_certificate_request_ttl_seconds >= 1
+      - pki_host_local_certificate_request_ttl_seconds <= 604800
+      - pki_host_local_certificate_filesystem_owner_uid is integer
+      - pki_host_local_certificate_filesystem_owner_uid > 0
+      - pki_host_local_certificate_trust_helper_path == '/usr/local/libexec/platform-pki-host-local-trust'
+      - pki_host_local_certificate_reviewed_ca_target_path == '/etc/platform-config/monitoring-etcd-ca.crt'
+      - pki_host_local_certificate_reviewed_ca_mode == '0644'
+      - pki_host_local_certificate_reviewed_ca_sha256 is string
+      - pki_host_local_certificate_reviewed_ca_sha256 is match('\A[0-9a-f]{64}\Z')
+      - pki_host_local_certificate_pending_root | basename == 'tls-pending'
+      - pki_host_local_certificate_versions_root | basename == 'tls-versions'
+    fail_msg: Etcd PKI requires explicit issue-only filesystem identity, trust and validity inputs.
+
+- name: Require canonical etcd PKI paths
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match('\A/[A-Za-z0-9_@%+=:,.-]+(/[A-Za-z0-9_@%+=:,.-]+)*\Z')
+      - item is not search('(^|/)\.\.?(/|$)')
+    fail_msg: Etcd PKI requires explicit canonical absolute paths.
+  loop:
+    - "{{ pki_host_local_certificate_state_root }}"
+    - "{{ pki_host_local_certificate_pending_root }}"
+    - "{{ pki_host_local_certificate_versions_root }}"
+    - "{{ pki_host_local_certificate_request_signing_key_path }}"
+    - "{{ pki_host_local_certificate_filesystem_exchange_root }}"
+    - "{{ pki_host_local_certificate_reviewed_ca_source }}"
+
+- name: Validate the frozen trust input contract
+  ansible.builtin.import_tasks: validate_trust.yml
+
+- name: Reject overlapping etcd PKI roots and protected destinations
+  ansible.builtin.assert:
+    that:
+      - pki_etcd_paths_disjoint
+    fail_msg: Etcd PKI roots, helpers, CA, requester key and service configuration/data must be disjoint.
+  vars:
+    pki_etcd_paths_disjoint: >-
+      {%- set ns = namespace(valid=true) -%}
+      {%- set roots = [pki_host_local_certificate_state_root,
+                      pki_host_local_certificate_pending_root,
+                      pki_host_local_certificate_versions_root,
+                      pki_host_local_certificate_filesystem_exchange_root] -%}
+      {%- set protected = ['/usr/local/libexec/platform-monitoring-etcd-pki',
+                          '/usr/local/libexec/platform_pki_certificate.py',
+                          '/usr/local/libexec/platform-pki-host-local-trust',
+                          '/etc/platform-config/monitoring-etcd-ca.crt',
+                          pki_host_local_certificate_request_signing_key_path] -%}
+      {%- set service = [monitoring_etcd_data_dir, monitoring_etcd_config_dir,
+                        monitoring_etcd_bundle_root, monitoring_etcd_current_link,
+                        monitoring_etcd_config_path, monitoring_etcd_tls_dir,
+                        monitoring_etcd_tls_ca_path, monitoring_etcd_tls_cert_path, monitoring_etcd_tls_key_path,
+                        monitoring_etcd_quadlet_dir, monitoring_etcd_quadlet_path,
+                        monitoring_etcd_bootstrap_marker_path] -%}
+      {%- for path in roots + protected -%}
+        {%- for other in roots + protected + service -%}
+          {%- if (path != other and (path.startswith(other ~ '/') or other.startswith(path ~ '/')))
+                 or (path == other and (roots + protected + service).count(path) > 1) -%}
+            {%- set ns.valid = false -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.valid }}

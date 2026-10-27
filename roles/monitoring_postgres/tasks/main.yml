@@ -1,0 +1,9 @@
+---
+- name: Validate PostgreSQL ownership selector
+  ansible.builtin.assert:
+    that:
+      - monitoring_postgres_enabled is boolean
+
+- name: Stage explicitly owned stopped PostgreSQL
+  ansible.builtin.include_tasks: stage.yml
+  when: monitoring_postgres_enabled

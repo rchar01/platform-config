@@ -1,0 +1,22 @@
+---
+- name: Inspect authenticated stopped etcd runtime preparation without mutation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/runtime-prepare-preflight.py') }}"
+      - check
+    stdin: "{{ monitoring_etcd_runtime_inputs | to_json }}"
+  register: monitoring_etcd_runtime_observation
+  changed_when: false
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Require complete coherent all-host runtime-preparation observations
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_runtime_observation
+    monitoring_etcd_stopped_stage_expected_states: ['fresh', 'prepared']
+    monitoring_etcd_stopped_stage_expected_changes: [false]

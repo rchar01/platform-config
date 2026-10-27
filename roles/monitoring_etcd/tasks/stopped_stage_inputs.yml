@@ -1,0 +1,56 @@
+---
+- name: Bind the whole monitoring cohort and exact rendered source bytes
+  ansible.builtin.set_fact:
+    monitoring_etcd_stopped_stage_inputs:
+      pki_arguments: "{{ pki_etcd_arguments }}"
+      public: "{{ pki_etcd_sources.public }}"
+      boundary_source: "{{ lookup('ansible.builtin.file', role_path ~ '/files/pki-preflight.py') }}"
+      boundary:
+        host: "{{ inventory_hostname }}"
+        cohort: "{{ monitoring_etcd_stopped_stage_cohort }}"
+        mount_source: "{{ monitoring_etcd_data_mount_source }}"
+        pki_roots:
+          - "{{ pki_host_local_certificate_state_root }}"
+          - "{{ pki_host_local_certificate_pending_root }}"
+          - "{{ pki_host_local_certificate_versions_root }}"
+      contract: "{{ monitoring_etcd_bundle_contract_content }}"
+      config: "{{ lookup('ansible.builtin.template', role_path ~ '/templates/etcd.yml.j2', rstrip=false) }}"
+      quadlet: "{{ lookup('ansible.builtin.template', role_path ~ '/templates/monitoring-etcd.container.j2', rstrip=false) }}"
+      revision: "{{ monitoring_etcd_bundle_revision }}"
+      version_path: "{{ monitoring_etcd_stopped_stage_version_path }}"
+  vars:
+    monitoring_etcd_stopped_stage_cohort: >-
+      {%- set ns = namespace(nodes=[]) -%}
+      {%- for host in groups.get('monitoring', []) -%}
+        {%- set node = hostvars[host] -%}
+        {%- set ns.nodes = ns.nodes + [{
+          'host': host,
+          'members': node.monitoring_etcd_cluster_members,
+          'name': node.monitoring_etcd_node_name,
+          'dns': node.monitoring_etcd_node_dns,
+          'address': node.monitoring_etcd_node_address,
+          'enabled': node.monitoring_etcd_enabled,
+          'contract_ready': node.monitoring_etcd_contract_ready,
+          'service_enabled': node.monitoring_etcd_service_enabled,
+          'service_state': node.monitoring_etcd_service_state,
+          'bootstrap_ready': node.monitoring_etcd_bootstrap_ready,
+          'activation_ready': node.monitoring_etcd_activation_ready,
+          'service': node.pki_host_local_certificate_service,
+          'target': node.pki_host_local_certificate_target,
+          'profile': node.pki_host_local_certificate_profile,
+          'transport': node.pki_host_local_certificate_transport,
+          'operation': node.pki_host_local_certificate_operation
+        }] -%}
+      {%- endfor -%}
+      {{ ns.nodes }}
+  no_log: true
+
+- name: Require rendered etcd bytes to match the derived contract
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_stopped_stage_inputs.contract is string
+      - monitoring_etcd_stopped_stage_inputs.config | hash('sha256') == monitoring_etcd_expected_config_checksum
+      - monitoring_etcd_stopped_stage_inputs.contract | hash('sha256') == monitoring_etcd_bundle_revision
+      - "'[Install]' not in monitoring_etcd_stopped_stage_inputs.quadlet"
+    fail_msg: Stopped etcd source bytes do not match the approved bundle contract.
+  no_log: true

@@ -1,0 +1,64 @@
+---
+- name: Publish stopped etcd configuration and Quadlet source files
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/stopped-stage.py') }}"
+      - apply
+    stdin: "{{ monitoring_etcd_stopped_stage_inputs | to_json }}"
+  register: monitoring_etcd_stopped_stage_apply
+  changed_when: (monitoring_etcd_stopped_stage_apply.stdout | from_json).changed
+  no_log: true
+  diff: false
+
+- name: Require complete staged results from the first publication
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_stopped_stage_apply
+    monitoring_etcd_stopped_stage_expected_states: ['staged']
+    monitoring_etcd_stopped_stage_expected_changes: "{{ [(monitoring_etcd_stopped_stage_check.stdout | from_json).state == 'fresh'] }}"
+
+- name: Repeat the real stopped etcd source publication
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/stopped-stage.py') }}"
+      - apply
+    stdin: "{{ monitoring_etcd_stopped_stage_inputs | to_json }}"
+  register: monitoring_etcd_stopped_stage_replay
+  changed_when: (monitoring_etcd_stopped_stage_replay.stdout | from_json).changed
+  no_log: true
+  diff: false
+
+- name: Require zero changes from the real second stopped etcd publication
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_stopped_stage_replay
+    monitoring_etcd_stopped_stage_expected_states: ['staged']
+    monitoring_etcd_stopped_stage_expected_changes: [false]
+
+- name: Check published stopped etcd source files without mutation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/stopped-stage.py') }}"
+      - check
+    stdin: "{{ monitoring_etcd_stopped_stage_inputs | to_json }}"
+  register: monitoring_etcd_stopped_stage_postcheck
+  changed_when: false
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Require complete unchanged staged post-check observations
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_stopped_stage_postcheck
+    monitoring_etcd_stopped_stage_expected_states: ['staged']
+    monitoring_etcd_stopped_stage_expected_changes: [false]

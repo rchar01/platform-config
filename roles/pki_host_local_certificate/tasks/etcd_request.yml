@@ -1,0 +1,28 @@
+---
+- name: Require exact installed prerequisites before requesting
+  ansible.builtin.import_tasks: etcd_preflight.yml
+
+- name: Request the initial target-local etcd certificate
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/local/libexec/platform-monitoring-etcd-pki', 'request']
+         + pki_etcd_arguments + (['--check'] if ansible_check_mode else []) }}
+  register: pki_etcd_result
+  changed_when: (pki_etcd_result.stdout | from_json).changed
+  check_mode: false
+  no_log: true
+
+- name: Validate the public etcd request result
+  ansible.builtin.import_tasks: etcd_result.yml
+
+- name: Require the fixed request outcome
+  ansible.builtin.assert:
+    that:
+      - (pki_etcd_result.stdout | from_json).status in (['would-create', 'request-pending'] if ansible_check_mode else ['request-pending'])
+      - not ansible_check_mode or not (pki_etcd_result.stdout | from_json).changed
+    fail_msg: Etcd request did not return the expected initial request outcome.
+
+- name: Report only the public etcd request identifier
+  ansible.builtin.debug:
+    msg:
+      request_id: "{{ (pki_etcd_result.stdout | from_json).request_id }}"

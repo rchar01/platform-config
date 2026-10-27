@@ -1,0 +1,90 @@
+---
+- name: Validate the shared initial client inputs
+  ansible.builtin.import_tasks: validate_client_inputs.yml
+
+- name: Require the fixed initial filesystem preparation contract
+  ansible.builtin.assert:
+    that:
+      - pki_host_local_certificate_transport == 'filesystem'
+    fail_msg: Initial client preparation uses the reviewed filesystem exchange.
+
+- name: Validate pinned public trust sources without transfer
+  platform_pki_trust_ingress:
+    sources: "{{ pki_host_local_certificate_trust_sources }}"
+    sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+    validate_only: true
+
+- name: Inspect shipped client helper metadata before hashing
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/platform-pki-host-local-{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: [lifecycle, request, trust]
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_become: false
+  register: pki_host_local_certificate_client_helper_metadata
+
+- name: Require protected bounded shipped client helpers
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - not item.stat.islnk | default(false)
+      - item.stat.nlink == 1
+      - item.stat.mode in ['0700', '0755']
+      - item.stat.uid == lookup('ansible.builtin.pipe', 'id -u') | int
+      - item.stat.size > 0
+      - item.stat.size <= 1048576
+    fail_msg: Shipped client preparation helper metadata is unsafe.
+  loop: "{{ pki_host_local_certificate_client_helper_metadata.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Hash the protected shipped client helpers
+  ansible.builtin.stat:
+    path: "{{ item.stat.path }}"
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop: "{{ pki_host_local_certificate_client_helper_metadata.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_become: false
+  register: pki_host_local_certificate_client_helper_hashes
+
+- name: Validate filesystem exchange parents without mutation
+  ansible.builtin.import_tasks: filesystem_preflight.yml
+
+- name: Inspect client preparation state without mutation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/client-prepare-preflight.py') }}"
+      - "{{ pki_client_preparation_inputs | to_json }}"
+  vars:
+    pki_client_preparation_inputs:
+      helpers:
+        - path: "{{ pki_host_local_certificate_lifecycle_helper_path }}"
+          sha256: "{{ pki_host_local_certificate_client_helper_hashes.results[0].stat.checksum }}"
+        - path: "{{ pki_host_local_certificate_request_helper_path }}"
+          sha256: "{{ pki_host_local_certificate_client_helper_hashes.results[1].stat.checksum }}"
+        - path: "{{ pki_host_local_certificate_trust_helper_path }}"
+          sha256: "{{ pki_host_local_certificate_client_helper_hashes.results[2].stat.checksum }}"
+      state: "{{ pki_host_local_certificate_state_root }}"
+      pending: "{{ pki_host_local_certificate_pending_root }}"
+      versions: "{{ pki_host_local_certificate_versions_root }}"
+      trust_id: "{{ pki_host_local_certificate_trust_id }}"
+      trust_sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+      signing_key: "{{ pki_host_local_certificate_request_signing_key_path }}"
+      exchange: "{{ pki_host_local_certificate_filesystem_exchange_root }}"
+      service: "{{ pki_host_local_certificate_service }}"
+      owner_uid: "{{ pki_host_local_certificate_filesystem_owner_uid }}"
+  register: pki_host_local_certificate_client_preparation_state
+  changed_when: false
+  check_mode: false

@@ -1,0 +1,87 @@
+# Owned by platform-config monitoring_postgres: initial stopped stage only.
+scope: {{ monitoring_postgres_scope | to_json }}
+namespace: /monitoring-postgres/
+name: {{ monitoring_etcd_node_name | to_json }}
+restapi:
+  listen: {{ (monitoring_etcd_node_address ~ ':' ~ monitoring_postgres_rest_port) | to_json }}
+  connect_address: {{ (monitoring_etcd_node_dns ~ ':' ~ monitoring_postgres_rest_port) | to_json }}
+  certfile: /etc/patroni/pki/server/tls.crt
+  keyfile: /etc/patroni/pki/server/tls.key
+  cafile: /etc/patroni/pki/peer/ca.crt
+  verify_client: required
+ctl:
+  insecure: false
+  cacert: /etc/patroni/pki/server/ca.crt
+  certfile: /etc/patroni/pki/peer/tls.crt
+  keyfile: /etc/patroni/pki/peer/tls.key
+etcd3:
+  hosts:
+{% for member in monitoring_etcd_cluster_members %}
+    - {{ (member.dns ~ ':2379') | to_json }}
+{% endfor %}
+  protocol: https
+  cacert: /etc/patroni/pki/etcd/ca.crt
+  cert: /etc/patroni/pki/etcd/tls.crt
+  key: /etc/patroni/pki/etcd/tls.key
+bootstrap:
+  dcs:
+    loop_wait: 5
+    retry_timeout: 5
+    ttl: 20
+    synchronous_mode: quorum
+    synchronous_mode_strict: true
+    synchronous_node_count: 1
+    check_timeline: true
+    failsafe_mode: true
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        synchronous_commit: "on"
+        fsync: "on"
+        full_page_writes: "on"
+        wal_log_hints: "on"
+  initdb:
+    - encoding: UTF8
+    - locale-provider: builtin
+    - builtin-locale: C.UTF-8
+    - data-checksums
+    - waldir: /var/lib/pgsql/18/wal
+postgresql:
+  listen: {{ (monitoring_etcd_node_address ~ ':' ~ monitoring_postgres_port) | to_json }}
+  connect_address: {{ (monitoring_etcd_node_dns ~ ':' ~ monitoring_postgres_port) | to_json }}
+  data_dir: /var/lib/pgsql/18/data
+  bin_dir: /usr/pgsql-18/bin
+  pgpass: /run/postgresql/pgpass
+  use_unix_socket: true
+  use_unix_socket_repl: true
+  authentication:
+    superuser:
+      username: postgres
+{% for kind, username in [('replication', 'replicator'), ('rewind', 'rewind_user')] %}
+    {{ kind }}:
+      username: {{ username }}
+      sslmode: verify-full
+      sslrootcert: /etc/patroni/pki/server/ca.crt
+      sslcert: /etc/patroni/pki/peer/tls.crt
+      sslkey: /etc/patroni/pki/peer/tls.key
+{% endfor %}
+  pg_hba:
+    - local all postgres peer
+    - local replication replicator scram-sha-256
+{% for member in monitoring_etcd_cluster_members %}
+    - hostssl replication replicator {{ member.address }}/32 scram-sha-256 clientcert=verify-ca
+    - hostssl all rewind_user {{ member.address }}/32 scram-sha-256 clientcert=verify-ca
+{% endfor %}
+    - host all postgres,replicator,rewind_user 0.0.0.0/0 reject
+{% for cidr in monitoring_postgres_client_cidrs %}
+    - hostssl all all {{ cidr }} scram-sha-256 clientcert=verify-ca
+{% endfor %}
+  parameters:
+    ssl: "on"
+    ssl_cert_file: /etc/patroni/pki/server/tls.crt
+    ssl_key_file: /etc/patroni/pki/server/tls.key
+    ssl_ca_file: /etc/patroni/pki/peer/ca.crt
+    ssl_min_protocol_version: TLSv1.2
+    password_encryption: scram-sha-256
+    unix_socket_directories: /run/postgresql

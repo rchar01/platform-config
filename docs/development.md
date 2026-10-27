@@ -542,6 +542,24 @@ lock records verified managed-key destination signing, a non-authoritative
 mutable tag, and release-authority provenance without an independent builder;
 those limitations must remain visible in downstream acceptance.
 
+The stopped-only PostgreSQL role has a separate focused suite:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
+  timeout 240s python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_monitoring_postgres.py
+```
+
+`bash tests/integration/test-monitoring-postgres-stage.sh` renders the shipped
+staging templates, inspects the cached immutable runtime, checks its parser and
+temporary runtime mounts, and dry-runs Rocky's Quadlet generator. It never starts
+Patroni/PostgreSQL or initializes a database. The full native validator currently
+rejects required quorum mode, and the daemon's peer REST client disables hostname
+matching despite `ctl.insecure: false`. The lane asserts and reports these known
+blockers: exit zero is rendering/blocker-detection success, not native validation
+or activation qualification. See [Monitoring PostgreSQL](../roles/monitoring_postgres/README.md#qualification-handoff)
+for image prerequisites, synthetic-network limitations and cleanup behavior.
+
 `make test-openbao-haproxy-rocky` installs the approved exact HAProxy `3.0`
 package in a disposable Rocky systemd container. It verifies check mode, exact
 package downgrade, atomic candidate preservation, staged/active/disabled

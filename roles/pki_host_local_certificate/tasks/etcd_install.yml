@@ -1,0 +1,61 @@
+---
+- name: Require exact installed prerequisites before response installation
+  ansible.builtin.import_tasks: etcd_preflight.yml
+
+- name: Install authenticated etcd certificate files without service actions
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/local/libexec/platform-monitoring-etcd-pki', 'install']
+         + pki_etcd_arguments + (['--check'] if ansible_check_mode else []) }}
+  register: pki_etcd_result
+  changed_when: (pki_etcd_result.stdout | from_json).changed
+  check_mode: false
+  no_log: true
+
+- name: Validate the public etcd installation result
+  ansible.builtin.import_tasks: etcd_result.yml
+
+- name: Require the fixed installation outcome
+  ansible.builtin.assert:
+    that:
+      - (pki_etcd_result.stdout | from_json).status in (['response-ready', 'installed'] if ansible_check_mode else ['installed'])
+      - not ansible_check_mode or not (pki_etcd_result.stdout | from_json).changed
+    fail_msg: Etcd install did not return the expected authenticated file-only outcome.
+
+- name: Verify actual installation replay and read-only status
+  when: not ansible_check_mode
+  block:
+    - name: Retain the authenticated installation identity
+      ansible.builtin.set_fact:
+        pki_etcd_installed_identity: "{{ pki_etcd_result.stdout | from_json }}"
+      no_log: true
+
+    - name: Repeat normal native etcd file installation
+      ansible.builtin.command:
+        argv: "{{ ['/usr/local/libexec/platform-monitoring-etcd-pki', 'install'] + pki_etcd_arguments }}"
+      register: pki_etcd_result
+      changed_when: (pki_etcd_result.stdout | from_json).changed
+      no_log: true
+
+    - name: Validate the real installation replay result
+      ansible.builtin.include_tasks: etcd_result.yml
+
+    - name: Require a zero-change real second installation
+      ansible.builtin.assert:
+        that:
+          - not pki_etcd_result.changed
+          - (pki_etcd_result.stdout | from_json).status == 'installed'
+          - (pki_etcd_result.stdout | from_json).request_id == pki_etcd_installed_identity.request_id
+          - (pki_etcd_result.stdout | from_json).version_path == pki_etcd_installed_identity.version_path
+        fail_msg: Native etcd install replay changed state or identity.
+
+    - name: Run the installed-state read-only post-check
+      ansible.builtin.include_tasks: etcd_status.yml
+
+    - name: Require exact installed status after replay
+      ansible.builtin.assert:
+        that:
+          - (pki_etcd_result.stdout | from_json).status == 'installed'
+          - (pki_etcd_result.stdout | from_json).request_id == pki_etcd_installed_identity.request_id
+          - (pki_etcd_result.stdout | from_json).version_path == pki_etcd_installed_identity.version_path
+        fail_msg: Etcd file installation did not pass its installed-state post-check.

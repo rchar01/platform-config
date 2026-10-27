@@ -1,0 +1,9 @@
+---
+- name: Set monitoring etcd data path ownership
+  ansible.builtin.file:
+    path: "{{ monitoring_etcd_data_dir }}"
+    state: directory
+    owner: "{{ monitoring_etcd_runtime_uid }}"
+    group: "{{ monitoring_etcd_runtime_gid }}"
+    mode: "0700"
+  register: monitoring_etcd_data_ownership

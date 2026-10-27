@@ -1,0 +1,28 @@
+---
+- name: Observe one initial monitoring etcd certificate identity
+  hosts: all
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  strategy: linear
+  tasks:
+    - name: Require one literal monitoring etcd PKI host
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all == [inventory_hostname]
+          - ansible_limit | default('') == inventory_hostname
+          - inventory_hostname in groups.get('monitoring', [])
+        fail_msg: Etcd PKI requires an explicit limit naming one monitoring inventory host.
+
+    - name: Resolve only absent task-only defaults
+      ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/etcd_defaults.yml
+
+    - name: Enforce the complete cohort and stopped pristine etcd boundary
+      ansible.builtin.include_tasks: ../roles/monitoring_etcd/tasks/pki_boundary.yml
+      vars:
+        role_path: "{{ playbook_dir }}/../roles/monitoring_etcd"
+
+    - name: Observe through the fixed read-only etcd helper
+      ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/etcd_status.yml
+      vars:
+        role_path: "{{ playbook_dir }}/../roles/pki_host_local_certificate"

@@ -34,11 +34,16 @@ uses `platform-pki gitlab-package`; filesystem mode moves only the exact request
 and response payloads and uses existing `platform-pki offline-csr approve|sign`
 operations. Transport success never replaces signed-record authentication.
 
-One exchange, two certificate profiles, service-specific activation. The signer
-supports the exact server profile and the generic client profile through the
-same three public request and six public response files, schema-2 records and
-v2 signature namespaces. Commands, trust and replay rules stay the same; no new
-exchange framework is needed, and leaf keys never leave their consuming hosts.
+One exchange, three signer-side certificate profiles, service-specific
+activation. `platform-tools` supports the exact server profile, generic client
+profile and explicit etcd node profile through the same three public request
+and six public response files. Only the existing signed request/approval
+`profile` enum gains a third value; schema-2 fields/order, v2 signature namespaces,
+commands, trust and replay rules stay the same. The older target lifecycle
+helpers retain their server/client profiles; the separate
+[initial etcd path](monitoring-etcd-pki.md) supports filesystem request and
+authenticated file-only installation/status with the third profile.
+Leaf keys never leave their consuming hosts.
 
 ## Monitoring PKI Direction
 
@@ -52,6 +57,11 @@ has a separate [guarded initial start](../roles/grafana_alloy/README.md#guarded-
 that consumes staged direct paths and an exact protected inventory snapshot.
 `server-p384-sha384-v1` remains the CN-only subject/`serverAuth` profile;
 client staging accepts only `client-p384-sha384-v1`.
+The [fresh Alloy workflow](alloy-initial-install.md) adds a separate
+`pki-client-prepare.yml` filesystem preparation gate before requests: read-only
+check, apply, real zero-change replay and post-check. It reuses the existing
+helpers/trust and native `request --check`; it creates no key or CSR. Use it only
+before issuance, with the signing runtime and transfer identity preprovisioned.
 Pristine OpenBao and filesystem exchange are currently issue-only; their
 existence does not establish monitoring renewal support.
 
@@ -78,6 +88,22 @@ P-384/SHA-384, a full structured DN, no SAN or CSR attributes, exactly five
 clientAuth-only leaf extensions and fresh-key renewal. The exact server profile
 is unchanged.
 
+The explicit `etcd-node-p384-sha384-v1` profile is host-local-only:
+CN-only subject, exact inventory DNS/IPv4 SANs and six-extension
+serverAuth/clientAuth leaves. The CN must literally appear in `dns`; CNs are
+case-insensitively unique and targets unique across etcd services. Signer,
+offline approval and retained history enforce fresh-key renewal. The separate
+initial etcd playbooks prepare helpers/trust, generate the key/request on the
+target and authenticate/install immutable root-only files. They require fresh
+pre-consumption state and real zero-change preparation/install replay. Their
+fixed helper preserves existing OpenBao receipt-bound bytes and the signed
+exchange. Etcd runtime qualification, target renewal and rotation remain separate.
+The [stopped etcd handoff](monitoring-etcd-stopped-stage.md) now provides the
+configuration-file consumption boundary: complete-cohort signed-PKI and common-CA
+admission, target-only key copies, exact bundle/Quadlet publication and zero-change
+replay. Runtime preparation and isolated configuration/TLS testing remain separate
+from that source-file result.
+
 Alloy verifies the HAProxy server certificate and hostname; HAProxy verifies the
 collector certificate, CRL and exact role mapping. HAProxy-to-backend TLS uses
 separate identities and trust. Runtime CA trust and the public keys authenticating
@@ -86,32 +112,41 @@ needed for this offline signing model.
 
 `platform-tools` now supports `client-p384-sha384-v1` inventory,
 signing/fresh-key renewal, certificate export and schema-2 package validation.
-The unreleased predecessor profile has no compatibility alias. Client inventory
-requires explicit numeric `days` from 1 through 365000 and a canonical positive
-rollback-hold declaration. Issued and historical client validity must match the
+The unreleased predecessor profile has no compatibility alias. Client and etcd
+inventory require explicit numeric `days` from 1 through 365000 and a canonical
+positive rollback-hold declaration. Issued and historical validity must match the
 exact signed inventory duration; historical/current selected-service equality
 remains required. Request and approval have no issuer field; the response binds
-the actual issuer.
+the actual issuer. Expired client/etcd certificates may authenticate as signed
+history, not present usability. Immediate renewal predecessors and new leaves
+still require time-checked chains; new issuance retains issuer safety margins.
 
 Target client request/import and immutable staging now reuse the existing helpers
 and transport. Staging never selects a current certificate or changes service
 state. Initial Alloy process activation can authenticate that snapshot against
 the signed requests and start the preconfigured service with failure recovery;
 it does not create PKI active/predecessor records. Rotation, overlapping renewal
-and CA-side CRL generation/distribution remain unimplemented. The monitoring design calls for a dedicated client CA hierarchy and
-397-day leaves. Begin renewal preparation approximately 45 days before expiry;
-activate the replacement at least 30 days before predecessor expiry and preserve
-at least 30 days of valid, trusted, unrevoked overlap and rollback availability
-after successful activation. Keep the predecessor key until that hold and
-delivery verification pass. Emergency revocation overrides normal overlap and
-removes the identity from every HAProxy role map before deploying the updated
-CRL; never restore a revoked predecessor for rollback. This is the agreed
-monitoring policy, not implemented renewal behavior or a change to OpenBao's
-current adapter. Monitoring's 397-day choice and at least 30-day overlap/rollback
+and CA-side CRL generation/distribution remain unimplemented. The approved future
+monitoring policy calls for a dedicated client CA hierarchy and 2192-day
+(approximately six-year) leaves, with routine rotation around year five.
+Activate the replacement at least 30 days before predecessor expiry and preserve
+at least 30 days of valid, trusted, unrevoked predecessor overlap and rollback
+availability after successful replacement activation. Keep the predecessor key
+until that hold and delivery verification pass. Emergency revocation overrides
+normal overlap and removes the identity from every HAProxy role map before
+deploying the updated CRL; never restore a revoked predecessor for rollback.
+This is approved private monitoring policy, not new global defaults,
+implemented renewal behavior or a change to OpenBao's current adapter.
+Monitoring's 2192-day choice and at least 30-day overlap/rollback
 must be enforced by its target adapters; tools enforce the signed inventory
 duration and positive rollback declaration without a generic 30-day minimum.
-CA lifetimes remain separate. Current HAProxy/etcd roles
-still copy controller PKI sources; they have not migrated to target-local custody.
+CA lifetimes remain separate: the issuer and its chain must have sufficient
+remaining validity for the full leaf lifetime and existing issuer safety margins.
+The existing tools default of 1825 days for an intermediate is inadequate for a
+2192-day leaf; CA defaults are unchanged. Current HAProxy and ordinary etcd
+convergence still copy controller PKI sources. The separate stopped etcd route
+connects authenticated target-local versions to source files without invoking
+ordinary convergence or service lifecycle actions.
 Alloy now consumes separate Mimir and Loki TLS file references. Loki consumption
 has local input/file and native-client synthetic delivery coverage; signed
 certificate lifecycle integration and authenticated version selectors remain

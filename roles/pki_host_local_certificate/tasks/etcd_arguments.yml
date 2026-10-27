@@ -1,0 +1,31 @@
+---
+- name: Build fixed etcd helper common arguments
+  ansible.builtin.set_fact:
+    pki_etcd_arguments: >-
+      {{ ['--state-root', pki_host_local_certificate_state_root,
+          '--pending-root', pki_host_local_certificate_pending_root,
+          '--versions-root', pki_host_local_certificate_versions_root,
+          '--service', pki_host_local_certificate_service,
+          '--target', pki_host_local_certificate_target,
+          '--trust-id', pki_host_local_certificate_trust_id,
+          '--inventory-sha256', pki_host_local_certificate_inventory_sha256,
+          '--common-name', pki_host_local_certificate_common_name,
+          '--validity-days', pki_host_local_certificate_validity_days | string,
+          '--minimum-remaining-lifetime-seconds', pki_host_local_certificate_minimum_remaining_lifetime_seconds | string,
+          '--validation-ca', '/etc/platform-config/monitoring-etcd-ca.crt',
+          '--validation-ca-sha256', pki_host_local_certificate_reviewed_ca_sha256,
+          '--exchange-root', pki_host_local_certificate_filesystem_exchange_root,
+          '--owner-uid', pki_host_local_certificate_filesystem_owner_uid | string,
+          '--request-signing-key', pki_host_local_certificate_request_signing_key_path,
+          '--request-ttl-seconds', pki_host_local_certificate_request_ttl_seconds | string,
+          '--response-principal', pki_host_local_certificate_response_principal] }}
+
+- name: Append reviewed DNS SANs in inventory order
+  ansible.builtin.set_fact:
+    pki_etcd_arguments: "{{ pki_etcd_arguments + ['--dns-san', item] }}"
+  loop: "{{ pki_host_local_certificate_dns_sans }}"
+
+- name: Append optional reviewed node IP SAN
+  ansible.builtin.set_fact:
+    pki_etcd_arguments: "{{ pki_etcd_arguments + ['--ip-san', item] }}"
+  loop: "{{ pki_host_local_certificate_ip_sans }}"

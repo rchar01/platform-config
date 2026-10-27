@@ -1,0 +1,7 @@
+---
+galaxy_info:
+  author: platform-config
+  description: Initial stopped-only PostgreSQL and Patroni staging
+  license: MIT
+  min_ansible_version: "2.20"
+dependencies: []

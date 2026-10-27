@@ -1,0 +1,51 @@
+---
+- name: Admit fresh or exact client preparation before installation
+  ansible.builtin.import_tasks: client_prepare_preflight.yml
+
+- name: Prepare only reviewed client helpers trust and exchange parents
+  when: not ansible_check_mode
+  block:
+    - name: Install or authenticate existing client protocol trust
+      ansible.builtin.import_tasks: trust.yml
+
+    - name: Prepare the fixed filesystem exchange parents
+      ansible.builtin.import_tasks: filesystem_prepare.yml
+
+    - name: Repeat the read-only client preparation admission
+      ansible.builtin.include_tasks: client_prepare_preflight.yml
+
+    - name: Require complete installed client preparation
+      ansible.builtin.assert:
+        that:
+          - pki_host_local_certificate_client_preparation_state.stdout == 'exact'
+          - pki_host_local_certificate_client_preparation_state.stderr | length == 0
+        fail_msg: Client preparation did not finish with exact helper and trust state.
+
+- name: Authenticate the prepared request boundary without generating a CSR
+  when: pki_host_local_certificate_client_preparation_state.stdout == 'exact'
+  block:
+    - name: Build the existing request helper arguments
+      ansible.builtin.import_tasks: filesystem_request_arguments.yml
+
+    - name: Run the native read-only request preflight
+      ansible.builtin.command:
+        argv: "{{ pki_host_local_certificate_filesystem_request_argv + ['--check'] }}"
+      register: pki_host_local_certificate_client_request_preflight
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Require pristine authenticated request readiness
+      ansible.builtin.assert:
+        that:
+          - pki_host_local_certificate_client_request_preflight.stderr | length == 0
+          - >-
+            (pki_host_local_certificate_client_request_preflight.stdout | from_json)
+            == {'status': 'would-create', 'pending_dir': pki_host_local_certificate_pending_root}
+        fail_msg: Prepared client inputs did not pass native request preflight.
+
+- name: Report preparation without certificate issuance
+  ansible.builtin.debug:
+    msg:
+      state: "{{ pki_host_local_certificate_client_preparation_state.stdout }}"
+      request_created: false

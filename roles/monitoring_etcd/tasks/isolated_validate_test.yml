@@ -1,0 +1,43 @@
+---
+- name: Test stopped etcd configuration and TLS in the bounded isolated runtime
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/isolated-validate.py') }}"
+      - test
+    stdin: "{{ monitoring_etcd_isolated_validate_inputs | to_json }}"
+  register: monitoring_etcd_isolated_validate_test
+  changed_when: (monitoring_etcd_isolated_validate_test.stdout | from_json).changed
+  no_log: true
+  diff: false
+
+- name: Require complete all-host isolated config and TLS proof
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_isolated_validate_test
+    monitoring_etcd_stopped_stage_expected_states: ['validated']
+    monitoring_etcd_stopped_stage_expected_changes: [true]
+
+- name: Recheck stopped etcd prerequisites after isolated runtime cleanup
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/isolated-validate.py') }}"
+      - check
+    stdin: "{{ monitoring_etcd_isolated_validate_inputs | to_json }}"
+  register: monitoring_etcd_isolated_validate_postcheck
+  changed_when: false
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Require complete unchanged all-host isolated-validation post-checks
+  ansible.builtin.import_tasks: stopped_stage_result.yml
+  vars:
+    monitoring_etcd_stopped_stage_result_key: monitoring_etcd_isolated_validate_postcheck
+    monitoring_etcd_stopped_stage_expected_states: ['ready']
+    monitoring_etcd_stopped_stage_expected_changes: [false]

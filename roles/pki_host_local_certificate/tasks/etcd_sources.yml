@@ -1,0 +1,6 @@
+---
+- name: Validate etcd PKI inventory before source or target IO
+  ansible.builtin.import_tasks: validate_etcd_inputs.yml
+
+- name: Authenticate shared etcd PKI sources and filesystem parents
+  ansible.builtin.import_tasks: etcd_sources_common.yml

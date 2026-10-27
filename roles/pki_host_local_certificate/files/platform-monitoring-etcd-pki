@@ -1,0 +1,761 @@
+#!/usr/bin/env python3
+"""Initial-only etcd request, immutable certificate installation and observation."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+import time
+from contextlib import ExitStack
+from types import ModuleType
+
+
+def load_certificate_module():
+    # Never use import search paths, bytecode, or a selectable helper. Preparation
+    # installs this exact, independently pinned transitional certificate core.
+    path = os.path.abspath(__file__)
+    owners = {0}
+    with open("/proc/self/uid_map", encoding="ascii") as stream:
+        if [line.split() for line in stream if line.strip()] != [["0", "0", "4294967295"]]:
+            with open("/proc/sys/kernel/overflowuid", encoding="ascii") as overflow:
+                owners.add(int(overflow.read().strip()))
+    descriptors = [os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
+    bindings = []
+
+    def identity(value):
+        return (value.st_dev, value.st_ino, value.st_mode, value.st_uid,
+                value.st_gid, value.st_nlink, value.st_size,
+                value.st_mtime_ns, value.st_ctime_ns)
+
+    try:
+        for component in os.path.dirname(path).split("/")[1:]:
+            parent = descriptors[-1]
+            descriptor = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW, dir_fd=parent)
+            descriptors.append(descriptor)
+            metadata = os.fstat(descriptor)
+            mode = stat.S_IMODE(metadata.st_mode)
+            if metadata.st_uid not in owners or metadata.st_gid not in owners or (mode & 0o022 and not mode & stat.S_ISVTX):
+                raise RuntimeError("unsafe certificate module ancestor")
+            bindings.append((parent, component, identity(metadata)))
+        name = "platform_pki_certificate.py"
+        parent = descriptors[-1]
+        descriptor = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        descriptors.append(descriptor)
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != 0 or before.st_gid != 0
+                or stat.S_IMODE(before.st_mode) != 0o644 or before.st_nlink != 1
+                or not 0 < before.st_size <= 1024 * 1024):
+            raise RuntimeError("unsafe certificate module metadata")
+        chunks = []
+        remaining = 1024 * 1024 + 1
+        while remaining:
+            chunk = os.read(descriptor, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) != before.st_size or identity(os.fstat(descriptor)) != identity(before):
+            raise RuntimeError("certificate module changed during read")
+        bindings.append((parent, name, identity(before)))
+        for parent, component, expected in bindings:
+            if identity(os.stat(component, dir_fd=parent, follow_symlinks=False)) != expected:
+                raise RuntimeError("certificate module path binding changed")
+        if hashlib.sha256(data).hexdigest() != "5ebaa51e239d8e8bbbf838dc782bb9bab873577b52f369567b291c8e0742d862":
+            raise RuntimeError("certificate module differs from the frozen core")
+        module = ModuleType("platform_pki_certificate")
+        module.__file__ = os.path.join(os.path.dirname(path), name)
+        exec(compile(data, module.__file__, "exec"), module.__dict__)
+        return module
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
+certificate = load_certificate_module()
+x509 = certificate.x509
+serialization = certificate.serialization
+ec = certificate.ec
+hashes = certificate.hashes
+PROFILE = "etcd-node-p384-sha384-v1"
+REQUEST_NAMES = ("tls.csr", "request", "request.sig")
+
+
+def der_fields(data):
+    """Decode only definite, minimally encoded DER TLVs for the CSR guard."""
+    result = []
+    while data:
+        if len(data) < 2 or data[0] & 31 == 31:
+            certificate.fail("CSR DER structure is invalid")
+        tag, length = data[:2]
+        offset = 2
+        if length & 128:
+            count = length & 127
+            if not 1 <= count <= 4 or len(data) < 2 + count or data[2] == 0:
+                certificate.fail("CSR DER length is invalid")
+            length = int.from_bytes(data[2:2 + count], "big")
+            offset += count
+            if length < 128:
+                certificate.fail("CSR DER length is noncanonical")
+        if offset + length > len(data):
+            certificate.fail("CSR DER value is truncated")
+        result.append((tag, data[offset:offset + length]))
+        data = data[offset + length:]
+    return result
+
+
+def der_single(data, tag):
+    fields = der_fields(data)
+    if len(fields) != 1 or fields[0][0] != tag:
+        certificate.fail("CSR must contain exactly one SAN extensionRequest attribute and value")
+    return fields[0][1]
+
+
+def validate_csr(data, args):
+    csr, spki = certificate.validate_csr(data, args.common_name, args.dns_san, args.ip_san)
+    outer = der_fields(der_single(csr.public_bytes(serialization.Encoding.DER), 0x30))
+    if len(outer) != 3 or outer[0][0] != 0x30:
+        certificate.fail("CSR DER structure is invalid")
+    info = der_fields(outer[0][1])
+    if len(info) != 4 or info[0] != (2, b"\x00") or [item[0] for item in info[1:]] != [0x30, 0x30, 0xA0]:
+        certificate.fail("CSR attributes are invalid")
+    attribute = der_fields(der_single(info[3][1], 0x30))
+    # OpenSSL req -text hides Microsoft extension requests and extra SET values.
+    # Inspect the actual DER, matching the platform-tools singleton ASN.1 guard.
+    if len(attribute) != 2 or attribute[0] != (6, bytes.fromhex("2a864886f70d01090e")) or attribute[1][0] != 0x31:
+        certificate.fail("CSR must contain one standard extensionRequest")
+    extensions = der_single(attribute[1][1], 0x30)
+    extension = der_fields(der_single(extensions, 0x30))
+    if len(extension) != 2 or extension[0] != (6, bytes.fromhex("551d11")) or extension[1][0] != 4:
+        certificate.fail("CSR must request only a noncritical SAN extension")
+    return csr, spki
+
+
+def validate_pending(path, trust, args, *, request_id=None):
+    pending = certificate.validate_pending(path, trust, expected_request_id=request_id, profile=PROFILE)
+    request = pending["record"]
+    expected = {
+        "service": args.service, "target": args.target, "inventory_sha256": args.inventory_sha256,
+        "response_principal": args.response_principal, "operation": "issue", "profile": PROFILE,
+        "current_cert_sha256": "none", "predecessor_request_id": "none",
+    }
+    if any(request[name] != value for name, value in expected.items()):
+        certificate.fail("pending request differs from current initial etcd bindings")
+    certificate.require_digest(request["nonce"], "request nonce")
+    if int(request["expires_epoch"]) - int(request["created_epoch"]) != args.request_ttl_seconds:
+        certificate.fail("pending request TTL differs from current inventory")
+    validate_csr(pending["files"]["tls.csr"], args)
+    return pending
+
+
+def validate_ca(data, *, now=None):
+    intermediate, root = certificate.pem_certificates(data, 2, "validation CA chain")
+    certificate.require_ca(intermediate, 0, "validation intermediate")
+    certificate.require_ca(root, 1, "validation root")
+    try:
+        intermediate.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    except x509.ExtensionNotFound:
+        certificate.fail("validation intermediate is missing its subject key identifier")
+    if intermediate.issuer != root.subject or root.issuer != root.subject:
+        certificate.fail("validation CA issuer names differ from the fixed chain")
+    certificate.verify_certificate_signature(intermediate, root, "validation intermediate")
+    certificate.verify_certificate_signature(root, root, "validation root")
+    current = int(time.time()) if now is None else now
+    for ca in (intermediate, root):
+        if not int(ca.not_valid_before_utc.timestamp()) <= current < int(ca.not_valid_after_utc.timestamp()):
+            certificate.fail("validation CA chain is not currently valid")
+    return intermediate, root
+
+
+def validate_response_files(files, pending, trust, args, ca_bytes, *, now=None):
+    """Etcd-specific adaptation of the frozen core's response authentication.
+
+    No profile relabeling: the signed request remains the etcd profile throughout.
+    Approval signatures are attested by the trusted response signer in the fixed
+    six-file protocol; request and response signatures are verified here.
+    """
+    request, request_files = pending["record"], pending["files"]
+    if set(files) != set(certificate.RESPONSE_NAMES) or request["profile"] != PROFILE:
+        certificate.fail("response file set or authenticated etcd profile is invalid")
+    response = certificate.parse_record(files["response"], certificate.RESPONSE_V2_FIELDS, "response")
+    artifact = certificate.parse_record(files["artifact"], certificate.ARTIFACT_FIELDS, "artifact")
+    current = int(time.time()) if now is None else now
+    bindings = {name: request[name] for name in (
+        "request_id", "nonce", "operation", "service", "target", "inventory_sha256",
+        "csr_sha256", "csr_spki_sha256", "current_cert_sha256", "predecessor_request_id", "response_principal",
+    )}
+    bindings.update({
+        "schema": "2", "issuance_state": "issued",
+        "request_sha256": certificate.sha256(request_files["request"]),
+        "request_signature_sha256": certificate.sha256(request_files["request.sig"]),
+        "request_trust_sha256": certificate.sha256(trust["requesters.allowed_signers"]),
+        "approval_trust_sha256": certificate.sha256(trust["approvers.allowed_signers"]),
+    })
+    if any(response[name] != value for name, value in bindings.items()):
+        certificate.fail("response does not bind the exact request, signatures and frozen trust")
+    for name in ("approval_sha256", "approval_signature_sha256"):
+        certificate.require_digest(response[name], name)
+    if (re.fullmatch(r"g[1-9][0-9]*", response["issuer_root"], re.ASCII) is None
+            or re.fullmatch(re.escape(response["issuer_root"]) + r"-i[1-9][0-9]*", response["issuer_intermediate"], re.ASCII) is None):
+        certificate.fail("response issuer generations are invalid")
+    certificate.verify_ssh_signature(files["response"], files["response.sig"], trust["responses.allowed_signers"],
+                                     args.response_principal, certificate.RESPONSE_NAMESPACE_V2, "response")
+    digests = {name: certificate.sha256(files[name]) for name in certificate.RESPONSE_NAMES}
+    expected_artifact = {
+        "schema": "2", "kind": "certificate-export", "source_kind": "csr-response",
+        "source_response_sha256": digests["response"], "source_response_signature_sha256": digests["response.sig"],
+        "certificate_sha256": digests["tls.crt"], "chain_sha256": digests["ca-chain.crt"],
+        "fullchain_sha256": digests["fullchain.crt"],
+        **{name: response[name] for name in (
+            "service", "request_id", "operation", "target", "certificate_spki_sha256", "issuer_root",
+            "issuer_intermediate", "serial", "not_before_epoch", "not_after_epoch", "response_principal", "created_epoch",
+        )},
+    }
+    if (artifact != expected_artifact or response["certificate_sha256"] != digests["tls.crt"]
+            or response["chain_sha256"] != digests["ca-chain.crt"]):
+        certificate.fail("artifact or response does not bind the exact certificate files")
+    if files["ca-chain.crt"] != ca_bytes:
+        certificate.fail("response CA chain differs from exact current validation CA bytes")
+    intermediate, root = validate_ca(ca_bytes, now=current)
+    leaf = certificate.pem_certificates(files["tls.crt"], 1, "leaf certificate")[0]
+    if files["fullchain.crt"] != files["tls.crt"] + intermediate.public_bytes(serialization.Encoding.PEM):
+        certificate.fail("full chain is not exact leaf plus intermediate")
+    if leaf.issuer != intermediate.subject:
+        certificate.fail("leaf issuer differs from the validation intermediate")
+    certificate.verify_certificate_signature(leaf, intermediate, "leaf certificate")
+    csr, csr_spki = validate_csr(request_files["tls.csr"], args)
+    key = leaf.public_key()
+    if (leaf.version is not x509.Version.v3 or not isinstance(key, ec.EllipticCurvePublicKey)
+            or not isinstance(key.curve, ec.SECP384R1) or not isinstance(leaf.signature_hash_algorithm, hashes.SHA384)
+            or leaf.subject != csr.subject):
+        certificate.fail("leaf certificate is not the exact P-384/SHA-384 etcd profile")
+    try:
+        basic = leaf.extensions.get_extension_for_class(x509.BasicConstraints)
+        usage = leaf.extensions.get_extension_for_class(x509.KeyUsage)
+        eku = leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage)
+        san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        ski = leaf.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+        aki = leaf.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
+        issuer_ski = intermediate.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    except x509.ExtensionNotFound:
+        certificate.fail("leaf certificate is missing a required extension")
+    if (len(leaf.extensions) != 6 or not basic.critical or basic.value != x509.BasicConstraints(False, None)
+            or not usage.critical or usage.value != x509.KeyUsage(True, False, False, False, False, False, False, False, False)
+            or eku.critical or tuple(eku.value) != (certificate.ExtendedKeyUsageOID.SERVER_AUTH, certificate.ExtendedKeyUsageOID.CLIENT_AUTH)
+            or san.critical or san.value != csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            or ski.critical or ski.value != x509.SubjectKeyIdentifier.from_public_key(key)
+            or aki.critical or aki.value != x509.AuthorityKeyIdentifier(issuer_ski.value.digest, None, None)):
+        certificate.fail("leaf certificate extensions do not match the exact dual-EKU etcd profile")
+    spki = certificate.spki_digest(key)
+    if spki != response["certificate_spki_sha256"] or spki != csr_spki or spki != certificate.private_key_spki(request_files["tls.key"]):
+        certificate.fail("certificate, local key and CSR public keys differ")
+    serial = format(leaf.serial_number, "X")
+    serial = "0" + serial if len(serial) % 2 else serial
+    before, after = (int(value.timestamp()) for value in (leaf.not_valid_before_utc, leaf.not_valid_after_utc))
+    created = certificate.require_epoch(response["created_epoch"], "response created epoch")
+    signed_before = certificate.require_epoch(response["not_before_epoch"], "response not-before epoch")
+    signed_after = certificate.require_epoch(response["not_after_epoch"], "response not-after epoch")
+    if (serial != response["serial"] or (signed_before, signed_after) != (before, after)
+            or after - before != args.validity_days * 86400 or not before <= current < after
+            or after - current < args.minimum_remaining_lifetime_seconds
+            or not before - 300 <= created <= min(current + 300, after)
+            or created < int(request["created_epoch"]) - 300):
+        certificate.fail("certificate validity or signed metadata is invalid")
+    for ca in (intermediate, root):
+        if int(ca.not_valid_before_utc.timestamp()) > before or int(ca.not_valid_after_utc.timestamp()) < after:
+            certificate.fail("validation CA chain does not cover the entire leaf lifetime")
+    return {"certificate_sha256": digests["tls.crt"], "artifact_sha256": digests["artifact"], "not_after_epoch": after}
+
+
+def entries(directory):
+    return {name: certificate.dir_identity(value) if stat.S_ISDIR(value.st_mode) else certificate.file_identity(value)
+            for name, value in certificate.scan(directory, "etcd PKI directory").items()}
+
+
+class Guard:
+    """Invocation-local descriptor/snapshot barrier; no persistent recovery state."""
+
+    def __init__(self, stack):
+        self.stack = stack
+        self.directories = {}
+        self.trees = {}
+        self.files = {}
+        self.absent = {}
+
+    def directory(self, path, *, mode=None, uid=0, tree=False):
+        directory = self.directories.get(path)
+        if directory is None:
+            directory = certificate.PinnedDirectory.open(
+                path, "etcd PKI directory", private=False,
+                allowed_final_owner_uids={uid}, final_owner_uid_only=uid != 0,
+            )
+            self.stack.callback(directory.close)
+        directory.recheck("etcd PKI directory")
+        metadata = os.fstat(directory.fd)
+        if (metadata.st_uid != uid or (uid == 0 and metadata.st_gid != 0)
+                or (mode is not None and stat.S_IMODE(metadata.st_mode) != mode)
+                or (mode is None and stat.S_IMODE(metadata.st_mode) & 0o022)):
+            certificate.fail("etcd PKI directory has unsafe metadata")
+        self.directories[path] = directory
+        if tree:
+            actual = entries(directory)
+            if path in self.trees and self.trees[path] != actual:
+                certificate.fail("etcd PKI inputs changed during authentication")
+            self.trees[path] = actual
+        return directory
+
+    def file(self, path, *, mode=0o600, maximum=certificate.MAX_SIZE):
+        parent = self.directory(os.path.dirname(path))
+        data, identity = certificate.read_at(parent, os.path.basename(path), "etcd PKI input", mode=mode, maximum=maximum)
+        if path in self.files and self.files[path][1] != identity:
+            certificate.fail("etcd PKI input changed during authentication")
+        self.files[path] = (parent, identity)
+        return data
+
+    def optional(self, path):
+        parent = self.directory(os.path.dirname(path))
+        try:
+            os.stat(os.path.basename(path), dir_fd=parent.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            self.absent[path] = parent
+            return None
+        return self.directory(path, mode=0o700, tree=True)
+
+    def read_tree(self, path, names, *, uid=0):
+        directory = self.directory(path, mode=0o700, uid=uid, tree=True)
+        if set(self.trees[path]) != set(names):
+            certificate.fail("etcd PKI tree does not contain the exact fixed file set")
+        files, identities = {}, {}
+        for name in names:
+            files[name], identities[name] = certificate.read_at(directory, name, "etcd PKI payload", owner_uid=uid, owner_gid=None if uid else 0)
+        if self.trees[path] != identities:
+            certificate.fail("etcd PKI payload changed during authentication")
+        return files
+
+    def recheck(self):
+        for path, directory in self.directories.items():
+            directory.recheck("etcd PKI input")
+            if path in self.trees and entries(directory) != self.trees[path]:
+                certificate.fail("etcd PKI inputs changed during authentication")
+        for path, (parent, identity) in self.files.items():
+            parent.recheck("etcd PKI input parent")
+            certificate.require_snapshot(parent, os.path.basename(path), identity, "etcd PKI input")
+        for path, parent in self.absent.items():
+            parent.recheck("absent etcd PKI root parent")
+            try:
+                os.stat(os.path.basename(path), dir_fd=parent.fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            certificate.fail("etcd PKI root appeared during authentication")
+
+    def mkdir(self, parent, name):
+        self.recheck()
+        os.mkdir(name, 0o700, dir_fd=parent.fd)
+        os.fsync(parent.fd)
+        path = os.path.join(parent.path, name)
+        self.absent.pop(path, None)
+        directory = self.directory(path, mode=0o700, tree=True)
+        if self.trees[path]:
+            certificate.fail("new etcd PKI directory is not empty")
+        if parent.path in self.trees:
+            self.trees[parent.path][name] = certificate.dir_identity(os.fstat(directory.fd))
+        self.recheck()
+        return directory
+
+    def write(self, directory, name, data):
+        self.recheck()
+        certificate.write_new_at(directory, name, data, mode=0o600, gid=0)
+        actual, identity = certificate.read_at(directory, name, "new etcd PKI file")
+        if actual != data:
+            certificate.fail("new etcd PKI file bytes changed")
+        self.trees[directory.path][name] = identity
+        self.recheck()
+
+    def handoff(self, directory, uid):
+        # Chown only this invocation's authenticated stage, never retained input.
+        self.recheck()
+        for name, expected in self.trees[directory.path].items():
+            _, identity, descriptor = certificate.read_at(directory, name, "export stage", keep_open=True)
+            try:
+                if identity != expected:
+                    certificate.fail("export stage changed before ownership handoff")
+                os.fchown(descriptor, uid, -1)
+                os.fsync(descriptor)
+                self.trees[directory.path][name] = certificate.file_identity(os.fstat(descriptor))
+            finally:
+                os.close(descriptor)
+        os.fchown(directory.fd, uid, -1)
+        os.fsync(directory.fd)
+        before = certificate.dir_identity(os.fstat(directory.fd))
+        # This is the only intentional metadata change to an already pinned
+        # directory. Keep its contents pinned while replacing just the owner pin.
+        del self.directories[directory.path]
+        transferred = self.directory(directory.path, mode=0o700, uid=uid)
+        if certificate.dir_identity(os.fstat(transferred.fd)) != before:
+            certificate.fail("export stage changed during ownership handoff")
+        self.trees[os.path.dirname(directory.path)][os.path.basename(directory.path)] = before
+        self.recheck()
+        return transferred
+
+    def publish(self, parent, stage, name, *, barrier):
+        self.recheck()
+        barrier()
+        identity = certificate.dir_identity(os.fstat(stage.fd))
+        certificate.rename_noreplace(parent, os.path.basename(stage.path), name)
+        os.fsync(parent.fd)
+        if certificate.dir_identity(os.stat(name, dir_fd=parent.fd, follow_symlinks=False)) != identity:
+            certificate.fail("published etcd PKI directory changed")
+        expected = self.trees.pop(stage.path)
+        del self.directories[stage.path]
+        del self.trees[parent.path][os.path.basename(stage.path)]
+        self.trees[parent.path][name] = identity
+        path = os.path.join(parent.path, name)
+        self.directory(path, mode=0o700, uid=identity[2])
+        self.trees[path] = expected
+        self.recheck()
+
+
+def no_aliases(args, guard):
+    roots = (args.state_root, args.pending_root, args.versions_root, args.exchange_root)
+    keys = []
+    for path in roots:
+        directory = guard.directories.get(path)
+        if directory is not None:
+            identity = certificate.dir_identity(os.fstat(directory.fd))[:2]
+            for other in roots:
+                if other != path:
+                    other_dir = guard.directories.get(other) or guard.absent[other]
+                    if identity in [value[:2] for value in other_dir.identities]:
+                        certificate.fail("etcd PKI roots alias or overlap")
+            for input_path in (args.validation_ca, args.request_signing_key, os.path.abspath(__file__), certificate.__file__):
+                parent, _ = guard.files[input_path]
+                if identity in [value[:2] for value in parent.identities]:
+                    certificate.fail("etcd PKI root aliases a protected input")
+        parent = guard.directories[os.path.dirname(path)] if path in guard.absent else None
+        if parent is not None:
+            key = (*certificate.dir_identity(os.fstat(parent.fd))[:2], os.path.basename(path))
+            if key in keys:
+                certificate.fail("absent etcd PKI roots alias")
+            keys.append(key)
+    identities = [identity[:2] for _, identity in guard.files.values()]
+    if len(set(identities)) != len(identities):
+        certificate.fail("protected etcd PKI inputs alias")
+
+
+def observe(args, guard, state):
+    if set(entries(state)) != {"lock", "trust"}:
+        certificate.fail("initial etcd PKI requires exact lock/trust-only state")
+    trust_root = guard.directory(os.path.join(state.path, "trust"), mode=0o700, tree=True)
+    if set(entries(trust_root)) != {args.trust_id}:
+        certificate.fail("trust root must contain only the selected frozen trust")
+    trust = guard.read_tree(os.path.join(trust_root.path, args.trust_id), certificate.TRUST_NAMES)
+    authenticated, policy = certificate.load_trust(state, args.trust_id, args.target)
+    if authenticated != trust or policy["response_principal"] != args.response_principal:
+        certificate.fail("frozen trust differs from current bindings")
+    key_bytes = guard.file(args.request_signing_key, maximum=16384)
+    signer = certificate.memfd(key_bytes, "etcd-request-signer")
+    guard.stack.callback(os.close, signer)
+    public = certificate.run(("ssh-keygen", "-y", "-P", "", "-f", f"/proc/self/fd/{signer}"),
+                             "request signer authentication", pass_fds=(signer,)).stdout
+    expected = certificate.parse_allowed_signers(trust["requesters.allowed_signers"], "requester trust")[args.target]
+    if tuple(public.decode("ascii").split()[:2]) != expected:
+        certificate.fail("request signing key does not match frozen requester trust")
+    ca_bytes = guard.file(args.validation_ca, mode=0o644)
+    if certificate.sha256(ca_bytes) != args.validation_ca_sha256:
+        certificate.fail("validation CA digest differs from current inventory")
+    ca_chain = validate_ca(ca_bytes)
+    guard.file(os.path.abspath(__file__), mode=0o755)
+    if certificate.sha256(guard.file(certificate.__file__, mode=0o644)) != "5ebaa51e239d8e8bbbf838dc782bb9bab873577b52f369567b291c8e0742d862":
+        certificate.fail("certificate module differs from the frozen core")
+    pending_root = guard.optional(args.pending_root)
+    versions = guard.optional(args.versions_root)
+    guard.directory(args.exchange_root, mode=0o755)
+    exchange_service = guard.directory(os.path.join(args.exchange_root, args.service), mode=0o755, tree=True)
+    if set(entries(exchange_service)) != {"requests", "responses"}:
+        certificate.fail("exchange service requires exactly the fixed request/response parents")
+    requests = guard.directory(os.path.join(exchange_service.path, "requests"), mode=0o755, tree=True)
+    responses = guard.directory(os.path.join(exchange_service.path, "responses"), mode=0o755, tree=True)
+    no_aliases(args, guard)
+    pending_names = set(entries(pending_root)) if pending_root else set()
+    version_names = set(entries(versions)) if versions else set()
+    if len(pending_names) > 1:
+        certificate.fail("initial etcd PKI requires at most one pending request")
+    request_id = next(iter(pending_names), None)
+    if request_id is not None:
+        certificate.require_request_id(request_id)
+    allowed = {request_id} if request_id else set()
+    if not version_names.issubset(allowed) or not set(entries(requests)).issubset(allowed) or not set(entries(responses)).issubset(allowed):
+        certificate.fail("foreign or interrupted etcd PKI state is retained")
+    result = {
+        "schema": 1, "status": "not-requested", "changed": False, "request_id": request_id,
+        "version_path": None, "request_expired": None, "ingress": "absent",
+    }
+    observation = dict(result=result, pending=None, pending_root=pending_root, versions=versions,
+                       requests=requests, responses=responses, trust=trust, signer=signer,
+                       ca_bytes=ca_bytes, ca_chain=ca_chain, publication=None)
+    if request_id is None:
+        return observation
+    if versions is None:
+        certificate.fail("committed request is missing its versions root")
+    path = os.path.join(args.pending_root, request_id)
+    pending_files = guard.read_tree(path, certificate.PENDING_NAMES)
+    pending = validate_pending(path, trust, args)
+    if pending["files"] != pending_files:
+        certificate.fail("pending bytes changed during authentication")
+    observation["pending"] = pending
+    result.update(status="request-expired" if pending["expired"] else "request-pending",
+                  request_expired=pending["expired"], expires_epoch=pending["expires"],
+                  request_sha256=certificate.sha256(pending_files["request"]))
+    if request_id in entries(requests):
+        exported = guard.read_tree(os.path.join(requests.path, request_id), REQUEST_NAMES, uid=args.owner_uid)
+        if exported != {name: pending_files[name] for name in REQUEST_NAMES}:
+            certificate.fail("exported request differs from authenticated pending bytes")
+    response = None
+    if request_id in entries(responses):
+        response_path = os.path.join(responses.path, request_id)
+        ingress = guard.directory(response_path, mode=0o700, uid=args.owner_uid, tree=True)
+        if entries(ingress):
+            response = guard.read_tree(response_path, certificate.RESPONSE_NAMES, uid=args.owner_uid)
+            result["ingress"] = "complete"
+        else:
+            result["ingress"] = "empty"
+    if request_id in version_names:
+        version_path = os.path.join(args.versions_root, request_id)
+        publication = guard.read_tree(version_path, certificate.VERSION_NAMES)
+        if any(publication[name] != pending_files[name] for name in ("tls.key", "tls.csr")):
+            certificate.fail("immutable key/CSR differs from authenticated pending bytes")
+        retained = {name: publication[name] for name in certificate.RESPONSE_NAMES}
+        if response is not None and response != retained:
+            certificate.fail("retained response conflicts with the installed version")
+        response = retained
+        result.update(status="installed", version_path=version_path)
+    if response is not None:
+        result.update(validate_response_files(response, pending, trust, args, ca_bytes))
+        observation["publication"] = {"tls.key": pending_files["tls.key"], "tls.csr": pending_files["tls.csr"], **response}
+        if result["status"] != "installed":
+            result["status"] = "request-expired" if pending["expired"] else "response-ready"
+    return observation
+
+
+def fresh_barrier(args, observation, *, expires=None, not_after=None):
+    current = int(time.time())
+    validate_ca(observation["ca_bytes"], now=current)
+    if expires is not None and current >= expires:
+        certificate.fail("request expired before first publication")
+    if not_after is not None and not_after - current < args.minimum_remaining_lifetime_seconds:
+        certificate.fail("certificate lifetime fell below the current minimum")
+
+
+def create_request(args, guard, observation):
+    current = int(time.time())
+    if any(int(ca.not_valid_after_utc.timestamp()) < current + args.validity_days * 86400 for ca in observation["ca_chain"]):
+        certificate.fail("validation CA chain cannot cover the requested leaf lifetime")
+    for name, path in (("pending_root", args.pending_root), ("versions", args.versions_root)):
+        if observation[name] is None:
+            observation[name] = guard.mkdir(guard.absent[path], os.path.basename(path))
+    key = ec.generate_private_key(ec.SECP384R1())
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name((x509.NameAttribute(certificate.NameOID.COMMON_NAME, args.common_name),)))
+           .add_extension(x509.SubjectAlternativeName(
+               [x509.DNSName(value) for value in args.dns_san]
+               + [x509.IPAddress(ipaddress.ip_address(value)) for value in args.ip_san]), critical=False)
+           .sign(key, hashes.SHA384()).public_bytes(serialization.Encoding.PEM))
+    _, spki = validate_csr(csr, args)
+    request_id, created = secrets.token_hex(16), int(time.time())
+    values = {
+        "schema": "2", "request_id": request_id, "nonce": secrets.token_hex(32),
+        "created_epoch": str(created), "expires_epoch": str(created + args.request_ttl_seconds),
+        "operation": "issue", "service": args.service, "target": args.target, "requester_principal": args.target,
+        "inventory_sha256": args.inventory_sha256, "csr_sha256": certificate.sha256(csr), "csr_spki_sha256": spki,
+        "current_cert_sha256": "none", "predecessor_request_id": "none", "profile": PROFILE,
+        "response_principal": args.response_principal,
+    }
+    request = certificate.serialize_record(certificate.REQUEST_V2_FIELDS, values, "request")
+    signer = observation["signer"]
+    os.lseek(signer, 0, os.SEEK_SET)
+    signature = certificate.run(("ssh-keygen", "-Y", "sign", "-f", f"/proc/self/fd/{signer}", "-n", certificate.REQUEST_NAMESPACE_V2),
+                                "request signing", input_data=request, pass_fds=(signer,)).stdout
+    files = {"tls.key": key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()),
+             "tls.csr": csr, "request": request, "request.sig": signature}
+    parent = observation["pending_root"]
+    stage = guard.mkdir(parent, f".stage-{request_id}-{secrets.token_hex(16)}")
+    for name in certificate.PENDING_NAMES:
+        guard.write(stage, name, files[name])
+    verified = validate_pending(stage.path, observation["trust"], args, request_id=request_id)
+    if verified["files"] != files:
+        certificate.fail("staged request bytes changed")
+    guard.publish(parent, stage, request_id, barrier=lambda: fresh_barrier(args, observation, expires=verified["expires"]))
+
+
+def export_request(args, guard, observation):
+    request_id = observation["result"]["request_id"]
+    pending = observation["pending"]
+    changed = False
+    for parent, names in ((observation["requests"], REQUEST_NAMES), (observation["responses"], ())):
+        if request_id in entries(parent):
+            continue
+        fresh_barrier(args, observation, expires=pending["expires"])
+        stage = guard.mkdir(parent, f".stage-{request_id}-{secrets.token_hex(16)}")
+        for name in names:
+            guard.write(stage, name, pending["files"][name])
+        stage = guard.handoff(stage, args.owner_uid)
+        actual = guard.read_tree(stage.path, names, uid=args.owner_uid)
+        if actual != {name: pending["files"][name] for name in names}:
+            certificate.fail("export stage differs from authenticated pending bytes")
+        guard.publish(parent, stage, request_id, barrier=lambda: fresh_barrier(args, observation, expires=pending["expires"]))
+        changed = True
+    return changed
+
+
+def install(args, guard, observation):
+    result = observation["result"]
+    if result["status"] == "installed":
+        return False
+    if result["status"] != "response-ready":
+        certificate.fail("install requires a complete unexpired response or exact installed replay")
+    if args.check:
+        return False
+    barrier = lambda: fresh_barrier(args, observation, expires=observation["pending"]["expires"], not_after=result["not_after_epoch"])
+    barrier()
+    versions = observation["versions"]
+    if versions is None:
+        certificate.fail("committed request is missing its versions root")
+    stage = guard.mkdir(versions, f".stage-{result['request_id']}-{secrets.token_hex(16)}")
+    for name in certificate.VERSION_NAMES:
+        guard.write(stage, name, observation["publication"][name])
+    actual = guard.read_tree(stage.path, certificate.VERSION_NAMES)
+    if actual != observation["publication"]:
+        certificate.fail("staged immutable version bytes changed")
+    validate_response_files({name: actual[name] for name in certificate.RESPONSE_NAMES}, observation["pending"], observation["trust"], args, observation["ca_bytes"])
+    guard.publish(versions, stage, result["request_id"], barrier=barrier)
+    return True
+
+
+def execute(args):
+    with ExitStack() as stack:
+        guard = Guard(stack)
+        state = guard.directory(args.state_root, mode=0o700, tree=True)
+        _, identity, lock = certificate.read_at(state, "lock", "state lock", maximum=0, allow_empty=True, keep_open=True)
+        stack.callback(os.close, lock)
+        read_only = args.command == "status" or args.check
+        mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+        try:
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            certificate.fail("another certificate operation holds the state lock")
+        guard.files[os.path.join(state.path, "lock")] = (state, identity)
+        # Also exclude different state roots sharing a pending/versions parent.
+        locked = set()
+        for path in (args.pending_root, args.versions_root):
+            parent = guard.directory(os.path.dirname(path))
+            key = certificate.dir_identity(os.fstat(parent.fd))[:2]
+            if key not in locked:
+                try:
+                    fcntl.flock(parent.fd, mode | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    certificate.fail("another certificate operation holds the pending/versions parent lock")
+                locked.add(key)
+        observation = observe(args, guard, state)
+        guard.recheck()
+        changed = False
+        if args.command == "request":
+            if observation["result"]["status"] == "installed":
+                certificate.fail("initial etcd certificate is already installed; use read-only status")
+            if observation["pending"] is None:
+                if any(int(ca.not_valid_after_utc.timestamp()) < int(time.time()) + args.validity_days * 86400 for ca in observation["ca_chain"]):
+                    certificate.fail("validation CA chain cannot cover the requested leaf lifetime")
+                if args.check:
+                    observation["result"]["status"] = "would-create"
+                    return observation["result"]
+                create_request(args, guard, observation)
+                observation = observe(args, guard, state)
+                changed = True
+            if observation["pending"]["expired"] and observation["result"]["status"] != "installed":
+                certificate.fail("request is expired; retained state requires review")
+            if not args.check:
+                changed = export_request(args, guard, observation) or changed
+        elif args.command == "install":
+            changed = install(args, guard, observation)
+        guard.recheck()
+        if changed:
+            observation = observe(args, guard, state)
+            guard.recheck()
+        result = observation["result"]
+        result["changed"] = changed
+        if args.command == "request":
+            result["status"] = "request-pending"
+        return result
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("request", "install", "status"):
+        child = commands.add_parser(command, allow_abbrev=False)
+        for name in ("state-root", "pending-root", "versions-root", "service", "target", "trust-id",
+                     "inventory-sha256", "common-name", "validation-ca", "validation-ca-sha256",
+                     "exchange-root", "request-signing-key", "response-principal"):
+            child.add_argument(f"--{name}", required=True)
+        for name in ("validity-days", "minimum-remaining-lifetime-seconds", "owner-uid", "request-ttl-seconds"):
+            child.add_argument(f"--{name}", type=int, required=True)
+        child.add_argument("--dns-san", action="append", required=True)
+        child.add_argument("--ip-san", action="append", default=[])
+        child.set_defaults(check=False)
+        if command != "status":
+            child.add_argument("--check", action="store_true")
+    return parser
+
+
+def validate_arguments(args):
+    roots = (args.state_root, args.pending_root, args.versions_root, args.exchange_root)
+    inputs = (args.validation_ca, args.request_signing_key, os.path.abspath(__file__), certificate.__file__)
+    for path in (*roots, *inputs):
+        certificate.canonical_path(path, "etcd PKI path")
+    for index, left in enumerate((*roots, *inputs)):
+        for right in (*roots, *inputs)[index + 1:]:
+            if os.path.commonpath((left, right)) in {left, right}:
+                certificate.fail("etcd PKI roots, helpers, signing key and CA must be disjoint")
+    if os.path.basename(args.pending_root) != "tls-pending" or os.path.basename(args.versions_root) != "tls-versions":
+        certificate.fail("pending and versions roots require canonical basenames")
+    certificate.require_service(args.service)
+    certificate.require_identity(args.target, "target")
+    certificate.require_identity(args.response_principal, "response principal")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.trust_id, re.ASCII) is None:
+        certificate.fail("trust ID is not canonical")
+    certificate.require_digest(args.inventory_sha256, "inventory digest")
+    certificate.require_digest(args.validation_ca_sha256, "validation CA digest")
+    certificate.validate_sans(args.common_name, args.dns_san, args.ip_san)
+    if args.common_name not in args.dns_san or len({value.lower() for value in args.dns_san}) != len(args.dns_san):
+        certificate.fail("etcd CN must be a literal member DNS SAN and SANs must be unique")
+    if (type(args.owner_uid) is not int or not 0 < args.owner_uid < 2**32 - 1
+            or type(args.validity_days) is not int or not 1 <= args.validity_days <= 365000
+            or type(args.request_ttl_seconds) is not int or not 1 <= args.request_ttl_seconds <= 604800
+            or type(args.minimum_remaining_lifetime_seconds) is not int or args.minimum_remaining_lifetime_seconds <= 0):
+        certificate.fail("owner UID, validity, TTL or minimum remaining lifetime is invalid")
+
+
+def main():
+    args = build_parser().parse_args()
+    try:
+        if os.geteuid() != 0 or os.getegid() != 0:
+            certificate.fail("etcd PKI operations require root:root")
+        os.umask(0o077)
+        validate_arguments(args)
+        result = execute(args)
+    except (certificate.LifecycleError, OSError, ValueError) as error:
+        print(f"etcd PKI operation failed: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

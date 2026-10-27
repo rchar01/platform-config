@@ -1,0 +1,34 @@
+---
+- name: Read immutable etcd inputs without hiding inventory overrides
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/vars/main.yml"
+    name: monitoring_etcd_stopped_stage_immutable
+
+- name: Resolve only absent immutable etcd inputs
+  ansible.builtin.set_fact:
+    "{{ item }}": "{{ monitoring_etcd_stopped_stage_immutable[item] }}"
+  loop: "{{ monitoring_etcd_stopped_stage_immutable.keys() | list }}"
+  when: item not in vars
+
+- name: Validate the stopped-source service and whole-cohort contract
+  ansible.builtin.import_tasks: stopped_stage_validate.yml
+
+- name: Authenticate installed target-local etcd PKI before consumption
+  ansible.builtin.include_tasks: stopped_stage_pki.yml
+  vars:
+    role_path: "{{ playbook_dir }}/../roles/pki_host_local_certificate"
+
+- name: Require one authenticated CA chain across the stopped etcd cohort
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].pki_etcd_sources.public.ca_sha256 == pki_etcd_sources.public.ca_sha256
+      - hostvars[item].monitoring_etcd_pki_source_stats.results[0].stat.checksum == pki_etcd_sources.public.ca_sha256
+    fail_msg: Stopped etcd staging requires one authenticated peer CA chain matching every installed version.
+  loop: "{{ groups.monitoring }}"
+  no_log: true
+
+- name: Derive the existing content-addressed etcd bundle contract
+  ansible.builtin.import_tasks: bundle_contract.yml
+
+- name: Render the fixed native stopped-stage input in memory
+  ansible.builtin.import_tasks: stopped_stage_inputs.yml

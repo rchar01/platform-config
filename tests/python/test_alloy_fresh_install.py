@@ -13,6 +13,7 @@ from test_grafana_alloy_tls import _assert_guard_stat, _events, _evidence_enviro
 
 
 ENTRIES = {
+    "pki-client-prepare.yml": ("pki_host_local_certificate", "client_prepare"),
     "pki-client-request.yml": ("pki_host_local_certificate", "client_request_publish"),
     "pki-client-stage.yml": ("pki_host_local_certificate", "client_response_stage"),
     "grafana-alloy-boundary.yml": ("grafana_alloy", "initial_boundary"),
@@ -23,6 +24,7 @@ ENTRIES = {
     "grafana-alloy-initial-recover.yml": ("grafana_alloy", "initial_recover"),
 }
 CHECK_ALLOWED = {
+    "pki-client-prepare.yml",
     "grafana-alloy-boundary.yml", "grafana-alloy-stage.yml", "grafana-alloy-initial-status.yml",
 }
 STAGE_ARGV = [
@@ -100,6 +102,8 @@ def entry_case(repo_root, isolated_test_dir, command_runner):
     for name in ("grafana_alloy", "pki_host_local_certificate", "rocky_repository_policy"):
         role = roles / name
         (role / "tasks").mkdir(parents=True)
+        if name == "pki_host_local_certificate":
+            shutil.copytree(repo_root / "roles" / name / "defaults", role / "defaults")
         metadata = repo_root / "roles" / name / "meta"
         if metadata.exists():
             shutil.copytree(metadata, role / "meta")
@@ -125,8 +129,14 @@ def entry_case(repo_root, isolated_test_dir, command_runner):
             "collectors": {"hosts": {host: {} for host in hosts}},
         }}}))
         _, entry = ENTRIES[playbook]
+        public_play = repo_root / "playbooks" / playbook
+        if playbook == "pki-client-prepare.yml":
+            plays = root / "playbooks"
+            plays.mkdir(exist_ok=True)
+            shutil.copy(public_play, plays / playbook)
+            public_play = plays / playbook
         result = command_runner.run([
-            "ansible-playbook", "-i", inventory, repo_root / "playbooks" / playbook,
+            "ansible-playbook", "-i", inventory, public_play,
             *(["--limit", limit] if limit is not None else []),
             *(["--check"] if check else []),
             "--extra-vars", json.dumps({
@@ -161,7 +171,7 @@ def test_public_play_selects_only_fixed_entry(repo_root, entry_case, playbook):
     role, entry = ENTRIES[playbook]
     expected = [{"role": role, "entry": entry, "forbidden": False,
                  "host": "collector-01", "check": False, "become": become}]
-    if role == "pki_host_local_certificate":
+    if role == "pki_host_local_certificate" and playbook != "pki-client-prepare.yml":
         metadata = yaml.safe_load((repo_root / "roles" / role / "meta/main.yml").read_text())
         assert metadata["dependencies"] == [{"role": "rocky_repository_policy"}]
         policy = {**expected[0], "role": "rocky_repository_policy", "entry": "main"}

@@ -1,0 +1,87 @@
+---
+- name: Inspect monitoring etcd template inputs
+  ansible.builtin.stat:
+    path: "{{ monitoring_etcd_template_source }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop:
+    - "{{ role_path }}/templates/etcd.yml.j2"
+    - "{{ role_path }}/templates/monitoring-etcd.container.j2"
+    - "{{ role_path }}/templates/validate-config.sh.j2"
+  loop_control:
+    loop_var: monitoring_etcd_template_source
+  register: monitoring_etcd_template_source_stats
+  delegate_to: localhost
+  become: false
+  check_mode: false
+
+- name: Build monitoring etcd bundle contract
+  ansible.builtin.set_fact:
+    monitoring_etcd_bundle_contract:
+      image:
+        reference: "{{ monitoring_etcd_image }}"
+        manifest_digest: "{{ monitoring_etcd_image_manifest_digest }}"
+        architecture: "{{ monitoring_etcd_image_architecture }}"
+        runtime_uid: "{{ monitoring_etcd_runtime_uid }}"
+        runtime_gid: "{{ monitoring_etcd_runtime_gid }}"
+      member:
+        name: "{{ monitoring_etcd_node_name }}"
+        address: "{{ monitoring_etcd_node_address }}"
+        dns: "{{ monitoring_etcd_node_dns }}"
+      cluster:
+        members: "{{ monitoring_etcd_cluster_members }}"
+        token: "{{ monitoring_etcd_initial_cluster_token }}"
+        state: "{{ monitoring_etcd_initial_cluster_state }}"
+      ports:
+        client: "{{ monitoring_etcd_client_port }}"
+        peer: "{{ monitoring_etcd_peer_port }}"
+      logging:
+        logger: "{{ monitoring_etcd_logger }}"
+        level: "{{ monitoring_etcd_log_level }}"
+      pki_checksums: >-
+        {{
+          monitoring_etcd_pki_source_stats.results
+          | map(attribute='stat.checksum')
+          | list
+        }}
+      template_checksums: >-
+        {{
+          monitoring_etcd_template_source_stats.results
+          | map(attribute='stat.checksum')
+          | list
+        }}
+
+- name: Derive monitoring etcd bundle paths
+  ansible.builtin.set_fact:
+    monitoring_etcd_bundle_revision: >-
+      {{ monitoring_etcd_bundle_contract | to_json | hash('sha256') }}
+    monitoring_etcd_bundle_path: >-
+      {{
+        monitoring_etcd_bundle_root ~ '/'
+        ~ (monitoring_etcd_bundle_contract | to_json | hash('sha256'))
+      }}
+
+- name: Derive monitoring etcd generated-file checksums
+  ansible.builtin.set_fact:
+    monitoring_etcd_bundle_contract_content: >-
+      {{ monitoring_etcd_bundle_contract | to_json }}
+    monitoring_etcd_expected_config_checksum: >-
+      {{
+        lookup(
+          'ansible.builtin.template',
+          role_path ~ '/templates/etcd.yml.j2',
+          rstrip=false
+        )
+        | hash('sha256')
+      }}
+
+- name: Derive monitoring etcd bundle-contract checksum
+  ansible.builtin.set_fact:
+    monitoring_etcd_expected_contract_checksum: >-
+      {{ monitoring_etcd_bundle_contract_content | hash('sha256') }}
+    monitoring_etcd_candidate_bundle_path: >-
+      {{
+        monitoring_etcd_bundle_root ~ '/.'
+        ~ (monitoring_etcd_bundle_contract | to_json | hash('sha256'))
+        ~ '.candidate'
+      }}

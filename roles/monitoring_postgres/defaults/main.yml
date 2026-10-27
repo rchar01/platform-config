@@ -1,0 +1,11 @@
+---
+monitoring_postgres_enabled: false
+monitoring_postgres_scope: ""
+# Both backend ports are private; HAProxy owns the client-facing port 5432.
+monitoring_postgres_port: 0
+monitoring_postgres_rest_port: 0
+monitoring_postgres_dns: ""
+monitoring_postgres_client_cidrs: []
+# Server: ca_file, ca_sha256, cert_file, key_file.
+# Peer and etcd: the same four fields plus inventory-authoritative subject_dn.
+monitoring_postgres_pki: {}

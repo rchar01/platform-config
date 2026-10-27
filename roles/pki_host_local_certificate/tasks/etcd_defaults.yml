@@ -1,0 +1,22 @@
+---
+- name: Read optional PKI defaults without replacing inventory inputs
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../roles/pki_host_local_certificate/defaults/main.yml"
+    name: monitoring_etcd_pki_defaults
+
+- name: Resolve only absent PKI inputs
+  ansible.builtin.set_fact:
+    "{{ item }}": "{{ monitoring_etcd_pki_defaults[item] }}"
+  loop: "{{ monitoring_etcd_pki_defaults.keys() | list }}"
+  when: item not in vars
+
+- name: Read optional monitoring etcd defaults without replacing inventory inputs
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../roles/monitoring_etcd/defaults/main.yml"
+    name: monitoring_etcd_pki_boundary_defaults
+
+- name: Resolve only absent monitoring etcd inputs
+  ansible.builtin.set_fact:
+    "{{ item }}": "{{ monitoring_etcd_pki_boundary_defaults[item] }}"
+  loop: "{{ monitoring_etcd_pki_boundary_defaults.keys() | list }}"
+  when: item not in vars

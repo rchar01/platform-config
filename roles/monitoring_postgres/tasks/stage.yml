@@ -1,0 +1,87 @@
+---
+- name: Require the complete simultaneous monitoring cohort
+  ansible.builtin.assert:
+    that:
+      - groups.get('monitoring', []) | length == 3
+      - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+      - ansible_play_batch | sort == groups.get('monitoring', []) | sort
+      - >-
+        query('ansible.builtin.inventory_hostnames',
+              ansible_limit | default('all')) | sort
+        == groups.get('monitoring', []) | sort
+    fail_msg: PostgreSQL staging requires all three monitoring hosts in one linear batch.
+
+- name: Resolve PostgreSQL staging inputs without target writes
+  ansible.builtin.set_fact:
+    _monitoring_postgres_input:
+      enabled: "{{ monitoring_postgres_enabled }}"
+      members: "{{ monitoring_etcd_cluster_members | default([]) }}"
+      node:
+        name: "{{ monitoring_etcd_node_name | default('') }}"
+        address: "{{ monitoring_etcd_node_address | default('') }}"
+        dns: "{{ monitoring_etcd_node_dns | default('') }}"
+      scope: "{{ monitoring_postgres_scope }}"
+      port: "{{ monitoring_postgres_port }}"
+      rest_port: "{{ monitoring_postgres_rest_port }}"
+      service_dns: "{{ monitoring_postgres_dns }}"
+      client_cidrs: "{{ monitoring_postgres_client_cidrs }}"
+      pki: "{{ monitoring_postgres_pki }}"
+  no_log: true
+
+- name: Render the stopped PostgreSQL candidates in memory
+  ansible.builtin.set_fact:
+    _monitoring_postgres_config: "{{ lookup('ansible.builtin.template', 'patroni.yml.j2') }}"
+    _monitoring_postgres_quadlet: "{{ lookup('ansible.builtin.template', 'monitoring-postgres.container.j2') }}"
+  no_log: true
+
+# Linear execution plus any_errors_fatal forms the all-host read-only barrier.
+# There are no dependencies, handlers, native containers or persistent helpers.
+- name: Validate every PostgreSQL target before any staging write
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', 'preflight.py') }}"
+    stdin: >-
+      {{ {'local': _monitoring_postgres_input,
+          'cohort': groups['monitoring'] | map('extract', hostvars, '_monitoring_postgres_input') | list,
+          'config': _monitoring_postgres_config,
+          'quadlet': _monitoring_postgres_quadlet} | to_json }}
+  register: _monitoring_postgres_preflight
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Require successful all-host PostgreSQL preflight
+  ansible.builtin.assert:
+    that:
+      - >-
+        groups['monitoring'] | map('extract', hostvars, '_monitoring_postgres_preflight')
+        | map(attribute='rc') | unique | list == [0]
+      - >-
+        groups['monitoring'] | map('extract', hostvars, '_monitoring_postgres_preflight')
+        | map(attribute='stdout') | unique | list == ['ready']
+    fail_msg: >-
+      PostgreSQL stopped-stage preflight failed. Inspect protected target inputs,
+      pristine mounts, exact stopped artifacts and runtime ownership; no repair is performed.
+
+- name: Publish the stopped Patroni configuration
+  ansible.builtin.copy:
+    content: "{{ _monitoring_postgres_config }}"
+    dest: /etc/monitoring/postgres/patroni.yml
+    owner: "0"
+    group: "26"
+    mode: "0640"
+  no_log: true
+  diff: false
+
+- name: Publish the non-installable PostgreSQL Quadlet
+  ansible.builtin.copy:
+    content: "{{ _monitoring_postgres_quadlet }}"
+    dest: /etc/containers/systemd/monitoring-postgres.container
+    owner: "0"
+    group: "0"
+    mode: "0644"
+  no_log: true
+  diff: false

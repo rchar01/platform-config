@@ -1,0 +1,37 @@
+---
+- name: Authenticate etcd preparation metadata and public inputs in memory
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ pki_etcd_sources.preflight_content }}"
+    stdin: "{{ pki_etcd_preflight_inputs | to_json }}"
+  vars:
+    pki_etcd_preflight_inputs:
+      public: "{{ pki_etcd_sources.public }}"
+      preparation: "{{ pki_etcd_inspect_preparation }}"
+      state: "{{ pki_host_local_certificate_state_root }}"
+      pending: "{{ pki_host_local_certificate_pending_root }}"
+      versions: "{{ pki_host_local_certificate_versions_root }}"
+      trust_id: "{{ pki_host_local_certificate_trust_id }}"
+      signing_key: "{{ pki_host_local_certificate_request_signing_key_path }}"
+      exchange: "{{ pki_host_local_certificate_filesystem_exchange_root }}"
+      service: "{{ pki_host_local_certificate_service }}"
+      owner_uid: "{{ pki_host_local_certificate_filesystem_owner_uid }}"
+      common_name: "{{ pki_host_local_certificate_common_name }}"
+      dns_sans: "{{ pki_host_local_certificate_dns_sans }}"
+      ip_sans: "{{ pki_host_local_certificate_ip_sans }}"
+  register: pki_etcd_inspection
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Require a complete read-only etcd preparation observation
+  ansible.builtin.assert:
+    that:
+      - pki_etcd_inspection.stderr | length == 0
+      - (pki_etcd_inspection.stdout | from_json).keys() | list | sort == ['state', 'trust']
+      - (pki_etcd_inspection.stdout | from_json).state in ['absent', 'exact']
+      - (pki_etcd_inspection.stdout | from_json).trust in ['absent', 'exact']
+    fail_msg: Etcd PKI preflight did not return a complete preparation observation.

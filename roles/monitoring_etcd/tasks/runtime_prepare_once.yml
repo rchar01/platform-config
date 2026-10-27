@@ -1,0 +1,9 @@
+---
+- name: Prepare empty etcd mount ownership
+  ansible.builtin.import_tasks: data_ownership.yml
+
+- name: Prepare admitted etcd SELinux file contexts without package installation
+  ansible.builtin.import_tasks: selinux_contexts.yml
+
+- name: Add admitted etcd firewall rules and publish the existing manifest
+  ansible.builtin.import_tasks: firewalld_publish.yml

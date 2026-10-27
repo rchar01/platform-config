@@ -1,0 +1,73 @@
+---
+- name: Require one literal member of the complete monitoring PKI cohort
+  ansible.builtin.assert:
+    that:
+      - groups.get('monitoring', []) | length == 3
+      - ansible_play_hosts_all == [inventory_hostname]
+      - ansible_limit | default('') == inventory_hostname
+      - inventory_hostname in groups.get('monitoring', [])
+      - monitoring_etcd_service_name == 'monitoring-etcd.service'
+      - monitoring_etcd_container_name == 'monitoring-etcd'
+      - monitoring_etcd_config_dir == '/etc/monitoring/etcd'
+      - monitoring_etcd_data_dir == '/srv/monitoring/etcd'
+      - monitoring_etcd_quadlet_dir == '/etc/containers/systemd'
+      - monitoring_etcd_quadlet_path == '/etc/containers/systemd/monitoring-etcd.container'
+      - monitoring_etcd_bootstrap_marker_path == '/var/lib/platform-config/monitoring-etcd-bootstrap.json'
+      - monitoring_etcd_data_fstype == 'xfs'
+      - monitoring_etcd_tls_ca_src == ''
+      - monitoring_etcd_tls_cert_src == ''
+      - monitoring_etcd_tls_key_src == ''
+    fail_msg: Initial etcd PKI requires the complete declared cohort, fixed fresh paths and target-local certificate custody.
+
+- name: Inspect selected-host pristine etcd custody without service actions
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/pki-preflight.py') }}"
+    stdin: "{{ monitoring_etcd_pki_boundary_inputs | to_json }}"
+  vars:
+    monitoring_etcd_pki_boundary_inputs:
+      host: "{{ inventory_hostname }}"
+      cohort: "{{ monitoring_etcd_pki_cohort }}"
+      mount_source: "{{ monitoring_etcd_data_mount_source }}"
+      pki_roots:
+        - "{{ pki_host_local_certificate_state_root }}"
+        - "{{ pki_host_local_certificate_pending_root }}"
+        - "{{ pki_host_local_certificate_versions_root }}"
+    monitoring_etcd_pki_cohort: >-
+      {%- set ns = namespace(nodes=[]) -%}
+      {%- for host in groups.get('monitoring', []) -%}
+        {%- set node = hostvars[host] -%}
+        {%- set ns.nodes = ns.nodes + [{
+          'host': host,
+          'members': node.monitoring_etcd_cluster_members | default([]),
+          'name': node.monitoring_etcd_node_name | default(''),
+          'dns': node.monitoring_etcd_node_dns | default(''),
+          'address': node.monitoring_etcd_node_address | default(''),
+          'enabled': node.monitoring_etcd_enabled | default(false),
+          'contract_ready': node.monitoring_etcd_contract_ready | default(false),
+          'service_enabled': node.monitoring_etcd_service_enabled | default(false),
+          'service_state': node.monitoring_etcd_service_state | default('stopped'),
+          'bootstrap_ready': node.monitoring_etcd_bootstrap_ready | default(false),
+          'activation_ready': node.monitoring_etcd_activation_ready | default(false),
+          'service': node.pki_host_local_certificate_service | default(''),
+          'target': node.pki_host_local_certificate_target | default(''),
+          'profile': node.pki_host_local_certificate_profile | default(''),
+          'transport': node.pki_host_local_certificate_transport | default(''),
+          'operation': node.pki_host_local_certificate_operation | default('')
+        }] -%}
+      {%- endfor -%}
+      {{ ns.nodes }}
+  register: monitoring_etcd_pki_boundary
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Require the read-only pristine etcd observation
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_pki_boundary.stdout == 'ready'
+      - monitoring_etcd_pki_boundary.stderr | length == 0
+    fail_msg: Initial etcd PKI requires pristine storage and absent service owners on the selected host.

@@ -45,8 +45,22 @@ and other secrets belong outside Git.
 
 ## Services
 
+- [Initial Monitoring etcd PKI](monitoring-etcd-pki.md): Fixed single-host helper
+  preparation, target-local request, offline exchange and authenticated file-only
+  install/status.
+- [Monitoring etcd Stopped Staging](monitoring-etcd-stopped-stage.md): Full-cohort
+  authenticated target-local certificate handoff to configuration/Quadlet source
+  files, exact replay and a separate runtime-validation boundary.
+- [Isolated Monitoring etcd Validation](monitoring-etcd-validation.md): All-host
+  prerequisite checks and disposable local client/peer TLS proof before bootstrap.
+- [Stopped Monitoring etcd Runtime Preparation](monitoring-etcd-runtime-preparation.md):
+  Empty-data ownership and scoped security policy, with real zero-change replay
+  while generated units and service activity remain absent.
 - [Fresh Alloy Installation](alloy-initial-install.md): Fixed single-host initial
   client issuance, stopped installation and guarded first-start sequence.
+- [Monitoring PostgreSQL Staging](../roles/monitoring_postgres/README.md): Initial
+  three-host config/Quadlet publication with target-local inputs and no service
+  start; includes native qualification blockers.
 - [Registry](registry.md): Zot registry access, host-local certificate lifecycle,
   authentication, OCI smoke tests, client tools, Kubernetes pulls, and
   image-signing considerations.

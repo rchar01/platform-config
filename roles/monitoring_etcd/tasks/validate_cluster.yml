@@ -1,0 +1,48 @@
+---
+- name: Assert monitoring etcd cluster shape
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_cluster_members is sequence
+      - monitoring_etcd_cluster_members is not string
+      - monitoring_etcd_cluster_members | length == 3
+    fail_msg: Monitoring etcd requires exactly three canonical members.
+
+- name: Validate monitoring etcd members
+  ansible.builtin.include_tasks: validate_member.yml
+  loop: "{{ monitoring_etcd_cluster_members }}"
+  loop_control:
+    loop_var: monitoring_etcd_member
+    label: "{{ monitoring_etcd_member.name | default('invalid') }}"
+
+- name: Assert monitoring etcd member uniqueness
+  ansible.builtin.assert:
+    that:
+      - >-
+        monitoring_etcd_cluster_members | map(attribute='name') | unique | length
+        == 3
+      - >-
+        monitoring_etcd_cluster_members | map(attribute='address') | unique
+        | length == 3
+      - >-
+        monitoring_etcd_cluster_members | map(attribute='dns') | unique | length
+        == 3
+    fail_msg: Monitoring etcd member names, addresses, and DNS identities must be unique.
+
+- name: Select local monitoring etcd member
+  ansible.builtin.set_fact:
+    monitoring_etcd_local_members: >-
+      {{
+        monitoring_etcd_cluster_members
+        | selectattr('name', 'equalto', monitoring_etcd_node_name)
+        | list
+      }}
+
+- name: Assert local monitoring etcd identity
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_local_members | length == 1
+      - monitoring_etcd_node_address == monitoring_etcd_local_members[0].address
+      - monitoring_etcd_node_dns == monitoring_etcd_local_members[0].dns
+    fail_msg: >-
+      Monitoring etcd local name, address, and DNS must match one canonical
+      cluster member exactly.

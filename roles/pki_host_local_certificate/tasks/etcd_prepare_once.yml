@@ -1,0 +1,77 @@
+---
+- name: Repeat the complete etcd preparation admission before copies
+  ansible.builtin.import_tasks: etcd_prepare_preflight.yml
+
+- name: Install only admitted etcd preparation artifacts
+  when: not ansible_check_mode
+  block:
+    - name: Copy exact pinned etcd package and frozen trust helper bytes
+      ansible.builtin.copy:
+        content: "{{ pki_etcd_sources.public.helper_content[item.key] | b64decode }}"
+        dest: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+        follow: false
+      loop:
+        - key: etcd
+          path: /usr/local/libexec/platform-monitoring-etcd-pki
+          mode: "0755"
+        - key: certificate
+          path: /usr/local/libexec/platform_pki_certificate.py
+          mode: "0644"
+        - key: trust
+          path: /usr/local/libexec/platform-pki-host-local-trust
+          mode: "0755"
+      loop_control:
+        label: "{{ item.path }}"
+      register: pki_etcd_helper_copies
+      diff: false
+      no_log: true
+
+    - name: Copy descriptor-pinned reviewed etcd validation CA
+      platform_pki_reviewed_ca:
+        source: "{{ pki_host_local_certificate_reviewed_ca_source }}"
+        sha256: "{{ pki_host_local_certificate_reviewed_ca_sha256 }}"
+        dest: /etc/platform-config/monitoring-etcd-ca.crt
+        mode: "0644"
+      register: pki_etcd_ca_copy
+
+    - name: Inspect admitted etcd identity trust directory
+      ansible.builtin.stat:
+        path: "{{ pki_host_local_certificate_state_root }}/trust/{{ pki_host_local_certificate_trust_id }}"
+        follow: false
+      register: pki_host_local_certificate_target_trust
+
+    - name: Prepare absent etcd identity trust ingress with the frozen helper
+      ansible.builtin.command:
+        argv:
+          - /usr/local/libexec/platform-pki-host-local-trust
+          - prepare
+          - --state-root
+          - "{{ pki_host_local_certificate_state_root }}"
+          - --trust-id
+          - "{{ pki_host_local_certificate_trust_id }}"
+      register: pki_etcd_trust_prepare
+      changed_when: (pki_etcd_trust_prepare.stdout | from_json).status == 'prepared'
+      when: not pki_host_local_certificate_target_trust.stat.exists
+
+    - name: Transfer pinned public trust through the existing ingress action
+      platform_pki_trust_ingress:
+        sources: "{{ pki_host_local_certificate_trust_sources }}"
+        sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+        ingress_root: "{{ pki_host_local_certificate_state_root }}/trust/.ingress-{{ pki_host_local_certificate_trust_id }}"
+      register: pki_etcd_trust_ingress
+      when: not pki_host_local_certificate_target_trust.stat.exists
+
+    - name: Install or authenticate exact admitted trust using the frozen installer
+      ansible.builtin.import_tasks: trust_install.yml
+
+    - name: Record whether fixed exchange parent creation is required
+      ansible.builtin.set_fact:
+        pki_etcd_exchange_creation_required: >-
+          {{ pki_host_local_certificate_filesystem_parent_stats.results
+             | rejectattr('stat.exists') | list | length > 0 }}
+
+    - name: Prepare only fixed filesystem exchange parents
+      ansible.builtin.import_tasks: filesystem_prepare.yml
