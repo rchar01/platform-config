@@ -1,7 +1,38 @@
 ---
 - name: Configure OCI registry client hosts
-  hosts: registry_clients
+  # Run the local assertion for an empty group instead of silently skipping it.
+  hosts: "{{ groups.get('registry_clients', []) or ['localhost'] }}"
   become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Require the complete nonempty client scope disjoint from the registry
+      ansible.builtin.assert:
+        that:
+          - groups.get('registry_clients', []) | length > 0
+          - ansible_play_hosts_all | sort == groups.get('registry_clients', []) | sort
+          - groups.get('registry_clients', []) | intersect(groups.get('registry', [])) | length == 0
+        fail_msg: Registry client preparation requires all registry_clients and no registry host.
+
+    - name: Admit aliases and cloud-init paths on every client before any write
+      ansible.builtin.import_role:
+        name: common
+        tasks_from: host_aliases_preflight
+      vars:
+        platform_host_aliases_allow_empty: true
+
+    - name: Prepare inventory-owned client host aliases only
+      ansible.builtin.import_role:
+        name: common
+        tasks_from: host_aliases
+
+    - name: Verify applied client aliases through node NSS
+      ansible.builtin.import_role:
+        name: common
+        tasks_from: host_aliases_verify
+      vars:
+        platform_host_aliases_allow_empty: true
   roles:
     - registry_client_tools
     - registry_ca_trust

@@ -11,3 +11,9 @@
     fail_msg: >-
       Host alias preparation requires the complete nonempty rke2_cluster,
       a nonempty server group, and exactly one server or agent role per host.
+
+- name: Retain nonempty RKE2 alias intent independently of shared client removal
+  ansible.builtin.assert:
+    that:
+      - platform_host_aliases | default([]) | length > 0
+    fail_msg: Host aliases must be a nonempty list for RKE2 preparation and verification.

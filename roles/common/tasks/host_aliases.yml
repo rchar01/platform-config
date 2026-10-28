@@ -1,47 +1,6 @@
 ---
-- name: Inspect cloud-init hosts template directory
-  ansible.builtin.stat:
-    path: "{{ platform_host_aliases_cloud_init_template | dirname }}"
-    follow: false
-  register: platform_host_aliases_cloud_init_template_dir_stat
-  when: platform_host_aliases_cloud_init_template | length > 0
-
-- name: Require a trusted cloud-init hosts template directory
-  ansible.builtin.assert:
-    that:
-      - platform_host_aliases_cloud_init_template_dir_stat.stat.isdir
-      - not platform_host_aliases_cloud_init_template_dir_stat.stat.islnk
-      - platform_host_aliases_cloud_init_template_dir_stat.stat.pw_name == 'root'
-      - platform_host_aliases_cloud_init_template_dir_stat.stat.gr_name == 'root'
-      - >-
-        platform_host_aliases_cloud_init_template_dir_stat.stat.mode[-2:]
-        is not search('[2367]')
-    fail_msg: >-
-      The configured cloud-init hosts template directory is not trusted.
-  when: platform_host_aliases_cloud_init_template | length > 0
-
-- name: Inspect cloud-init hosts template
-  ansible.builtin.stat:
-    path: "{{ platform_host_aliases_cloud_init_template }}"
-    follow: false
-  register: platform_host_aliases_cloud_init_template_stat
-  when: platform_host_aliases_cloud_init_template | length > 0
-
-- name: Require a safe cloud-init hosts template
-  ansible.builtin.assert:
-    that:
-      - platform_host_aliases_cloud_init_template_stat.stat.isreg
-      - not platform_host_aliases_cloud_init_template_stat.stat.islnk
-      - platform_host_aliases_cloud_init_template_stat.stat.pw_name == 'root'
-      - platform_host_aliases_cloud_init_template_stat.stat.gr_name == 'root'
-      - >-
-        platform_host_aliases_cloud_init_template_stat.stat.mode[-2:]
-        is not search('[2367]')
-    fail_msg: >-
-      The configured cloud-init hosts template is not a safe root-owned file.
-  when:
-    - platform_host_aliases_cloud_init_template | length > 0
-    - platform_host_aliases_cloud_init_template_stat.stat.exists
+- name: Check cloud-init paths before alias writes
+  ansible.builtin.import_tasks: host_aliases_cloud_init_preflight.yml
 
 - name: Manage platform host aliases in cloud-init template
   ansible.builtin.blockinfile:

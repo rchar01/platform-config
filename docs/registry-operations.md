@@ -50,7 +50,7 @@ arguments.
 | `registry-host-plan` | `registry-host-apply` | Registry only: existing bootstrap and base-OS playbooks, each checked before apply and zero-change post-checked. |
 | `registry-storage-plan` | `registry-storage-apply` | Registry only: storage check, apply, real second zero-change apply, read-only mounted verification. |
 | `registry-stage-plan` | `registry-stage-apply` | Registry only: existing registry playbook, including firewalld, Podman, dormant Zot and reviewed CA trust. |
-| `registry-clients-plan` | `registry-clients-apply` | All declared clients: existing client tools and CA trust roles, with zero-change post-check. |
+| `registry-clients-plan` | `registry-clients-apply` | All declared clients: guarded common host aliases, applied NSS verification, existing client tools and CA trust, with zero-change post-check. |
 | `registry-pki-request-plan` | `registry-pki-request` | Registry only: read-only readiness, then existing target-local request/export route. |
 | `registry-pki-activate-plan` | `registry-pki-activate` | Registry only: read-only authenticated lifecycle readiness, then existing response import/activation route. |
 | `registry-smoke-plan` | `registry-smoke` | Registry and all clients: input/trust plan, then existing API/UI/OCI/Podman/Helm smoke and zero-change registry/client post-check. |
@@ -78,6 +78,38 @@ restoring safety is not proof of successful activation. Terminal failed states
 fail preflight, and the action still requires final `complete/none`. Actionable
 activation checks the reviewed CA source before response import. The existing
 helper owns validation and rollback.
+
+### Client Enrollment
+
+Client plan/apply also supports enrolling clients against an already-active
+registry. Declare existing and future clients in private `registry_clients`,
+including external Runner hosts when approved. Every invocation selects the
+complete nonempty client group, disjoint from `registry`; partial limits are
+rejected by `registry-clients.yml` itself as well as the fixed launcher.
+
+The linear all-client barrier validates inventory aliases, protected `/etc/hosts`,
+managed markers, unmanaged conflicts and selected cloud-init template metadata
+before any client alias, tool or CA write. Only the shared `common` alias task
+entries run; other common/base roles and their dependencies are not invoked.
+The existing `platform_host_aliases` and
+`platform_host_aliases_cloud_init_template` inventory values retain precedence.
+The template selector defaults to `/etc/cloud/templates/hosts.redhat.tmpl`; set it
+to `""` explicitly on clients without a managed cloud-init template directory.
+An absent template in a trusted existing directory is left absent.
+
+Review the **complete** per-client alias list: the default `[]` retains common's
+existing removal contract, deleting its managed block from `/etc/hosts` and any
+selected existing cloud-init template while preserving unmanaged entries. It
+does not mean “leave an existing managed block unchanged.” Check mode validates
+and predicts those changes without writing aliases or resolving future names.
+Apply verifies every declared name through node NSS after alias writes and before
+tools/trust. Failed resolution stops the play and retains the applied aliases for
+review; it does not roll them back. The client route's zero-change post-check
+includes alias files. Exclude concurrent host-file or cloud-init edits.
+
+Node NSS success does not establish Runner job-container DNS, Podman availability,
+registry TLS or push/pull acceptance. Keep the existing registry smoke and its
+registry/client tool-and-trust post-checks as separate acceptance gates.
 
 ## GitLab Deployment Sequence
 

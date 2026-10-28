@@ -279,6 +279,11 @@ approval/signing separates request export from certificate activation. Full
 registry smoke writes test artifacts. The filesystem lane is initial-issue only.
 Authenticated staging and smoke can use protected CI htpasswd/password Files;
 inventory owns the policy, and htpasswd copying suppresses logs and diffs.
+Client enrollment supports an active registry: the complete private client group
+passes shared host-alias/cloud-init guards before alias, tool or CA writes, with
+post-apply NSS verification and a zero-change client post-check. See
+[Client Enrollment](docs/registry-operations.md#client-enrollment) for empty-alias
+removal semantics and the separate Runner-container and TLS acceptance gates.
 
 ### Monitoring
 

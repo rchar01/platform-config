@@ -40,6 +40,13 @@ the fixed preparation route does not accept empty lists. Applied NSS resolution
 is checked by the separate read-only `host_aliases_verify` entry point, only
 after apply and never during check mode.
 
+The [registry client enrollment](../../docs/registry-operations.md#client-enrollment)
+play also uses these task-only entries. It explicitly allows empty-list removal
+while retaining hosts-file admission. Both guarded routes admit the shared
+`host_aliases_cloud_init_preflight.yml` metadata checks across their full scope
+before writes; `host_aliases.yml` repeats those same checks immediately before
+its ordinary writes. Registry clients verify applied NSS before tools and trust.
+
 ## Logrotate
 
 By default the role enables `compress` in `/etc/logrotate.conf` so rotated system logs do not accumulate uncompressed on the root filesystem.

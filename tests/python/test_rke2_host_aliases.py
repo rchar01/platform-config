@@ -26,7 +26,14 @@ def guard(repo_root):
 
 
 def test_common_alias_extraction_is_byte_identical_and_in_place(repo_root):
-    extracted = (repo_root / "roles/common/tasks/host_aliases.yml").read_bytes()
+    tasks_dir = repo_root / "roles/common/tasks"
+    extracted = (tasks_dir / "host_aliases_cloud_init_preflight.yml").read_bytes()
+    writes = (tasks_dir / "host_aliases.yml").read_bytes()
+    # Flatten the shared read-only import: ordinary common still runs exactly
+    # the original metadata checks and writes, in the original order.
+    extracted += b"\n- name: Manage platform host aliases in cloud-init template" + writes.split(
+        b"- name: Manage platform host aliases in cloud-init template", 1
+    )[1]
     # SHA-256 of the original main.yml lines 16-94, including their final LF.
     assert hashlib.sha256(extracted.removeprefix(b"---\n")).hexdigest() == (
         "121bc68ce63de6a9a4b06d6aed77bc665f9c7e39ee27561b1b26540d0e8f6a4d"
@@ -63,6 +70,13 @@ def test_guard_accepts_ipv6_and_multiple_names(guard):
     desired = guard.declarations([{"address": "2001:db8::1", "names": ["Service.example", "svc-01"]}])
     assert set(desired) == {"service.example", "svc-01"}
     assert str(desired["svc-01"]) == "2001:db8::1"
+
+
+def test_guard_empty_removal_is_explicit_and_still_typed(guard):
+    assert guard.declarations([], allow_empty=True) == {}
+    for value in (None, False, {}, ""):
+        with pytest.raises(ValueError):
+            guard.declarations(value, allow_empty=True)
 
 
 @pytest.mark.parametrize("data", [
@@ -199,6 +213,19 @@ def test_real_nine_node_check_insert_idempotence_and_preservation(sandbox):
     assert again.stdout.count("changed=0") == 9, again.diagnostics()
     final = run(check=True).assert_success()
     assert final.stdout.count("changed=0") == 9, final.diagnostics()
+
+
+@pytest.mark.parametrize("check,verify", [(True, False), (False, False), (False, True)])
+def test_rke2_empty_aliases_cannot_enable_client_removal(sandbox, check, verify):
+    root, hosts, run = sandbox
+    hosts["node-8"]["platform_host_aliases"] = []
+    hosts["node-8"]["platform_host_aliases_allow_empty"] = True
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns)
+              for path in root.glob("node-*/hosts")}
+    result = run(check=check, verify=verify).assert_failure()
+    assert "Host aliases must be a nonempty list for RKE2" in result.stdout, result.diagnostics()
+    assert "TASK [common" not in result.stdout
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before} == before
 
 
 @pytest.mark.parametrize("fault,error", [

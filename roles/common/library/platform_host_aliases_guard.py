@@ -1,5 +1,5 @@
 #!/usr/bin/python
-"""Read-only, node-side guards for the fixed RKE2 aliases-only route."""
+"""Read-only, node-side guards for inventory-owned host alias preparation."""
 
 import ipaddress
 import os
@@ -13,15 +13,19 @@ from ansible.module_utils.basic import AnsibleModule
 DOCUMENTATION = r"""
 ---
 module: platform_host_aliases_guard
-short_description: Validate RKE2 alias preparation or applied NSS resolution
+short_description: Validate host alias preparation or applied NSS resolution
 description:
   - Read-only checks of alias declarations and the fixed /etc/hosts file.
   - Resolution verification is intended only after apply and is skipped in check mode.
 options:
   aliases:
-    description: Nonempty list of address and names mappings, validated without coercion.
+    description: List of address and names mappings, validated without coercion.
     required: true
     type: raw
+  allow_empty:
+    description: Allow empty declarations for callers managing removal of the common block.
+    type: bool
+    default: false
   verify_resolution:
     description: Verify every name using the node system resolver after apply.
     type: bool
@@ -53,8 +57,8 @@ def address(value):
         raise ValueError("Invalid alias IP address") from None
 
 
-def declarations(aliases):
-    if not isinstance(aliases, list) or not aliases:
+def declarations(aliases, allow_empty=False):
+    if not isinstance(aliases, list) or (not aliases and not allow_empty):
         raise ValueError("Host aliases must be a nonempty list")
     desired = {}
     for alias in aliases:
@@ -139,12 +143,13 @@ def main():
     module = AnsibleModule(
         argument_spec={
             "aliases": {"type": "raw", "required": True},
+            "allow_empty": {"type": "bool", "default": False},
             "verify_resolution": {"type": "bool", "default": False},
         },
         supports_check_mode=True,
     )
     try:
-        desired = declarations(module.params["aliases"])
+        desired = declarations(module.params["aliases"], module.params["allow_empty"])
         if module.params["verify_resolution"]:
             if not module.check_mode:
                 check_resolution(desired)

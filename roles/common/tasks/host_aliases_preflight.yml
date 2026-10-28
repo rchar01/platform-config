@@ -7,3 +7,7 @@
 - name: Validate desired aliases and existing hosts file without mutation
   platform_host_aliases_guard:
     aliases: "{{ platform_host_aliases }}"
+    allow_empty: "{{ platform_host_aliases_allow_empty | default(false) }}"
+
+- name: Admit cloud-init metadata before any host alias mutation
+  ansible.builtin.import_tasks: host_aliases_cloud_init_preflight.yml

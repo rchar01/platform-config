@@ -56,6 +56,14 @@
   CI's optional fixed htpasswd/smoke-password Files do not select authentication;
   private inventory owns policy and exact-byte password lookups. Keep active
   configuration-drift refusal and temporary client-authentication cleanup.
+- `registry-clients.yml` admits the complete nonempty client group, disjoint from
+  registry hosts, under linear fatal-error execution before any alias/tool/CA write.
+  Reuse only common's alias preflight/apply/verify task entries, including shared
+  cloud-init metadata admission; retain inventory precedence and empty-list managed
+  block removal. RKE2 alias routes still require nonempty aliases. Check predicts
+  without NSS; apply verifies node NSS before tools/trust. Preserve active-registry
+  enrollment and existing smoke/post-check gates; node resolution does not qualify
+  Runner containers or registry TLS. See [Client Enrollment](docs/registry-operations.md#client-enrollment).
 
 ## Monitoring Boundary
 
