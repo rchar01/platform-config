@@ -1,0 +1,20 @@
+---
+- name: Observe initial monitoring etcd native package sources without plugins
+  hosts: all
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require the complete simultaneous monitoring source inspection scope
+      ansible.builtin.assert:
+        that:
+          - ansible_limit | default('') | length > 0
+          - groups.get('monitoring', []) | length == 3
+          - groups.get('monitoring', []) | difference(groups.get('rocky', [])) | length == 0
+          - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+          - ansible_play_batch | sort == groups.get('monitoring', []) | sort
+        fail_msg: Source inspection requires an explicit complete three-host monitoring limit.
+
+    - name: Observe sources through the fixed task-only entry
+      ansible.builtin.import_tasks: ../roles/monitoring_etcd/tasks/host_source_inspect.yml

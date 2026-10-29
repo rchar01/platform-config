@@ -79,6 +79,17 @@
   published immutable component/config pins. See
   `docs/monitoring-etcd-host-preparation.md#read-only-ci-inspection`.
 
+- `monitoring-etcd-host-source-inspect` is a separate manual GitLab-only route
+  with complete cohort/transport/zero-change evidence and static custody admission.
+  Observe DNF 4.20.0 configuration before plugins in protected temporary paths;
+  no metadata, sack/solver, plugin execution, package, image or service actions.
+  False readiness and absent source policy are admissible. Bound and validate
+  releasever provenance and credential-free source fields before disclosure;
+  failures expose only allowlisted stages. Never infer policy from OS release,
+  select it automatically or authorize preparation. Keep the original no-DNF
+  inspector and mandatory-policy qualifier unchanged. See
+  `docs/monitoring-etcd-host-preparation.md#native-source-observation`.
+
 - `monitoring-etcd-host-prepare.yml` is initial-only full-cohort preparation before
   PKI/staging. Admit all hosts before the full Podman role/dependencies; reject
   a different installed Podman and retained etcd/PKI owners, require mounted empty

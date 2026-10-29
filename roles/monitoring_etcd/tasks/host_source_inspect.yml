@@ -1,0 +1,83 @@
+---
+- name: Admit pristine custody through the existing inspection boundary
+  ansible.builtin.import_tasks: host_inspect.yml
+
+- name: Require all-host custody and tools before any native source reads
+  ansible.builtin.assert:
+    that:
+      - observation.custody == 'observed'
+      - observation.tools.values() | list | unique == ['present']
+      - hostvars[item].monitoring_etcd_orchestration_ready | default(false) is sameas false
+      - hostvars[item].monitoring_etcd_converge is sameas false
+      - hostvars[item].monitoring_etcd_service_enabled is sameas false
+      - hostvars[item].monitoring_etcd_service_state == 'stopped'
+      - hostvars[item].monitoring_etcd_bootstrap_ready is sameas false
+      - hostvars[item].monitoring_etcd_activation_ready is sameas false
+    fail_msg: Native source observation requires complete static admission and inactive intent on every host.
+  vars:
+    observation: "{{ hostvars[item].monitoring_etcd_inspect_capture.stdout | from_json }}"
+  loop: "{{ groups.monitoring }}"
+  no_log: true
+
+- name: Observe native configuration using only a temporary private workspace
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-source-inspect.py') }}"
+    stdin: "{{ {'policy_source': lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rocky_repository_policy/files/platform-rocky-repository-policy', rstrip=false)} | to_json }}"
+  register: monitoring_etcd_source_inspect_capture
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Bound protected native output before controller validation
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_source_inspect_capture.rc is integer
+      - monitoring_etcd_source_inspect_capture.rc in [0, 1]
+      - monitoring_etcd_source_inspect_capture.stderr == ''
+      - monitoring_etcd_source_inspect_capture.stdout is string
+      - monitoring_etcd_source_inspect_capture.stdout | length <= 131072
+    fail_msg: Native source observation returned an invalid transport result.
+  no_log: true
+
+- name: Revalidate the entire source result on the controller before disclosure
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-source-inspect.py') }}"
+      - --validate-output
+    stdin: >-
+      {{ {'policy_source': lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rocky_repository_policy/files/platform-rocky-repository-policy', rstrip=false),
+          'result': monitoring_etcd_source_inspect_capture.stdout | from_json} | to_json }}
+  delegate_to: localhost
+  connection: local
+  become: false
+  register: monitoring_etcd_source_inspect_validated
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Require authentic complete disclosure validation on the entire cohort
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_source_inspect_validated.stderr == ''
+      - monitoring_etcd_source_inspect_validated.rc in [0, 1]
+      - monitoring_etcd_source_inspect_validated.stdout | from_json == monitoring_etcd_source_inspect_capture.stdout | from_json
+      - monitoring_etcd_source_inspect_validated.rc == monitoring_etcd_source_inspect_capture.rc
+    fail_msg: Source inspection returned an invalid or incomplete sanitized observation.
+  no_log: true
+
+- name: Report validated config-only sources without authorizing preparation
+  ansible.builtin.debug:
+    msg: "{{ monitoring_etcd_source_inspect_validated.stdout | from_json }}"
+
+- name: Require complete source observation on the entire cohort
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_source_inspect_capture.rc == 0
+    fail_msg: Native source observation failed; no package preparation was authorized.

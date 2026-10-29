@@ -1,0 +1,409 @@
+"""Config-only DNF boundary. API shape checked against cached Rocky DNF 4.20.0.
+
+In particular Repo has no cachedir; libdnf Repo.getCachedir owns that value.
+Substitutions update releasever from first-line vars in configured directory order.
+No fake metadata/plugin/solver method can silently succeed.
+"""
+import copy
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+
+def report():
+    return dict(schema=1, inspection='complete', stage='complete', dnf_version='4.20.0',
+        scope='native_config_without_plugins', releasever='10.2', rpm_releasever='10',
+        varsdir=['/etc/yum/vars', '/etc/dnf/vars'],
+        releasever_variables=[dict(path=directory + '/' + name,
+            present=directory == '/etc/dnf/vars' and name == 'releasever',
+            value='10.2' if directory == '/etc/dnf/vars' and name == 'releasever' else None)
+            for directory in ('/etc/yum/vars', '/etc/dnf/vars')
+            for name in ('releasever', 'releasever_major', 'releasever_minor')],
+        repositories={'baseos': dict(baseurl=[],
+            mirrorlist='https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo=BaseOS-10.2',
+            metalink=None, gpgkey=['file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10'],
+            gpgcheck=True, repo_gpgcheck=False, sslverify=True, proxy_sslverify=True,
+            skip_if_unavailable=False, filters_present=False, filters_sha256='a' * 64)},
+        settings=dict(gpgcheck=True, repo_gpgcheck=False, sslverify=True, proxy_sslverify=True,
+            skip_if_unavailable=False, plugins_enabled=True, filters_present=False, filters_sha256='b' * 64),
+        plugins=[dict(name='versionlock', config_sha256='c' * 64, code_sha256='d' * 64, configured_enabled=True)],
+        versionlock=dict(present=True, nonempty=True, sha256='e' * 64), config_sha256=['f' * 64],
+        host_preparation_authorized=False, plugin_execution='not_assessed', post_plugin_sources='not_assessed',
+        fresh_metadata='not_assessed', package_solver='not_assessed', pinned_rpm_availability='not_assessed')
+
+
+@pytest.fixture
+def helper(repo_root):
+    spec = importlib.util.spec_from_file_location('host_source_inspect',
+        repo_root / 'roles/monitoring_etcd/files/host-source-inspect.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def inputs(repo_root):
+    return dict(policy_source=(repo_root /
+        'roles/rocky_repository_policy/files/platform-rocky-repository-policy').read_text())
+
+
+@pytest.fixture
+def native(helper, inputs, tmp_path, monkeypatch):
+    state = SimpleNamespace(events=[], configs=[], bases=[], release='10', version='4.20.0',
+        cache_escape=False, config_escape=False, fail=False, weak=False, drift=False,
+        variables={'/etc/yum/vars': {'releasever': '10.1'}, '/etc/dnf/vars': {'releasever': '10.2'}},
+        dirs=['/etc/yum/vars', '/etc/dnf/vars'])
+
+    class Substitutions(dict):
+        def update_from_etc(self, root, directories):
+            assert root == '/'
+            state.events.append('vars')
+            for directory in directories:
+                self.update(state.variables[directory])
+
+    class Conf:
+        def __init__(self):
+            state.configs.append(self)
+            self.substitutions = Substitutions()
+            self.installroot = '/'
+            self.arch = 'x86_64'
+            self.config_file_path = '/etc/dnf/dnf.conf'
+            self.plugins = True
+            self.reposdir = ['/etc/yum.repos.d']
+            self.varsdir = state.dirs
+            self.pluginconfpath = ['/etc/dnf/plugins']
+            self.pluginpath = ['/usr/lib/python3.12/site-packages/dnf-plugins']
+            self.destdir = None
+            self.downloadonly = self.debug_solver = self.cacheonly = False
+            self.excludepkgs, self.includepkgs, self.disable_excludes = ['retained-filter'], [], []
+            for key in helper.BOOLS:
+                setattr(self, key, key in ('gpgcheck', 'sslverify', 'proxy_sslverify'))
+            for key in ('proxy', 'proxy_username', 'proxy_password', 'username', 'password',
+                        'sslclientcert', 'sslclientkey', 'sslcacert', 'proxy_sslcacert',
+                        'proxy_sslclientcert', 'proxy_sslclientkey'):
+                setattr(self, key, '')
+
+        @property
+        def releasever(self):
+            return self.substitutions.get('releasever')
+
+        @releasever.setter
+        def releasever(self, value):
+            self.substitutions['releasever'] = value
+
+        def read(self, path):
+            state.events.append('read')
+            assert path == '/etc/dnf/dnf.conf'
+            for key in helper.WRITE_PATHS:
+                assert Path(getattr(self, key)) == tmp_path / key
+            if state.config_escape:
+                self.cachedir = '/var/cache/dnf'
+
+    class Base:
+        def __init__(self, conf):
+            state.events.append('base')
+            state.bases.append(self)
+            self.conf = conf
+            self.repos = {}
+
+        def read_all_repos(self):
+            state.events.append('repos')
+            if state.fail:
+                raise RuntimeError('PRIVATE_NATIVE')
+            record = report()['repositories']['baseos'].copy()
+            record.pop('filters_present')
+            record.pop('filters_sha256')
+            if state.weak:
+                record.update(gpgcheck=False, sslverify=False, skip_if_unavailable=True)
+            record['mirrorlist'] = record['mirrorlist'].replace('10.2', self.conf.releasever)
+            cachedir = '/var/cache/dnf/escape' if state.cache_escape else str(tmp_path / 'cachedir/baseos-123')
+            self.repos = {'baseos': SimpleNamespace(id='baseos', enabled=True, **record,
+                excludepkgs=['native-filter'], includepkgs=[], basecachedir=self.conf.cachedir,
+                _repo=SimpleNamespace(getCachedir=lambda: cachedir))}
+
+        def close(self):
+            state.events.append('close')
+
+        def __getattr__(self, name):
+            raise AssertionError('Forbidden native API: ' + name)
+
+    def detect(root):
+        assert root == '/'
+        state.events.append('rpm-release')
+        return state.release
+
+    dnf = SimpleNamespace(VERSION=state.version, conf=SimpleNamespace(Conf=Conf), Base=Base,
+        const=SimpleNamespace(PLUGINPATH='/usr/lib/python3.12/site-packages/dnf-plugins'),
+        rpm=SimpleNamespace(detect_releasever=detect))
+    monkeypatch.setitem(sys.modules, 'dnf', dnf)
+    def configuration(pluginpath):
+        assert pluginpath == dnf.const.PLUGINPATH
+        state.events.append('snapshot')
+        return dict(files={'/etc/dnf/dnf.conf': 'a' * 64}, ids=['baseos'],
+            variables=copy.deepcopy(state.variables), plugins=report()['plugins'],
+            versionlock=report()['versionlock'],
+            **({'unexpected': True} if state.drift and state.events.count('snapshot') > 1 else {}))
+    monkeypatch.setattr(helper, 'configuration_files', configuration)
+    monkeypatch.setattr(helper, 'environment', lambda: None)
+    monkeypatch.setattr(helper, 'text', lambda path, **kwargs: 'protected key')
+    return state
+
+
+def test_native_order_release_precedence_and_no_plugin_or_metadata_api(helper, inputs, native, tmp_path):
+    result = helper.observe(inputs, tmp_path)
+    assert native.events == ['snapshot', 'read', 'rpm-release', 'vars', 'base', 'repos', 'snapshot', 'close']
+    assert result['rpm_releasever'] == '10' and result['releasever'] == '10.2'
+    assert [item['value'] for item in result['releasever_variables'] if item['present']] == ['10.1', '10.2']
+    assert result['plugin_execution'] == result['post_plugin_sources'] == 'not_assessed'
+    assert result['settings']['filters_present'] is True
+    assert result['repositories']['baseos']['filters_present'] is True
+    assert not hasattr(native.bases[0].repos['baseos'], 'cachedir')
+
+
+def test_reversed_native_vars_order_is_observed_not_guessed(helper, inputs, native, tmp_path):
+    native.dirs.reverse()
+    assert helper.observe(inputs, tmp_path)['releasever'] == '10.1'
+
+
+def test_no_releasever_override_reports_rpm_major_not_os_minor(helper, inputs, native, tmp_path):
+    native.variables = {directory: {} for directory in native.dirs}
+    result = helper.observe(inputs, tmp_path)
+    assert result['releasever'] == result['rpm_releasever'] == '10'
+    assert all(item['present'] is False and item['value'] is None for item in result['releasever_variables'])
+
+
+def test_weak_observed_booleans_are_reported_without_policy_agreement(helper, inputs, native, tmp_path):
+    native.weak = True
+    result = helper.observe(inputs, tmp_path)
+    assert result['repositories']['baseos']['gpgcheck'] is False
+    assert result['repositories']['baseos']['sslverify'] is False
+    assert result['repositories']['baseos']['skip_if_unavailable'] is True
+    assert result['host_preparation_authorized'] is False
+
+
+@pytest.mark.parametrize('field', ['cache_escape', 'config_escape', 'drift', 'fail'])
+def test_isolation_native_failures_and_configuration_drift_reject(helper, inputs, native, tmp_path, field):
+    setattr(native, field, True)
+    with pytest.raises(Exception):
+        helper.observe(inputs, tmp_path)
+    if field == 'config_escape':
+        assert native.bases == []
+    else:
+        assert native.events[-1] == 'close'
+
+
+def test_native_error_is_sanitized_and_worker_reaped(helper, inputs, native, tmp_path, capfd):
+    native.fail = True
+    assert helper.bounded(inputs, tmp_path) == helper.failure('native')
+    assert 'PRIVATE_NATIVE' not in ''.join(capfd.readouterr())
+
+
+def test_timeout_stops_owned_worker_before_any_late_write(helper, inputs, tmp_path, monkeypatch):
+    marker = tmp_path / 'late-write'
+    def hung(*args):
+        time.sleep(0.2)
+        marker.write_text('unexpected')
+    monkeypatch.setattr(helper, 'observe', hung)
+    assert helper.bounded(inputs, tmp_path, seconds=0.02) == helper.failure('timeout')
+    time.sleep(0.25)
+    assert not marker.exists()
+    with pytest.raises(ChildProcessError):
+        os.waitpid(-1, os.WNOHANG)
+
+
+def corruptions():
+    cases = []
+    for key, value in [('schema', True), ('host_preparation_authorized', 0), ('stage', 'PRIVATE_NATIVE'),
+        ('fresh_metadata', True), ('plugin_execution', 'complete'), ('rpm_releasever', 'PRIVATE_NATIVE'),
+        ('releasever', 10), ('repositories', []), ('plugins', {}), ('config_sha256', ['PRIVATE_NATIVE']),
+        ('provider_install_count', 0)]:
+        item = report()
+        item[key] = value
+        cases.append(item)
+    for key, value in [('gpgcheck', 1), ('baseurl', 'https://example.test/'), ('skip_if_unavailable', 'false'),
+        ('raw', 'PRIVATE_NATIVE'), ('filters_sha256', False), ('gpgkey', ['file:///tmp/PRIVATE_NATIVE']),
+        ('mirrorlist', 'https://user:PRIVATE_NATIVE@example.test/path'),
+        ('mirrorlist', 'https://example.test/path?token=PRIVATE_NATIVE'),
+        ('mirrorlist', 'https://example.test/path?other=PRIVATE_NATIVE'),
+        ('mirrorlist', 'https://example.test/path?repo=a%26token=PRIVATE_NATIVE'),
+        ('mirrorlist', 'https://example.test/path?repo=x&repo=PRIVATE_NATIVE'),
+        ('mirrorlist', 'https://example.test/path#PRIVATE_NATIVE'),
+        ('mirrorlist', 'https://example.test/path\n'),
+        ('mirrorlist', 'http://example.test/path'),
+        ('mirrorlist', 'https://example.test/path?arch=' + 'a' * 129),
+        ('mirrorlist', 'https://example.test:99999/path'),
+        ('mirrorlist', 'https://example.test/../PRIVATE_NATIVE')]:
+        item = report()
+        item['repositories']['baseos'][key] = value
+        cases.append(item)
+    for key, value in [('configured_enabled', 1), ('code_sha256', 'PRIVATE_NATIVE'), ('name', 'bad/name')]:
+        item = report()
+        item['plugins'][0][key] = value
+        cases.append(item)
+    for key, value in [('present', 'true'), ('value', 'PRIVATE_NATIVE'), ('path', '/tmp/PRIVATE_NATIVE')]:
+        item = report()
+        item['releasever_variables'][0][key] = value
+        cases.append(item)
+    item = report()
+    item['repositories'] = {str(index): item['repositories']['baseos'] for index in range(65)}
+    cases.append(item)
+    return cases
+
+
+def test_complete_output_validation_matrix_at_native_parent_boundary(helper, inputs, tmp_path, monkeypatch):
+    policy = helper.validate_input(inputs)
+    assert helper.validate_output(report(), policy) == report()
+    for item in corruptions():
+        with pytest.raises(Exception):
+            helper.validate_output(item, policy)
+        monkeypatch.setattr(helper, 'observe', lambda *args: item)
+        assert helper.bounded(inputs, tmp_path) == helper.failure('worker')
+
+
+def test_pure_disclosure_cli_rejects_bad_output_without_native_calls(helper, inputs, monkeypatch, capsys):
+    def forbidden(*args):
+        raise AssertionError('native called in disclosure validator')
+    monkeypatch.setattr(helper, 'bounded', forbidden)
+    monkeypatch.setattr(sys, 'argv', ['observer', '--validate-output'])
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': report()})))
+    assert helper.main() == 0
+    assert json.loads(capsys.readouterr().out) == report()
+    for item in corruptions():
+        monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': item})))
+        assert helper.main() == 1
+        assert json.loads(capsys.readouterr().out) == helper.failure('input')
+
+
+@pytest.mark.parametrize('outcome', ['complete', 'timeout', 'worker', 'cleanup'])
+def test_main_cleans_only_owned_workspace(helper, inputs, tmp_path, monkeypatch, capsys, outcome):
+    workspace, retained = tmp_path / 'owned', tmp_path / 'retained'
+    retained.mkdir()
+    monkeypatch.setattr(helper.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(helper.os, 'getegid', lambda: 0)
+    monkeypatch.setattr(sys, 'argv', ['observer'])
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs)))
+    def create(**kwargs):
+        assert kwargs == dict(prefix='monitoring-etcd-source-inspect.', dir='/var/tmp')
+        workspace.mkdir(mode=0o700)
+        (workspace / 'cache').write_text('private')
+        return str(workspace)
+    monkeypatch.setattr(helper.tempfile, 'mkdtemp', create)
+    monkeypatch.setattr(helper, 'bounded', lambda *args: report() if outcome in ('complete', 'cleanup')
+        else helper.failure(outcome))
+    if outcome == 'cleanup':
+        def failed(path):
+            raise OSError('PRIVATE_NATIVE')
+        monkeypatch.setattr(helper.shutil, 'rmtree', failed)
+    assert helper.main() == (0 if outcome == 'complete' else 1)
+    assert workspace.exists() is (outcome == 'cleanup') and retained.is_dir()
+    assert json.loads(capsys.readouterr().out) == (report() if outcome == 'complete' else helper.failure(outcome))
+
+
+@pytest.mark.parametrize('unsafe', ['symlink', 'writable', 'owner', 'hardlink', 'parent'])
+def test_protected_paths_reject_unsafe_metadata(helper, monkeypatch, unsafe):
+    target = Path('/etc/dnf/dnf.conf')
+    def metadata(path):
+        info = dict(st_uid=0, st_gid=0, st_nlink=1,
+            st_mode=(stat.S_IFREG | 0o644) if path == target else (stat.S_IFDIR | 0o755))
+        if path == target:
+            if unsafe == 'symlink':
+                info['st_mode'] = stat.S_IFLNK | 0o777
+            elif unsafe == 'writable':
+                info['st_mode'] |= 0o020
+            elif unsafe == 'owner':
+                info['st_uid'] = 1000
+            elif unsafe == 'hardlink':
+                info['st_nlink'] = 2
+        if unsafe == 'parent' and path == target.parent:
+            info['st_mode'] = stat.S_IFLNK | 0o777
+        return SimpleNamespace(**info)
+    monkeypatch.setattr(Path, 'lstat', metadata)
+    with pytest.raises(ValueError):
+        helper.protected(target)
+
+
+@pytest.fixture
+def config_files(helper, monkeypatch):
+    files = {'/etc/dnf/dnf.conf': '[main]\ngpgcheck=1\n',
+        '/etc/yum.repos.d/rocky.repo': '[baseos]\nname=Rocky\nmirrorlist=https://example.test/path\n',
+        '/etc/dnf/vars/releasever': '10.2\n',
+        '/etc/dnf/plugins/versionlock.conf': '[main]\nenabled=1\nlocklist=/etc/dnf/plugins/versionlock.list\n',
+        '/etc/dnf/plugins/versionlock.list': 'PRIVATE_PACKAGE_FILTER\n',
+        '/usr/lib/python3.12/site-packages/dnf-plugins/versionlock.py': 'raise RuntimeError("NEVER_EXECUTE")\n'}
+    monkeypatch.setattr(helper, 'text', lambda path, **kwargs: files.get(str(path)))
+    monkeypatch.setattr(helper, 'entries', lambda directory:
+        sorted(Path(path) for path in files if str(Path(path).parent) == directory))
+    monkeypatch.setattr(helper, 'standard_directory', lambda path: path)
+    return files
+
+
+def test_configuration_records_plugins_locks_and_vars_without_executing(helper, config_files):
+    result = helper.configuration_files('/usr/lib/python3.12/site-packages/dnf-plugins')
+    assert result['variables']['/etc/dnf/vars']['releasever'] == '10.2'
+    assert result['versionlock']['nonempty'] is True
+    assert result['plugins'][0]['configured_enabled'] is True
+    assert 'PRIVATE_PACKAGE_FILTER' not in json.dumps(result) and 'NEVER_EXECUTE' not in json.dumps(result)
+
+
+def test_unknown_config_include_credentials_and_plugin_paths_fail_closed(helper, config_files):
+    original = copy.deepcopy(config_files)
+    cases = [('/etc/dnf/dnf.conf', '[main]\ninclude=/tmp/file\n'),
+        ('/etc/dnf/dnf.conf', '[main]\nproxy=https://user:password@example.test/\n'),
+        ('/etc/dnf/dnf.conf', '[DEFAULT]\nfoo=bar\n[main]\n'),
+        ('/etc/yum.repos.d/rocky.repo', '[baseos]\nname=one\n[baseos]\nname=two\n'),
+        ('/etc/yum.repos.d/extra.repo', '[baseos]\nname=duplicate\n'),
+        ('/etc/dnf/plugins/versionlock.conf', '[main]\nlocklist=/tmp/unknown\n'),
+        ('/etc/dnf/plugins/versionlock.conf', '[main]\nenabled=maybe\n'),
+        ('/etc/dnf/dnf.conf', '[main]\ncachedir=/tmp/unknown\n'),
+        ('/etc/dnf/vars/releasever', '10.2 secret\n'),
+        ('/etc/dnf/dnf.conf', '[main]\nprotected_packages=glob:/tmp/*.conf\n')]
+    for path, content in cases:
+        config_files.clear()
+        config_files.update(original)
+        config_files[path] = content
+        with pytest.raises(Exception):
+            helper.configuration_files('/usr/lib/python3.12/site-packages/dnf-plugins')
+
+
+def test_environment_overrides_fail_before_importing_dnf(helper, monkeypatch):
+    monkeypatch.setattr(os, 'environ', {'HOME': '/root'})
+    helper.environment()
+    for name in ('DNF_VAR_releasever', 'DNF0', 'DNF_VAR_test', 'YUM0', 'PYTHONPATH', 'LD_PRELOAD',
+                 'HTTP_PROXY', 'https_proxy', 'ALL_PROXY', 'no_proxy', 'XDG_CONFIG_HOME'):
+        monkeypatch.setattr(os, 'environ', {'HOME': '/root', name: 'PRIVATE_NATIVE'})
+        with pytest.raises(ValueError):
+            helper.environment()
+
+
+def test_only_exact_stock_yum_directory_aliases_are_admitted(helper, monkeypatch):
+    checked = []
+    monkeypatch.setattr(helper, 'protected', lambda path, **kwargs: checked.append(path))
+    monkeypatch.setattr(Path, 'is_symlink', lambda path: True)
+    monkeypatch.setattr(Path, 'lstat', lambda path: SimpleNamespace(st_uid=0, st_gid=0, st_nlink=1))
+    monkeypatch.setattr(os, 'readlink', lambda path: '../dnf/' + path.name)
+    for name in ('vars', 'protected.d'):
+        assert helper.standard_directory('/etc/yum/' + name) == '/etc/dnf/' + name
+        assert checked[-2:] == ['/etc/yum', '/etc/dnf/' + name]
+    monkeypatch.setattr(os, 'readlink', lambda path: '/tmp/foreign')
+    with pytest.raises(ValueError):
+        helper.standard_directory('/etc/yum/vars')
+    monkeypatch.setattr(os, 'readlink', lambda path: '../dnf/vars')
+    monkeypatch.setattr(Path, 'lstat', lambda path: SimpleNamespace(st_uid=1000, st_gid=0, st_nlink=1))
+    with pytest.raises(ValueError):
+        helper.standard_directory('/etc/yum/vars')
+
+
+def test_source_pin_rejects_changed_pure_helper_and_input_selectors(helper, inputs):
+    helper.validate_input(inputs)
+    for values in (inputs | {'policy': {}}, inputs | {'releasever': '10.2'},
+                   {'policy_source': inputs['policy_source'] + '\n'}):
+        with pytest.raises(ValueError):
+            helper.validate_input(values)

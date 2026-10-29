@@ -5,6 +5,7 @@ usage() {
   printf '%s\n' \
     'Usage: platform-config-operation OPERATION --inventory PATH --controller-vars PATH [--plan PATH] [--completion PATH (Calico MTU action/rollback routes only)] [--node HOST (storage, OpenBao PKI or Calico MTU routes only)]' \
     'CI-only read-only monitoring inspection: monitoring-etcd-host-inspect' \
+    'CI-only monitoring DNF source observation: monitoring-etcd-host-source-inspect' \
     'CI-only initial monitoring host preparation: monitoring-etcd-host-prepare-plan, monitoring-etcd-host-prepare' \
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
@@ -102,6 +103,7 @@ case "$operation" in
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
   rke2-host-aliases-plan | rke2-host-aliases-apply | monitoring-etcd-host-inspect) ;;
   monitoring-etcd-host-prepare-plan | monitoring-etcd-host-prepare) ;;
+  monitoring-etcd-host-source-inspect) ;;
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
   rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
@@ -291,6 +293,10 @@ calico_mtu=false
 case "$operation" in
   monitoring-etcd-host-inspect)
     [[ ${CI:-} == true ]] || fail "Monitoring host inspection requires the CI lane"
+    ;;
+  monitoring-etcd-host-source-inspect)
+    [[ ${CI:-} == true && ${GITLAB_CI:-} == true && ${CI_JOB_MANUAL:-} == true ]] ||
+      fail "Monitoring source observation requires a manual GitLab CI job"
     ;;
   monitoring-etcd-host-prepare-plan | monitoring-etcd-host-prepare)
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "Monitoring host preparation requires the GitLab CI lane"
@@ -951,6 +957,13 @@ case "$operation" in
     require_phase_evidence connectivity
     run_playbook monitoring-etcd-host-inspect playbooks/monitoring-etcd-host-inspect.yml monitoring
     require_phase_evidence monitoring-etcd-host-inspect
+    ;;
+  monitoring-etcd-host-source-inspect)
+    require_phase_evidence inventory
+    ping_group connectivity monitoring
+    require_phase_evidence connectivity
+    run_playbook monitoring-etcd-host-source-inspect playbooks/monitoring-etcd-host-source-inspect.yml monitoring
+    require_phase_evidence monitoring-etcd-host-source-inspect
     ;;
   monitoring-etcd-host-prepare-plan | monitoring-etcd-host-prepare)
     require_phase_evidence inventory

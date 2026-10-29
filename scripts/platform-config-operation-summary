@@ -18,6 +18,9 @@ OPERATIONS = {
     "monitoring-etcd-host-inspect": (
         "inventory", "connectivity", "monitoring-etcd-host-inspect",
     ),
+    "monitoring-etcd-host-source-inspect": (
+        "inventory", "connectivity", "monitoring-etcd-host-source-inspect",
+    ),
     "monitoring-etcd-host-prepare-plan": (
         "inventory", "connectivity", "monitoring-etcd-host-qualify",
     ),
@@ -268,6 +271,7 @@ FAILOVER_TIMES = {"failover_elapsed_seconds", "transaction_elapsed_seconds"}
 ALIAS_OPERATIONS = frozenset({"rke2-host-aliases-plan", "rke2-host-aliases-apply"})
 MONITORING_HOST_OPERATIONS = frozenset({
     "monitoring-etcd-host-inspect", "monitoring-etcd-host-prepare-plan", "monitoring-etcd-host-prepare",
+    "monitoring-etcd-host-source-inspect",
 })
 KUBE_BENCH_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-kube-bench-"))
 INGRESS_NONE_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-ingress-none-"))
@@ -288,6 +292,7 @@ PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rk
 UNCHANGED_PHASES = frozenset(
     {
         "monitoring-etcd-host-inspect",
+        "monitoring-etcd-host-source-inspect",
         "monitoring-etcd-host-qualify",
         "monitoring-etcd-host-prepare-idempotence",
         "monitoring-etcd-host-prepare-post-check",

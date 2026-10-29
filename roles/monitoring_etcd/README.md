@@ -8,6 +8,11 @@ observes fresh-host prerequisites with readiness still false. It runs no role
 dependencies, Podman or DNF; completion does not authorize preparation or establish
 current package availability.
 
+The separate [native source observer](../../docs/monitoring-etcd-host-preparation.md#native-source-observation)
+reads DNF configuration before plugins or metadata when private repository policy
+is unresolved. It retains false readiness and never chooses policy or authorizes
+preparation; post-plugin source and package qualification remain separate.
+
 The separate [initial host preparation](../../docs/monitoring-etcd-host-preparation.md)
 entry prepares tooling, Podman and the pinned image before PKI or source staging.
 It admits the full cohort before Podman's dependencies, including its OverlayFS

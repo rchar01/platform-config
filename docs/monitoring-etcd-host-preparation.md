@@ -134,6 +134,61 @@ logs. The component retains only
 Developer-access artifact. Source publication, private binding
 and host preparation remain separately reviewed steps.
 
+### Native Source Observation
+
+Use the separate `monitoring-etcd-host-source-inspect` CI component when static
+inspection cannot establish which repository policy matches the hosts. Its fixed
+launcher route calls `playbooks/monitoring-etcd-host-source-inspect.yml` over the
+same complete coherent monitoring cohort. It requires original `CI=true`,
+`GITLAB_CI=true` and `CI_JOB_MANUAL=true`, transport-only controller JSON and
+complete zero-change inventory/connectivity/source-inspection phase evidence.
+The manual job follows consumer acceptance and uses no writer lock.
+
+This task-only entry reuses pristine static admission, requiring observed custody
+and every admission tool before native source reads on any host. False readiness
+and absent repository policy are admissible. It observes **DNF 4.20.0 configuration
+before plugin execution**: releasever and its provenance, enabled repositories,
+expanded source URLs, local signing-key references and relevant configuration
+settings. Unsafe files, ambiguous overrides and credential-bearing source fields
+fail closed without printing raw configuration or native diagnostics.
+
+No plugins are loaded or executed, no metadata is fetched and no package sack,
+solver, RPM transaction, image or service action is invoked. Temporary protected
+DNF paths isolate incidental filesystem effects; this is not the original
+inspector's no-DNF contract or a claim of literal filesystem-read-only execution.
+Normal and check mode observe the same inputs. Exclude concurrent source/package,
+PKI, lifecycle and out-of-band changes.
+
+The native worker has a 60-second cap and a 128 KiB output bound. It uses only its
+owned `/var/tmp/monitoring-etcd-source-inspect.*` workspace, reaps its child before
+cleanup and retains no installed helper. Both its parent and a controller-local
+validation invocation check the complete result before disclosure. Source URLs
+use a narrow HTTPS grammar with only `arch`/`repo` mirror query keys. Filters and
+plugin configuration/code are represented by bounded presence/settings and hashes;
+plugin files are never imported. Release provenance includes RPM-detected
+releasever and ordered configured releasever-variable paths/values.
+
+The observer admits only the protected stock `/etc/yum/vars -> ../dnf/vars` and
+`/etc/yum/protected.d -> ../dnf/protected.d` aliases, retaining native directory
+ordering. It rejects arbitrary aliases. This narrow observation support does not
+change the qualifier's stricter path admission: that entry still rejects these
+aliases and needs a separately reviewed compatibility correction before use on
+hosts retaining them. Do not remove stock aliases to bypass admission.
+
+Review every host's bounded observations in protected job logs before choosing
+private policy. A Rocky OS release does not establish effective DNF releasever;
+absence of `/etc/dnf/vars/releasever` does not establish its fallback value.
+Observation never selects policy, rewrites repository files or authorizes
+preparation. Plugin-adjusted sources, fresh metadata, package availability and
+solver behavior remain unassessed. The later qualifier still requires reviewed
+cohort-equal policy and validates sources after loading installed plugins.
+
+Source observation uses the same three protected SSH/source-CA Files as inspection;
+no issuer or service credentials are inputs. Its CI artifact is phase-only at
+`.monitoring-etcd-host-source-inspect-reports/$CI_JOB_ID/summary.txt`, retained
+seven days with Developer access. Bind only reviewed published immutable sources;
+private environment setup and live target qualification remain separate steps.
+
 ### Package-Source Qualification
 
 `playbooks/monitoring-etcd-host-qualify.yml` reuses the static inspection and
@@ -284,6 +339,16 @@ PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 300s \
   python -m pytest -n 0 -x --durations=5 \
   tests/python/test_monitoring_etcd_host_qualify.py \
   tests/python/test_monitoring_etcd_host_qualify_native.py
+```
+
+Separate native source-observation and launcher checks:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 300s \
+  python -m pytest -n 0 -x --durations=5 \
+  tests/python/test_monitoring_etcd_host_source_inspect.py \
+  tests/python/test_monitoring_etcd_host_source_inspect_native.py \
+  tests/python/test_monitoring_etcd_host_source_inspect_operations.py
 ```
 
 Offline tests establish admission/order and failure behavior with native command
