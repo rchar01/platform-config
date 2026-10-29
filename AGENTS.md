@@ -67,6 +67,31 @@
 
 ## Monitoring Boundary
 
+- `monitoring-etcd-host-inspect` is an isolated CI-only read-only prerequisite
+  route over the complete coherent three-host monitoring cohort. Snapshot
+  transport-only inputs before inventory and require complete zero-change phase
+  evidence. Keep readiness false admissible, task-only execution and no
+  Podman/DNF/cache refresh, package, image or service actions. Missing prerequisites
+  are observations, never a bypass for independent process/path/configuration
+  guards or available native tools; unsafe state and failed observations fail
+  closed. Static repository evidence is not current RPM availability or solver qualification;
+  inspection never authorizes preparation. Private binding needs reviewed
+  published immutable component/config pins. See
+  `docs/monitoring-etcd-host-preparation.md#read-only-ci-inspection`.
+
+- `monitoring-etcd-host-prepare.yml` is initial-only full-cohort preparation before
+  PKI/staging. Admit all hosts before the full Podman role/dependencies; reject
+  a different installed Podman and retained etcd/PKI owners, require mounted empty
+  data and dedicated container storage. Supporting OverlayFS service start/reload
+  is permitted only before etcd artifacts exist. Reuse image preload/inspection
+  without running etcd; preserve root data ownership and disabled firewalld.
+  Admission/check never invoke Podman; inspect only the pinned 5.8.2 empty-owner
+  SQLite/storage layout offline, refusing unknown state without cleanup. Check's
+  image-name observation is prediction only; normal replay validates the image.
+  Keep later runtime-preparation's active-firewall guard unchanged. No ordinary
+  etcd convergence, PKI installation or service bootstrap; native qualification
+  remains separate. See `docs/monitoring-etcd-host-preparation.md`.
+
 - Initial etcd PKI uses fixed `monitoring-etcd-pki-prepare/request/install/status`
   playbooks, one literal host from the coherent three-member monitoring cohort.
   Keep task-only pre-consumption guards, empty mounted data, absent service owners,

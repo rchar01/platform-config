@@ -1,0 +1,27 @@
+---
+- name: Observe initial monitoring etcd host custody without mutation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-prepare-preflight.py') }}"
+    stdin: >-
+      {{ monitoring_etcd_host_inputs | combine({
+        'prepared': monitoring_etcd_host_require_prepared | default(false),
+        'parents': monitoring_etcd_host_parents}) | to_json }}
+  register: monitoring_etcd_host_observation
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Require authenticated initial host observation
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_host_observation.stderr == ''
+      - (monitoring_etcd_host_observation.stdout | from_json).schema == 1
+      - (monitoring_etcd_host_observation.stdout | from_json).podman_present is boolean
+      - (monitoring_etcd_host_observation.stdout | from_json).initialized is boolean
+      - (monitoring_etcd_host_observation.stdout | from_json).image_named is boolean
+      - (monitoring_etcd_host_observation.stdout | from_json).parents | type_debug == 'list'
+      - (monitoring_etcd_host_observation.stdout | from_json).ready is sameas true
+    fail_msg: Initial monitoring etcd host prerequisites or pristine custody could not be verified.

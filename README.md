@@ -287,6 +287,13 @@ removal semantics and the separate Runner-container and TLS acceptance gates.
 
 ### Monitoring
 
+The [initial etcd host preparation](docs/monitoring-etcd-host-preparation.md)
+has a separate [read-only CI inspection](docs/monitoring-etcd-host-preparation.md#read-only-ci-inspection)
+for the complete cohort before readiness selection. Successful observation does
+not authorize preparation or qualify current package availability. The preparation entry
+prepares tooling, Podman and the pinned image before PKI/staging, preserving
+disabled firewalld. Later runtime preparation still requires active firewalld.
+
 The initial [etcd certificate workflow](docs/monitoring-etcd-pki.md) provides
 fixed single-host preparation, target-local request, authenticated file-only
 installation and read-only status. It reuses the offline exchange, verifies real

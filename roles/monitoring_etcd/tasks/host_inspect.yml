@@ -1,0 +1,216 @@
+---
+- name: Admit the entire inspection cohort before target I/O
+  no_log: true
+  block:
+    - name: Read optional etcd defaults without replacing private declarations
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/monitoring_etcd/defaults/main.yml"
+        name: monitoring_etcd_inspect_defaults
+
+    - name: Resolve absent etcd defaults only
+      ansible.builtin.set_fact:
+        "{{ item }}": "{{ monitoring_etcd_inspect_defaults[item] }}"
+      loop: "{{ monitoring_etcd_inspect_defaults.keys() | list }}"
+      when: item not in vars
+
+    - name: Validate canonical members and exact local identities
+      ansible.builtin.import_tasks: validate_cluster.yml
+
+    - name: Require dedicated monitoring scope and fixed inactive inspection inputs
+      ansible.builtin.assert:
+        that:
+          - >-
+            groups.monitoring | intersect(groups | dict2items
+              | selectattr('key', 'in', ['rke2_cluster', 'rke2_servers', 'rke2_agents',
+                  'registry', 'registry_clients', 'gitlab', 'gitlab_runners', 'openbao',
+                  'bastion', 'k8s_bastion', 'load_balancers', 'haproxy', 'openbao_storage'])
+              | map(attribute='value') | flatten) | length == 0
+          - monitoring_etcd_enabled is boolean
+          - monitoring_etcd_contract_ready is boolean
+          - monitoring_etcd_orchestration_ready | default(false) is sameas false
+          - monitoring_etcd_converge is sameas false
+          - monitoring_etcd_service_enabled is sameas false
+          - monitoring_etcd_service_state == 'stopped'
+          - monitoring_etcd_bootstrap_ready is sameas false
+          - monitoring_etcd_activation_ready is sameas false
+          - monitoring_etcd_node_name is not search('\s')
+          - monitoring_etcd_node_dns is not search('\s')
+          - monitoring_etcd_node_address is not search('\s')
+          - monitoring_etcd_node_address.split('.')[0] | int not in [0, 127]
+          - monitoring_etcd_node_address.split('.')[0] | int < 224
+          - hostvars[item].monitoring_etcd_cluster_members == monitoring_etcd_cluster_members
+          - hostvars[item].monitoring_etcd_enabled == monitoring_etcd_enabled
+          - hostvars[item].monitoring_etcd_contract_ready == monitoring_etcd_contract_ready
+          - groups.monitoring | map('extract', hostvars, 'monitoring_etcd_node_name') | unique | length == 3
+          - firewalld_service_enabled | default(none) is sameas false
+          - firewalld_service_state | default('') == 'stopped'
+          - podman_host_package_nevra | default(none) is string
+          - podman_host_package_nevra is match('^podman-[0-9]+:5[.]8[.]2-[A-Za-z0-9._+~]+[.]x86_64$')
+          - podman_host_package_nevra is not search('\s')
+          - hostvars[item].podman_host_package_nevra == podman_host_package_nevra
+          - podman_host_package_name | default('podman') == 'podman'
+          - podman_host_versionlock_package | default('python3-dnf-plugin-versionlock') == 'python3-dnf-plugin-versionlock'
+          - podman_host_versionlock_path | default('/etc/dnf/plugins/versionlock.list') == '/etc/dnf/plugins/versionlock.list'
+          - podman_host_socket_manage | default(true) is sameas true
+          - podman_host_socket_enabled | default(false) is sameas false
+          - podman_host_socket_name | default('podman.socket') == 'podman.socket'
+          - podman_host_storage_contract_enabled | default(false) is sameas true
+          - podman_host_storage_mountpoint | default('') == '/var/lib/containers'
+          - podman_host_graphroot | default('') == '/var/lib/containers/storage'
+          - podman_host_quadlet_dir | default('/etc/containers/systemd') == '/etc/containers/systemd'
+          - podman_host_quadlet_dir_owner | default('root') == 'root'
+          - podman_host_quadlet_dir_group | default('root') == 'root'
+          - podman_host_quadlet_dir_mode | default('0755') == '0755'
+          - monitoring_etcd_data_dir == '/srv/monitoring/etcd'
+          - monitoring_etcd_data_fstype == 'xfs'
+          - monitoring_etcd_data_required_mount_options == ['rw', 'nosuid', 'nodev']
+          - monitoring_etcd_data_mount_source is string
+          - monitoring_etcd_data_mount_source is match('^/dev/mapper/[A-Za-z0-9_+.-]+$')
+          - monitoring_etcd_data_mount_source is not search('(^|/)[.][.]?(/|$)')
+          - monitoring_etcd_data_mount_source is not search('\s')
+          - monitoring_etcd_config_dir == '/etc/monitoring/etcd'
+          - monitoring_etcd_service_name == 'monitoring-etcd.service'
+          - monitoring_etcd_container_name == 'monitoring-etcd'
+          - monitoring_etcd_quadlet_path == '/etc/containers/systemd/monitoring-etcd.container'
+          - monitoring_etcd_bootstrap_marker_path == '/var/lib/platform-config/monitoring-etcd-bootstrap.json'
+          - monitoring_etcd_image_repository | default('gcr.io/etcd-development/etcd') == 'gcr.io/etcd-development/etcd'
+          - monitoring_etcd_image_digest | default('sha256:a491baeaa0cb0c9cd89c0062ac44ece53886e3e5bddad18d2daf36678ce665b6') == 'sha256:a491baeaa0cb0c9cd89c0062ac44ece53886e3e5bddad18d2daf36678ce665b6'
+          - monitoring_etcd_tls_ca_src == ''
+          - monitoring_etcd_tls_cert_src == ''
+          - monitoring_etcd_tls_key_src == ''
+          - rocky_repository_policy_enabled | default(false) is boolean
+          - rocky_repository_policy_allow_http | default(false) is boolean
+          - rocky_repository_policy | default({}) is mapping
+          - rocky_repository_policy_releasever | default(none) is none or rocky_repository_policy_releasever is string
+        fail_msg: Inspection requires coherent dedicated hosts, fixed storage, a pinned Podman and inactive intent.
+      loop: "{{ groups.monitoring }}"
+
+    - name: Require declared canonical PKI roots without reading keys or trust sources
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item is match('^/[A-Za-z0-9_@%+=:,.-]+(/[A-Za-z0-9_@%+=:,.-]+)*$')
+          - item is not search('(^|/)[.][.]?(/|$)')
+          - item is not search('\s')
+        fail_msg: Inspection requires explicit canonical PKI custody roots.
+      loop:
+        - "{{ pki_host_local_certificate_state_root | default('') }}"
+        - "{{ pki_host_local_certificate_pending_root | default('') }}"
+        - "{{ pki_host_local_certificate_versions_root | default('') }}"
+
+- name: Collect static prerequisites with inline read-only Python
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-inspect.py') }}"
+    stdin: "{{ monitoring_etcd_inspect_inputs | to_json }}"
+  vars:
+    monitoring_etcd_inspect_inputs:
+      host_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-prepare-preflight.py') }}"
+      pki_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/pki-preflight.py') }}"
+      policy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rocky_repository_policy/files/platform-rocky-repository-policy') }}"
+      address: "{{ monitoring_etcd_node_address }}"
+      mount_source: "{{ monitoring_etcd_data_mount_source }}"
+      podman_nevra: "{{ podman_host_package_nevra }}"
+      pki_roots:
+        - "{{ pki_host_local_certificate_state_root }}"
+        - "{{ pki_host_local_certificate_pending_root }}"
+        - "{{ pki_host_local_certificate_versions_root }}"
+      policy: "{{ rocky_repository_policy | default({}) }}"
+      policy_enabled: "{{ rocky_repository_policy_enabled | default(false) }}"
+      allow_http: "{{ rocky_repository_policy_allow_http | default(false) }}"
+      releasever: "{{ rocky_repository_policy_releasever | default(none) }}"
+      pki_declared:
+        issuer: >-
+          {{ (pki_host_local_certificate_reviewed_ca_source | default('') | length > 0)
+             and (pki_host_local_certificate_reviewed_ca_sha256 | default('') | length == 64) }}
+        trust: >-
+          {{ (pki_host_local_certificate_trust_sources | default({}) | length == 4)
+             and (pki_host_local_certificate_trust_sha256 | default({}) | length == 4) }}
+        transfer: >-
+          {{ (pki_host_local_certificate_filesystem_owner_uid | default(none) is integer)
+             and (pki_host_local_certificate_filesystem_owner_uid | default(0) | int > 0)
+             and (pki_host_local_certificate_filesystem_exchange_root | default('') | length > 0) }}
+        requester: "{{ pki_host_local_certificate_request_signing_key_path | default('') | length > 0 }}"
+  register: monitoring_etcd_inspect_capture
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Validate the bounded allowlisted inspection result before disclosure
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_inspect_capture.rc == 0
+      - monitoring_etcd_inspect_capture.stderr == ''
+      - monitoring_etcd_inspect_capture.stdout | length <= 16384
+      - result is mapping
+      - >-
+        result.keys() | list | sort == ['blockers', 'custody', 'effective_dnf_settings', 'fresh_metadata',
+          'host_preparation_authorized', 'image_name', 'inspection', 'package_solver', 'packages',
+          'pinned_rpm_availability', 'pki_inputs', 'pki_qualification', 'podman', 'schema',
+          'source_config_sha256', 'source_declared_repository_ids', 'source_dnf_config_sha256',
+          'source_policy', 'source_policy_enabled', 'source_releasever_declared', 'source_releasever_file',
+          'source_repository_ids', 'store', 'tools'] | sort
+      - result.schema is integer and result.schema == 1
+      - result.inspection == 'complete'
+      - result.host_preparation_authorized is sameas false
+      - result.custody in ['observed', 'not_assessed']
+      - result.podman in ['present', 'missing', 'not_assessed']
+      - result.store in ['initialized_empty', 'uninitialized']
+      - result.image_name in ['observed', 'absent']
+      - result.pki_qualification == 'not_assessed'
+      - result.effective_dnf_settings == 'not_assessed'
+      - result.pinned_rpm_availability == 'not_assessed'
+      - result.package_solver == 'not_assessed'
+      - result.fresh_metadata == 'not_assessed'
+      - result.pki_inputs is mapping
+      - result.pki_inputs.keys() | list | sort == ['issuer', 'requester', 'transfer', 'trust']
+      - result.pki_inputs.values() | list | difference(['declared', 'absent']) | length == 0
+      - result.tools is mapping
+      - result.tools.keys() | list | sort == ['findmnt', 'ip', 'openssl', 'rpm', 'ssh-keygen', 'systemctl', 'xfs_info']
+      - result.tools.values() | list | difference(['present', 'missing']) | length == 0
+      - result.packages is mapping
+      - >-
+        result.packages.keys() | list | sort == ['container-selinux', 'firewalld', 'iproute', 'openssh-clients',
+          'openssl', 'podman', 'policycoreutils-python-utils', 'python3-cryptography',
+          'python3-dnf-plugin-versionlock', 'python3-firewall', 'python3-libselinux', 'util-linux', 'xfsprogs']
+      - result.packages.values() | list | difference(['present', 'missing', 'not_assessed']) | length == 0
+      - result.blockers is sequence and result.blockers is not string and result.blockers is not mapping
+      - result.blockers | unique | length == result.blockers | length
+      - >-
+        result.blockers | difference(['effective_dnf_settings_unverified', 'pinned_rpm_availability_unverified',
+          'package_solver_unverified', 'fresh_metadata_unverified', 'pki_not_qualified',
+          'static_admission_incomplete', 'missing_tools', 'missing_packages', 'packages_not_assessed',
+          'pki_inputs_incomplete']) | length == 0
+      - >-
+        ['effective_dnf_settings_unverified', 'pinned_rpm_availability_unverified',
+          'package_solver_unverified', 'fresh_metadata_unverified', 'pki_not_qualified']
+        | difference(result.blockers) | length == 0
+      - result.source_policy in ['declared', 'absent']
+      - result.source_policy_enabled is boolean
+      - result.source_dnf_config_sha256 is string
+      - result.source_dnf_config_sha256 is match('^([a-f0-9]{64})?$')
+      - result.source_releasever_declared is string
+      - result.source_releasever_declared is match('^(10([.][0-9]{1,3})?)?$')
+      - result.source_releasever_file is string
+      - result.source_releasever_file is match('^(10([.][0-9]{1,3})?)?$')
+      - result.source_repository_ids is sequence and result.source_repository_ids is not string and result.source_repository_ids is not mapping
+      - result.source_declared_repository_ids is sequence and result.source_declared_repository_ids is not string and result.source_declared_repository_ids is not mapping
+      - result.source_config_sha256 is sequence and result.source_config_sha256 is not string and result.source_config_sha256 is not mapping
+      - result.source_repository_ids | length <= 64
+      - result.source_declared_repository_ids | length <= 64
+      - result.source_config_sha256 | length <= 128
+      - (result.source_repository_ids + result.source_declared_repository_ids + result.source_config_sha256) | reject('string') | list | length == 0
+      - >-
+        (result.source_repository_ids + result.source_declared_repository_ids)
+        | reject('match', '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$') | list | length == 0
+      - result.source_config_sha256 | reject('match', '^[a-f0-9]{64}$') | list | length == 0
+    fail_msg: Inspection returned an invalid or incomplete sanitized observation.
+  vars:
+    result: "{{ monitoring_etcd_inspect_capture.stdout | from_json }}"
+  no_log: true
+
+- name: Report sanitized prerequisite observations without authorizing preparation
+  ansible.builtin.debug:
+    msg: "{{ monitoring_etcd_inspect_capture.stdout | from_json }}"

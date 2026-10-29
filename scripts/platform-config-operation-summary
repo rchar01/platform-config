@@ -15,6 +15,9 @@ from typing import Any
 
 
 OPERATIONS = {
+    "monitoring-etcd-host-inspect": (
+        "inventory", "connectivity", "monitoring-etcd-host-inspect",
+    ),
     "openbao-kubernetes-configure-plan": (
         "inventory", "connectivity", "openbao-kubernetes-configure-check",
     ),
@@ -268,11 +271,12 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | {"rke2-deployment-runners-smoke", "monitoring-etcd-host-inspect"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
     {
+        "monitoring-etcd-host-inspect",
         "openbao-kubernetes-configure-idempotence",
         "openbao-kubernetes-configure-post-check",
         "openbao-initial-preflight",
@@ -759,6 +763,72 @@ def command_hosts(args: argparse.Namespace) -> None:
                         "role": "server" if node in servers else "agent"})
     elif node is not None and operation not in OPENBAO_PKI_OPERATIONS | CALICO_MTU_OPERATIONS:
         raise SummaryError
+    elif operation == "monitoring-etcd-host-inspect":
+        selected = group_hosts(inventory, "monitoring")
+        excluded = set().union(*(group_hosts(inventory, group) for group in (
+            "rke2_cluster", "rke2_servers", "rke2_agents", "registry", "registry_clients",
+            "gitlab", "gitlab_runners", "openbao", "openbao_storage", "bastion",
+            "k8s_bastion", "load_balancers", "haproxy",
+        )))
+        if (len(selected) != 3 or selected & excluded
+                or not selected <= group_hosts(inventory, "rocky")):
+            raise SummaryError
+        metadata = inventory.get("_meta", {})
+        hostvars = metadata.get("hostvars") if isinstance(metadata, dict) else None
+        if not isinstance(hostvars, dict) or getattr(args, "controller_vars", None) is None:
+            raise SummaryError
+        canonical = None
+        node_names = set()
+        destinations = set()
+        for host in sorted(selected):
+            if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}", host) is None
+                    or host in inventory or host in {"all", "ungrouped"}):
+                raise SummaryError
+            safe_host(host)
+            values = hostvars.get(host)
+            if not isinstance(values, dict):
+                raise SummaryError
+            target = safe_text(values.get("ansible_host", host), 253)
+            port = values.get("ansible_port", 22)
+            try:
+                destination = str(ipaddress.ip_address(target))
+            except ValueError:
+                if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                           for label in target.split(".")):
+                    raise SummaryError from None
+                destination = target.lower()
+            if type(port) is not int or not 1 <= port <= 65535 or (destination, port) in destinations:
+                raise SummaryError
+            destinations.add((destination, port))
+            members = values.get("monitoring_etcd_cluster_members")
+            if (not isinstance(members, list) or len(members) != 3
+                    or any(not isinstance(member, dict)
+                           or set(member) != {"name", "address", "dns"}
+                           or any(not isinstance(value, str) or not value for value in member.values())
+                           for member in members)
+                    or any(len({member[key] for member in members}) != 3 for key in ("name", "address", "dns"))
+                    or (canonical is not None and members != canonical)):
+                raise SummaryError
+            for member in members:
+                if (re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", member["name"]) is None
+                        or len(member["dns"]) > 253
+                        or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", member["dns"]) is None):
+                    raise SummaryError
+                ipaddress.IPv4Address(member["address"])
+            canonical = members
+            local = {"name": values.get("monitoring_etcd_node_name"),
+                     "address": values.get("monitoring_etcd_node_address"),
+                     "dns": values.get("monitoring_etcd_node_dns")}
+            if local not in members or local["name"] in node_names:
+                raise SummaryError
+            node_names.add(local["name"])
+            records.append({"schema": 1, "kind": "host", "host": host, "role": "monitoring"})
+        transport = transport_controller_vars(args.controller_vars)
+        if ("platform_ci_ssh_private_key_files" in transport
+                and set(transport["platform_ci_ssh_private_key_files"]) != selected):
+            raise SummaryError
+        if "platform_ci_ssh_private_key_files_by_target" in transport:
+            validate_target_keys(transport, hostvars, selected)
     elif operation in OPENBAO_PROBE_CA_OPERATIONS:
         if getattr(args, "controller_vars", None) is None:
             raise SummaryError
@@ -978,6 +1048,8 @@ def parse_records(path: Path) -> tuple[str, tuple[str, ...], dict[str, str], lis
         host = safe_host(record.get("host"))
         role = safe_text(record.get("role"), 16)
         allowed_roles = {"openbao-storage"} if operation in OPENBAO_STORAGE_OPERATIONS else {"server", "agent", "openbao", "N/A"}
+        if operation == "monitoring-etcd-host-inspect":
+            allowed_roles = {"monitoring"}
         if operation in REGISTRY_OPERATIONS:
             allowed_roles = {"registry", "registry-client"}
         if operation in OPENBAO_PROBE_CA_OPERATIONS:
@@ -1192,6 +1264,7 @@ def command_render(args: argparse.Namespace) -> int:
                         or (operation in ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
+                        or (operation == "monitoring-etcd-host-inspect" and (recap["ok"] == 0 or recap["changed"] > 0))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)
                         or (operation in CALICO_MTU_OPERATIONS and host != canary_node and recap["changed"] > 0)
                     )

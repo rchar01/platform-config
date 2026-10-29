@@ -1,0 +1,19 @@
+---
+- name: Prepare initial monitoring etcd hosts before PKI and service staging
+  hosts: all
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require the complete simultaneous monitoring host preparation scope
+      ansible.builtin.assert:
+        that:
+          - ansible_limit | default('') | length > 0
+          - groups.get('monitoring', []) | length == 3
+          - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+          - ansible_play_batch | sort == groups.get('monitoring', []) | sort
+        fail_msg: Host preparation requires an explicit limit selecting all three monitoring hosts in one batch.
+
+    - name: Prepare through the fixed initial host entry
+      ansible.builtin.include_tasks: ../roles/monitoring_etcd/tasks/host_prepare.yml

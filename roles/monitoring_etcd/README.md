@@ -3,6 +3,17 @@
 Disabled-by-default convergence contract for the dedicated three-member etcd
 cluster used only by Patroni.
 
+The isolated [read-only CI inspection](../../docs/monitoring-etcd-host-preparation.md#read-only-ci-inspection)
+observes fresh-host prerequisites with readiness still false. It runs no role
+dependencies, Podman or DNF; completion does not authorize preparation or establish
+current package availability.
+
+The separate [initial host preparation](../../docs/monitoring-etcd-host-preparation.md)
+entry prepares tooling, Podman and the pinned image before PKI or source staging.
+It admits the full cohort before Podman's dependencies, including its OverlayFS
+support service and possible daemon reload. Firewalld stays disabled; later
+runtime preparation's active-firewall requirement remains a separate blocker.
+
 The separate [initial target-local PKI workflow](../../docs/monitoring-etcd-pki.md)
 uses fixed preparation/request/install/status playbooks, one literal member of
 the declared three-host cohort at a time. Its task-only `pki_boundary.yml` rejects

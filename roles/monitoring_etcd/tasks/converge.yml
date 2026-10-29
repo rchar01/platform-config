@@ -97,76 +97,8 @@
       Monitoring etcd convergence requires the podman_host role to install the
       approved Podman runtime first.
 
-- name: Check exact monitoring etcd image availability
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/podman
-      - image
-      - exists
-      - "{{ monitoring_etcd_image }}"
-  register: monitoring_etcd_image_exists
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Pull exact monitoring etcd image
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/podman
-      - pull
-      - --platform
-      - linux/amd64
-      - "{{ monitoring_etcd_image }}"
-  register: monitoring_etcd_image_pull_result
-  changed_when: true
-  when:
-    - monitoring_etcd_image_exists.rc != 0
-    - not ansible_check_mode
-
-- name: Track monitoring etcd image readiness
-  ansible.builtin.set_fact:
-    monitoring_etcd_image_ready: >-
-      {{
-        monitoring_etcd_image_exists.rc == 0
-        or (
-          monitoring_etcd_image_pull_result is defined
-          and monitoring_etcd_image_pull_result is changed
-        )
-      }}
-
-- name: Inspect exact monitoring etcd image
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/podman
-      - image
-      - inspect
-      - "{{ monitoring_etcd_image }}"
-  register: monitoring_etcd_image_inspect
-  changed_when: false
-  check_mode: false
-  when: monitoring_etcd_image_ready | bool
-
-- name: Parse exact monitoring etcd image metadata
-  ansible.builtin.set_fact:
-    monitoring_etcd_image_metadata: >-
-      {{ monitoring_etcd_image_inspect.stdout | from_json | first }}
-  when: monitoring_etcd_image_ready | bool
-
-- name: Require exact monitoring etcd image identity
-  ansible.builtin.assert:
-    that:
-      - monitoring_etcd_image_metadata.Digest == monitoring_etcd_image_digest
-      - monitoring_etcd_image_metadata.Os == 'linux'
-      - >-
-        monitoring_etcd_image_metadata.Architecture
-        == monitoring_etcd_image_architecture
-      - >-
-        monitoring_etcd_image_metadata.Config.User
-        == monitoring_etcd_image_declared_user
-    fail_msg: >-
-      Pulled monitoring etcd image metadata does not match the approved index,
-      platform, and declared-user contract.
-  when: monitoring_etcd_image_ready | bool
+- name: Ensure the exact monitoring etcd image is available
+  ansible.builtin.import_tasks: image.yml
 
 - name: Read exact monitoring etcd runtime version
   ansible.builtin.command:

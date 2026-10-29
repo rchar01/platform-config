@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
   printf '%s\n' \
     'Usage: platform-config-operation OPERATION --inventory PATH --controller-vars PATH [--plan PATH] [--completion PATH (Calico MTU action/rollback routes only)] [--node HOST (storage, OpenBao PKI or Calico MTU routes only)]' \
+    'CI-only read-only monitoring inspection: monitoring-etcd-host-inspect' \
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
     'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
@@ -98,7 +99,7 @@ case "$operation" in
   openbao-haproxy-local-prepare-plan | openbao-haproxy-local-prepare) ;;
   registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
-  rke2-host-aliases-plan | rke2-host-aliases-apply) ;;
+  rke2-host-aliases-plan | rke2-host-aliases-apply | monitoring-etcd-host-inspect) ;;
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
   rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
@@ -286,6 +287,9 @@ openbao_active=false
 ingress_none=false
 calico_mtu=false
 case "$operation" in
+  monitoring-etcd-host-inspect)
+    [[ ${CI:-} == true ]] || fail "Monitoring host inspection requires the CI lane"
+    ;;
   openbao-kubernetes-configure-plan | openbao-kubernetes-configure)
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "OpenBao Kubernetes configuration requires the GitLab CI lane"
     if [[ $operation == openbao-kubernetes-configure ]]; then
@@ -343,7 +347,7 @@ if [[ $operation == storage-apply || $operation == openbao-storage-check || $ope
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
 fi
-if [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
+if [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-inspect || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
   "$summary_tool" transport-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" ||
     fail "$operation controller-vars must be transport-only JSON"
@@ -411,7 +415,7 @@ extra_vars=(--extra-vars "@$controller_vars")
 summary_host_args=()
 if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   summary_host_args=(--node "$node")
-elif [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
+elif [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-inspect || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
   summary_host_args=(--controller-vars "$controller_vars")
   if [[ $operation == openbao-pki-* || $calico_mtu == true ]]; then
     summary_host_args+=(--node "$node")
@@ -932,6 +936,13 @@ case "$operation" in
     storage_verify_args=()
     [[ $operation != openbao-storage-apply ]] || storage_verify_args=(--extra-vars storage_verify_scope=openbao)
     run_playbook storage-verify playbooks/maintenance/storage-volumes-verify.yml "$node" "${storage_verify_args[@]}"
+    ;;
+  monitoring-etcd-host-inspect)
+    require_phase_evidence inventory
+    ping_group connectivity monitoring
+    require_phase_evidence connectivity
+    run_playbook monitoring-etcd-host-inspect playbooks/monitoring-etcd-host-inspect.yml monitoring
+    require_phase_evidence monitoring-etcd-host-inspect
     ;;
   rke2-host-aliases-plan | rke2-host-aliases-apply)
     require_phase_evidence inventory

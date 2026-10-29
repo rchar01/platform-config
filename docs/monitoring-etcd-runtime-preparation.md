@@ -7,6 +7,10 @@ authenticates every host before any preparation write.
 
 ## Prerequisites
 
+The earlier [initial host-preparation entry](monitoring-etcd-host-preparation.md)
+runs before PKI/staging and preserves disabled firewalld. Its completion alone
+does not satisfy this route's active-firewall prerequisite.
+
 - Exact installed target-local PKI and stopped bundle/Quadlet, inactive inventory
   intent, no generated units, etcd processes, containers, listeners or bootstrap
   markers, and an empty dedicated XFS data mount.

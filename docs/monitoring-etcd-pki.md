@@ -15,6 +15,10 @@ systemd, start a service, bootstrap a cluster, or rotate certificates.
 
 ## Scope and Prerequisites
 
+The separate [initial host-preparation entry](monitoring-etcd-host-preparation.md)
+can prepare tooling and the image before this workflow. It does not establish
+signer/trust/transfer readiness or authorize certificate operations.
+
 Each invocation requires an explicit limit naming **one literal inventory host**.
 The `monitoring` group must declare exactly three coherent etcd members, with
 unique names, IPv4 addresses, DNS names, targets and PKI service identities.
