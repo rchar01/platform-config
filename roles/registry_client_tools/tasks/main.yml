@@ -36,6 +36,7 @@
     url: "{{ registry_client_tools_helm_url }}"
     dest: "{{ registry_client_tools_cache_dir }}/helm-{{ registry_client_tools_helm_version }}.tar.gz"
     checksum: "{{ registry_client_tools_helm_checksum }}"
+    validate_certs: "{{ registry_client_tools_helm_validate_certs }}"
     owner: root
     group: root
     mode: "0644"
