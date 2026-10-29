@@ -42,9 +42,11 @@ if fault == "missing":
     hosts.pop()
 if fault == "extra":
     hosts.append("unrelated")
+changes = json.loads(os.environ.get("CHANGES", "{}"))
 with open(os.environ["PLATFORM_CONFIG_OPERATION_SUMMARY_PATH"], "a") as out:
     for host in hosts:
         counts = dict(ok=1, changed=0, failures=0, unreachable=0, skipped=0, ignored=0, rescued=0)
+        counts["changed"] = changes.get(phase, 0)
         if host == "monitor-2" and fault in counts:
             counts[fault] = 0 if fault == "ok" else 1
         out.write(json.dumps(dict(schema=1, kind="recap", phase=phase, host=host, counters=counts)) + "\\n")
@@ -55,7 +57,8 @@ raise SystemExit(7 if fault == "exit" else 0)
         path.write_text(code)
         path.chmod(0o755)
 
-    def run(*, controller=None, scope="", phase="", fault="", extra=(), ci="true", tamper=False, summary=False):
+    def run(*, controller=None, scope="", phase="", fault="", extra=(), ci="true", tamper=False, summary=False,
+            operation=OPERATION, gitlab="true", manual="true", changes=None, overrides=None):
         for path in (log, root / "used-vars.jsonl", root / "summary.txt"):
             path.unlink(missing_ok=True)
         (root / "summary.txt").touch(mode=0o600)
@@ -66,10 +69,16 @@ raise SystemExit(7 if fault == "exit" else 0)
                    "monitoring_etcd_node_name": member["name"],
                    "monitoring_etcd_node_address": member["address"],
                    "monitoring_etcd_node_dns": member["dns"],
-                   "monitoring_etcd_enabled": False, "monitoring_etcd_contract_ready": False}
+                   "monitoring_etcd_enabled": operation == "monitoring-etcd-host-prepare",
+                   "monitoring_etcd_contract_ready": operation == "monitoring-etcd-host-prepare",
+                   "monitoring_etcd_converge": False, "monitoring_etcd_orchestration_ready": False,
+                   "monitoring_etcd_bootstrap_ready": False, "monitoring_etcd_activation_ready": False,
+                   "monitoring_etcd_service_enabled": False, "monitoring_etcd_service_state": "stopped",
+                   "firewalld_service_enabled": False, "firewalld_service_state": "stopped"}
             for host, member in zip(HOSTS, members)
         }
         data = {"monitoring": {"hosts": HOSTS}, "rocky": {"hosts": HOSTS}, "_meta": {"hostvars": values}}
+        values[HOSTS[-1]].update(overrides or {})
         if scope == "missing":
             data["monitoring"]["hosts"] = HOSTS[:-1]
         elif scope == "overlap":
@@ -96,13 +105,14 @@ raise SystemExit(7 if fault == "exit" else 0)
         variables.write_text(controller if isinstance(controller, str) else json.dumps(controller or {}))
         variables.chmod(0o600)
         result = command_runner.run([
-            repo_root / "scripts/platform-config-operation", OPERATION,
+            repo_root / "scripts/platform-config-operation", operation,
             "--inventory", inventory, "--controller-vars", variables, *extra,
         ], environment={
             "PATH": f"{binary}:{os.environ['PATH']}", "CI": ci,
             "CALL_LOG": str(log), "INVENTORY": str(inventory),
             "VARS_LOG": str(root / "used-vars.jsonl"), "ORIGINAL": str(variables),
             "TAMPER": str(int(tamper)), "PHASE": phase, "FAULT": fault,
+            "GITLAB_CI": gitlab, "CI_JOB_MANUAL": manual, "CHANGES": json.dumps(changes or {}),
             **({"PLATFORM_CONFIG_OPERATION_SUMMARY_OUTPUT": str(root / "summary.txt")} if summary else {}),
         }, timeout=30)
         commands = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []

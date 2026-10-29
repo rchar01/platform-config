@@ -46,8 +46,9 @@ and other secrets belong outside Git.
 ## Services
 
 - [Initial Monitoring etcd Host Preparation](monitoring-etcd-host-preparation.md):
-  Read-only CI prerequisite inspection and separately approved full-cohort pre-PKI
-  tooling, Podman and image preparation with disabled firewalld.
+  Read-only CI prerequisite inspection, separate package qualification and an
+  approved full-cohort CI preparation pair for pre-PKI tooling, Podman and image
+  preparation with disabled firewalld.
 - [Initial Monitoring etcd PKI](monitoring-etcd-pki.md): Fixed single-host helper
   preparation, target-local request, offline exchange and authenticated file-only
   install/status.

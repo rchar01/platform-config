@@ -92,6 +92,21 @@
   etcd convergence, PKI installation or service bootstrap; native qualification
   remains separate. See `docs/monitoring-etcd-host-preparation.md`.
 
+- CI `monitoring-etcd-host-prepare-plan/prepare` reuse the monitoring cohort and
+  transport admission. Plan qualifies package sources with false readiness
+  admissible; action requires explicit preparation-only readiness before ping,
+  fresh qualification/check, existing apply, real zero-change replay and post-check.
+  Preserve full phase evidence, disabled firewalld and separate PKI/service gates.
+  Never infer exact Podman solver success from a fresh ordinary role check when
+  its versionlock provider is absent. Source qualification must validate reviewed
+  effective repository policy; publication and private live handoff are separate.
+  Qualification is task-only DNF 4.20.0 with all-host native admission before
+  fresh private metadata, source-pinned policy validation, preserved plugins/locks
+  and exact projected goals. Missing-provider results remain provisional; never
+  claim RPM payload/signature/scriptlet or sequential-transaction qualification.
+  Bound/reap owned workers, clean only owned temporary workspaces and expose only
+  validated stages/counts. Keep the original no-DNF inspection byte-unchanged.
+
 - Initial etcd PKI uses fixed `monitoring-etcd-pki-prepare/request/install/status`
   playbooks, one literal host from the coherent three-member monitoring cohort.
   Keep task-only pre-consumption guards, empty mounted data, absent service owners,

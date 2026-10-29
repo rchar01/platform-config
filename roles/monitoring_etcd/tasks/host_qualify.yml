@@ -1,0 +1,138 @@
+---
+- name: Admit pristine custody through the existing inspection boundary
+  ansible.builtin.import_tasks: host_inspect.yml
+
+- name: Require complete custody and reviewed cohort-equal package sources before native qualification
+  ansible.builtin.assert:
+    that:
+      - observation.custody == 'observed'
+      - observation.tools.values() | list | unique == ['present']
+      - rocky_repository_policy_enabled | default(false) is sameas true
+      - rocky_repository_policy_allow_http | default(false) is sameas false
+      - rocky_repository_policy | default({}) is mapping
+      - rocky_repository_policy | default({}) | length > 0
+      - rocky_repository_policy_releasever | default(none) is string
+      - rocky_repository_policy_releasever is match('^10([.][0-9]{1,3})?$')
+      - hostvars[item].rocky_repository_policy_enabled | default(false) is sameas true
+      - hostvars[item].rocky_repository_policy_allow_http | default(false) is sameas false
+      - hostvars[item].rocky_repository_policy | default({}) == rocky_repository_policy
+      - hostvars[item].rocky_repository_policy_releasever | default(none) == rocky_repository_policy_releasever
+      - container_runtime_kernel_packages | default(['kmod']) is sequence
+      - container_runtime_kernel_packages | default(['kmod']) is not string
+      - container_runtime_kernel_packages | default(['kmod']) is not mapping
+      - container_runtime_kernel_packages | default(['kmod']) | length <= 32
+      - container_runtime_kernel_packages | default(['kmod']) | reject('string') | list | length == 0
+      - container_runtime_kernel_packages | default(['kmod']) | reject('match', '^[A-Za-z0-9][A-Za-z0-9_+.-]*$') | list | length == 0
+      - hostvars[item].container_runtime_kernel_packages | default(['kmod']) == container_runtime_kernel_packages | default(['kmod'])
+      - ansible_package_use | default('auto') in ['auto', 'dnf', 'dnf4']
+    fail_msg: Qualification requires complete static admission and explicit coherent strict-TLS repository policy.
+  vars:
+    observation: "{{ monitoring_etcd_inspect_capture.stdout | from_json }}"
+  loop: "{{ groups.monitoring }}"
+  no_log: true
+
+- name: Bind the fixed native qualifier inputs without changing inventory
+  ansible.builtin.set_fact:
+    monitoring_etcd_qualify_inputs:
+      policy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rocky_repository_policy/files/platform-rocky-repository-policy', rstrip=false) }}"
+      policy: "{{ rocky_repository_policy }}"
+      releasever: "{{ rocky_repository_policy_releasever }}"
+      podman_nevra: "{{ podman_host_package_nevra }}"
+      kernel_packages: "{{ container_runtime_kernel_packages | default(['kmod']) }}"
+  no_log: true
+
+- name: Admit effective native configuration on every host before any metadata fetch
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-qualify.py') }}"
+    stdin: "{{ monitoring_etcd_qualify_inputs | combine({'operation': 'admit'}) | to_json }}"
+  register: monitoring_etcd_qualify_admission
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Validate bounded native admission outcomes before disclosure
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_qualify_admission.stderr == ''
+      - monitoring_etcd_qualify_admission.stdout | length <= 4096
+      - result is mapping
+      - result.keys() | list | sort == ['qualification', 'schema', 'stage']
+      - result.schema is integer and result.schema == 1
+      - result.qualification in ['admitted', 'failed']
+      - result.stage in ['input', 'configuration', 'plugins', 'policy', 'timeout', 'interrupted', 'cleanup', 'worker', 'complete']
+      - >-
+        (result.qualification == 'admitted' and result.stage == 'complete')
+        or (result.qualification == 'failed' and result.stage != 'complete')
+    fail_msg: Native configuration admission returned an invalid sanitized result.
+  vars:
+    result: "{{ monitoring_etcd_qualify_admission.stdout | from_json }}"
+  no_log: true
+
+- name: Report sanitized native configuration admission
+  ansible.builtin.debug:
+    msg: "{{ monitoring_etcd_qualify_admission.stdout | from_json }}"
+
+- name: Require complete native admission before advancing the cohort
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_qualify_admission.rc == 0
+      - (monitoring_etcd_qualify_admission.stdout | from_json).qualification == 'admitted'
+    fail_msg: Native package configuration admission failed; no cohort metadata qualification was authorized.
+
+- name: Resolve fresh private metadata and the actual initial preparation package goals
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-qualify.py') }}"
+    stdin: "{{ monitoring_etcd_qualify_inputs | combine({'operation': 'qualify'}) | to_json }}"
+  register: monitoring_etcd_qualify_capture
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Validate bounded native outcomes before disclosure
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_qualify_capture.stderr == ''
+      - monitoring_etcd_qualify_capture.stdout | length <= 4096
+      - result is mapping
+      - result.schema is integer and result.schema == 1
+      - result.qualification in ['complete', 'failed']
+      - result.stage in ['input', 'configuration', 'plugins', 'policy', 'metadata', 'provider', 'batch', 'projection', 'timeout', 'interrupted', 'cleanup', 'worker', 'complete']
+      - >-
+        (result.qualification == 'failed' and result.keys() | list | sort == ['qualification', 'schema', 'stage'])
+        or (result.qualification == 'complete' and result.keys() | list | sort ==
+          ['batch_install_count', 'batch_replace_count', 'fresh_metadata', 'host_preparation_authorized',
+           'provider_install_count', 'qualification', 'schema', 'stage', 'versionlock_plugin'])
+      - >-
+        result.qualification != 'complete' or
+        (result.stage == 'complete' and result.fresh_metadata is sameas true
+         and result.host_preparation_authorized is sameas false
+         and result.versionlock_plugin in ['installed', 'provisional_missing_provider']
+         and result.provider_install_count is integer and result.provider_install_count >= 0
+         and result.provider_install_count <= 10000
+         and result.batch_install_count is integer and result.batch_install_count >= 0
+         and result.batch_install_count <= 10000
+         and result.batch_replace_count is integer and result.batch_replace_count >= 0
+         and result.batch_replace_count <= 10000)
+    fail_msg: Qualification returned an invalid sanitized native result.
+  vars:
+    result: "{{ monitoring_etcd_qualify_capture.stdout | from_json }}"
+  no_log: true
+
+- name: Report sanitized package qualification predictions
+  ansible.builtin.debug:
+    msg: "{{ monitoring_etcd_qualify_capture.stdout | from_json }}"
+
+- name: Require successful qualification on the entire cohort
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_qualify_capture.rc == 0
+      - (monitoring_etcd_qualify_capture.stdout | from_json).qualification == 'complete'
+    fail_msg: Package qualification failed; preparation must not proceed.

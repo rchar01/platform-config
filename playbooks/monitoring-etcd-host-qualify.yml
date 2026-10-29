@@ -1,0 +1,20 @@
+---
+- name: Qualify initial monitoring etcd package sources and solver goals
+  hosts: all
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require the complete simultaneous monitoring qualification scope
+      ansible.builtin.assert:
+        that:
+          - ansible_limit | default('') | length > 0
+          - groups.get('monitoring', []) | length == 3
+          - groups.get('monitoring', []) | difference(groups.get('rocky', [])) | length == 0
+          - ansible_play_hosts_all | sort == groups.get('monitoring', []) | sort
+          - ansible_play_batch | sort == groups.get('monitoring', []) | sort
+        fail_msg: Qualification requires an explicit complete three-host monitoring limit.
+
+    - name: Qualify through the fixed task-only entry
+      ansible.builtin.import_tasks: ../roles/monitoring_etcd/tasks/host_qualify.yml

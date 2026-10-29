@@ -294,6 +294,11 @@ not authorize preparation or qualify current package availability. The preparati
 prepares tooling, Podman and the pinned image before PKI/staging, preserving
 disabled firewalld. Later runtime preparation still requires active firewalld.
 
+The separate [preparation CI pair](docs/monitoring-etcd-host-preparation.md#approved-host-preparation)
+qualifies package sources before the existing preparation check/apply, real
+zero-change replay and post-check. Private readiness and live action remain
+separate approvals.
+
 The initial [etcd certificate workflow](docs/monitoring-etcd-pki.md) provides
 fixed single-host preparation, target-local request, authenticated file-only
 installation and read-only status. It reuses the offline exchange, verifies real

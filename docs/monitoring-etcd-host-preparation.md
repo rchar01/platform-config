@@ -134,7 +134,89 @@ logs. The component retains only
 Developer-access artifact. Source publication, private binding
 and host preparation remain separately reviewed steps.
 
+### Package-Source Qualification
+
+`playbooks/monitoring-etcd-host-qualify.yml` reuses the static inspection and
+requires `custody: observed` plus every observation tool before proceeding.
+The full cohort must declare the same enabled, nonempty
+`rocky_repository_policy` and exact `rocky_repository_policy_releasever`, with
+`rocky_repository_policy_allow_http: false`. It validates existing effective
+sources; it never selects a policy, overrides releasever or repairs repository
+files. Missing policy remains a review prerequisite, even when the OS release is
+known. Repository signing-key metadata must be protected; key-content provenance
+remains the source owner's responsibility.
+
+The native helper targets **DNF 4.20.0**, Python 3.11+ and the existing x86_64
+Podman 5.8.2 package contract. It reuses the source-pinned repository-policy
+decoder/validator. An all-host native configuration barrier precedes every
+metadata fetch. Require exact repository agreement, strict TLS, package signature
+checking, fail-closed availability and standard protected DNF/plugin/lock paths.
+Unknown overrides and disabled or missing installed versionlock plugins fail.
+
+Each invocation creates only its own root-only
+`/var/tmp/monitoring-etcd-qualify.*` workspace. Cache, persist/log paths and proposed
+versionlock policy are temporary; metadata starts from an empty private cache.
+Existing plugins, excludes, unrelated locks and installonly settings remain
+effective. The proposed Podman lock uses the same replacement predicate as the
+ordinary role. Absent-provider planning rejects retained active lock policy,
+resolves the provider separately, then resolves exact Podman plus the fixed
+tooling and declared kernel-support package goals with weak dependencies enabled.
+Projection must retain every goal and the exact Podman pin, without downgrades,
+unpaired erasures or removal of installed kernel packages.
+
+The helper bounds each native worker to 300 seconds, kills/reaps its owned worker
+before workspace removal and fails on cleanup errors. Hard controller/target loss
+can leave temporary metadata; later calls do not discover or remove old workspaces.
+No package payload download, RPM transaction, image command, trust installation
+or service action is performed. This is **transaction-free qualification with
+temporary filesystem and network effects**, not the static inspection's no-DNF
+contract. Exclude concurrent package/source/lifecycle changes.
+
+Protected output exposes only validated schema/status/stage, bounded predicted
+package counts, metadata completion and plugin status. Missing-provider success
+reports `versionlock_plugin: provisional_missing_provider`; installed-plugin
+success reports `installed`. `host_preparation_authorized` always remains false.
+Failures expose only allowlisted stages, never raw DNF diagnostics or repository
+URLs. Normal and check-mode qualification execute the same observer.
+
 ### Approved Host Preparation
+
+The separate CI component `monitoring-etcd-host-prepare` uses two fixed routes:
+
+| Route | Fixed sequence |
+| --- | --- |
+| `monitoring-etcd-host-prepare-plan` | Inventory admission, connectivity, transaction-free package qualification. |
+| `monitoring-etcd-host-prepare` | Inventory admission, connectivity, fresh qualification, existing preparation check, apply, real zero-change second apply, zero-change post-check. |
+
+Both routes accept only `--inventory` and transport-only `--controller-vars`.
+They require `CI=true` and `GITLAB_CI=true`; the action also requires
+`CI_JOB_MANUAL=true`. The CI component owns the protected manual action and shared
+writer lock. Every phase requires complete successful evidence for the same three
+hosts; missing results, ignored/rescued tasks and nonzero commands stop advancement.
+Qualification, connectivity, second apply and post-check must report zero changes.
+The preparation check may predict changes; the first apply may make them.
+
+The plan calls `playbooks/monitoring-etcd-host-qualify.yml`; it is a package-source
+and solver qualification, **not a dry run of the whole preparation role**. It
+permits false preparation readiness. The action requires explicit true
+`monitoring_etcd_enabled` and `monitoring_etcd_contract_ready` before connectivity;
+convergence, orchestration, service, bootstrap and activation remain false, with
+both service and firewalld intent stopped/disabled. Private readiness changes need
+their own review. A plan from a prior private revision does not authorize action
+on changed inventory: run a new pipeline after the reviewed handoff.
+
+This separates a fresh-host prediction gap: when the versionlock provider is
+missing, the ordinary role's check mode cannot mark the subsequent exact Podman
+goal. Qualification must resolve that goal explicitly; a successful role check
+alone cannot establish its availability. PKI inputs remain separate prerequisites.
+
+When the provider is absent, qualification cannot execute a plugin that has not
+been installed. Its provider/bootstrap observation is provisional; the normal
+role still installs the provider, publishes the exact lock and resolves with the
+installed plugin. A successful solver preview does not prove RPM payload
+signatures, scriptlets, the role's sequential transactions or image access.
+Interrupted or failed preparation retains its state for review; the second apply
+is an idempotence check after success, not an automatic retry or rollback.
 
 After reviewing effective private inventory and separately approving host work:
 
@@ -182,6 +264,26 @@ PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 600s \
   python -m pytest -n 0 -x --durations=10 \
   tests/python/test_monitoring_etcd_host_prepare.py \
   tests/python/test_monitoring_etcd_host_prepare_native.py
+```
+
+Fixed preparation launcher/evidence checks (including the separate qualification
+phase and failure stops before replay or post-check):
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 240s \
+  python -m pytest -n 0 -x --durations=5 \
+  tests/python/test_monitoring_etcd_host_prepare_operations.py \
+  tests/python/test_monitoring_etcd_host_inspect_operations.py \
+  tests/python/test_operation_summary.py
+```
+
+Native solver-boundary and shipped task-chain checks:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 300s \
+  python -m pytest -n 0 -x --durations=5 \
+  tests/python/test_monitoring_etcd_host_qualify.py \
+  tests/python/test_monitoring_etcd_host_qualify_native.py
 ```
 
 Offline tests establish admission/order and failure behavior with native command

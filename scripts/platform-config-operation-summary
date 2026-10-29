@@ -18,6 +18,14 @@ OPERATIONS = {
     "monitoring-etcd-host-inspect": (
         "inventory", "connectivity", "monitoring-etcd-host-inspect",
     ),
+    "monitoring-etcd-host-prepare-plan": (
+        "inventory", "connectivity", "monitoring-etcd-host-qualify",
+    ),
+    "monitoring-etcd-host-prepare": (
+        "inventory", "connectivity", "monitoring-etcd-host-qualify",
+        "monitoring-etcd-host-prepare-check", "monitoring-etcd-host-prepare",
+        "monitoring-etcd-host-prepare-idempotence", "monitoring-etcd-host-prepare-post-check",
+    ),
     "openbao-kubernetes-configure-plan": (
         "inventory", "connectivity", "openbao-kubernetes-configure-check",
     ),
@@ -258,6 +266,9 @@ FAILOVER_RESULTS = {
 }
 FAILOVER_TIMES = {"failover_elapsed_seconds", "transaction_elapsed_seconds"}
 ALIAS_OPERATIONS = frozenset({"rke2-host-aliases-plan", "rke2-host-aliases-apply"})
+MONITORING_HOST_OPERATIONS = frozenset({
+    "monitoring-etcd-host-inspect", "monitoring-etcd-host-prepare-plan", "monitoring-etcd-host-prepare",
+})
 KUBE_BENCH_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-kube-bench-"))
 INGRESS_NONE_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-ingress-none-"))
 CALICO_MTU_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-calico-mtu-canary-"))
@@ -271,12 +282,15 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | {"rke2-deployment-runners-smoke", "monitoring-etcd-host-inspect"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | MONITORING_HOST_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
     {
         "monitoring-etcd-host-inspect",
+        "monitoring-etcd-host-qualify",
+        "monitoring-etcd-host-prepare-idempotence",
+        "monitoring-etcd-host-prepare-post-check",
         "openbao-kubernetes-configure-idempotence",
         "openbao-kubernetes-configure-post-check",
         "openbao-initial-preflight",
@@ -763,7 +777,7 @@ def command_hosts(args: argparse.Namespace) -> None:
                         "role": "server" if node in servers else "agent"})
     elif node is not None and operation not in OPENBAO_PKI_OPERATIONS | CALICO_MTU_OPERATIONS:
         raise SummaryError
-    elif operation == "monitoring-etcd-host-inspect":
+    elif operation in MONITORING_HOST_OPERATIONS:
         selected = group_hosts(inventory, "monitoring")
         excluded = set().union(*(group_hosts(inventory, group) for group in (
             "rke2_cluster", "rke2_servers", "rke2_agents", "registry", "registry_clients",
@@ -788,6 +802,18 @@ def command_hosts(args: argparse.Namespace) -> None:
             values = hostvars.get(host)
             if not isinstance(values, dict):
                 raise SummaryError
+            if operation == "monitoring-etcd-host-prepare":
+                expected = {
+                    "monitoring_etcd_enabled": True, "monitoring_etcd_contract_ready": True,
+                    "monitoring_etcd_converge": False, "monitoring_etcd_service_enabled": False,
+                    "monitoring_etcd_orchestration_ready": False,
+                    "monitoring_etcd_bootstrap_ready": False, "monitoring_etcd_activation_ready": False,
+                    "firewalld_service_enabled": False,
+                }
+                if (any(values.get(key) is not value for key, value in expected.items())
+                        or values.get("monitoring_etcd_service_state") != "stopped"
+                        or values.get("firewalld_service_state") != "stopped"):
+                    raise SummaryError
             target = safe_text(values.get("ansible_host", host), 253)
             port = values.get("ansible_port", 22)
             try:
@@ -1048,7 +1074,7 @@ def parse_records(path: Path) -> tuple[str, tuple[str, ...], dict[str, str], lis
         host = safe_host(record.get("host"))
         role = safe_text(record.get("role"), 16)
         allowed_roles = {"openbao-storage"} if operation in OPENBAO_STORAGE_OPERATIONS else {"server", "agent", "openbao", "N/A"}
-        if operation == "monitoring-etcd-host-inspect":
+        if operation in MONITORING_HOST_OPERATIONS:
             allowed_roles = {"monitoring"}
         if operation in REGISTRY_OPERATIONS:
             allowed_roles = {"registry", "registry-client"}
@@ -1265,6 +1291,7 @@ def command_render(args: argparse.Namespace) -> int:
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))
                             and (recap["ignored"] > 0 or recap["rescued"] > 0))
                         or (operation == "monitoring-etcd-host-inspect" and (recap["ok"] == 0 or recap["changed"] > 0))
+                        or (operation in MONITORING_HOST_OPERATIONS and (recap["ok"] == 0 or (phase == "connectivity" and recap["changed"] > 0)))
                         or (phase in UNCHANGED_PHASES and recap["changed"] > 0)
                         or (operation in CALICO_MTU_OPERATIONS and host != canary_node and recap["changed"] > 0)
                     )
