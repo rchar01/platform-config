@@ -24,6 +24,11 @@ ROUTES = {
     "registry-storage-apply": ["storage-check", "storage-apply", "storage-idempotence", "storage-verify"],
     "registry-stage-plan": ["registry-stage-check"],
     "registry-stage-apply": ["registry-stage-check", "registry-stage-apply", "registry-stage-post-check"],
+    "registry-stopped-repair-plan": ["registry-stopped-repair-check"],
+    "registry-stopped-repair": [
+        "registry-stopped-repair-check", "registry-stopped-repair",
+        "registry-stopped-repair-idempotence", "registry-stopped-repair-post-check",
+    ],
     "registry-clients-plan": ["registry-clients-check"],
     "registry-clients-apply": ["registry-clients-check", "registry-clients-apply", "registry-clients-post-check"],
     "registry-pki-request-plan": ["registry-pki-preflight"],
@@ -194,6 +199,8 @@ def test_registry_fixed_routes_and_scopes(registry_launcher, repo_root, operatio
             playbook = "base-os.yml"
         elif phase.startswith("registry-clients-"):
             playbook = "registry-clients.yml"
+        elif phase.startswith("registry-stopped-repair"):
+            playbook = "registry-stopped-repair.yml"
         elif phase.startswith("registry-stage-") or phase == "registry-smoke-post-check":
             playbook = "registry.yml"
         elif phase == "storage-verify":
@@ -247,6 +254,8 @@ def test_registry_rejects_incomplete_or_failed_evidence(registry_launcher, fault
     ("registry-storage-apply", "storage-idempotence"),
     ("registry-storage-apply", "storage-verify"),
     ("registry-stage-apply", "registry-stage-post-check"),
+    ("registry-stopped-repair", "registry-stopped-repair-idempotence"),
+    ("registry-stopped-repair", "registry-stopped-repair-post-check"),
     ("registry-clients-apply", "registry-clients-post-check"),
     ("registry-smoke", "registry-smoke-post-check"),
 ])
@@ -281,7 +290,7 @@ def test_registry_transport_validation_precedes_inventory(registry_launcher, con
     assert commands == []
 
 
-@pytest.mark.parametrize("operation", ["registry-stage-apply", "registry-clients-apply", "registry-smoke"])
+@pytest.mark.parametrize("operation", ["registry-stage-apply", "registry-stopped-repair", "registry-clients-apply", "registry-smoke"])
 def test_registry_selected_only_key_coverage_and_snapshot(registry_launcher, isolated_test_dir, operation):
     controller = {**CI_CONTROLLER_VARS, "platform_ci_ssh_private_key_files": {
         host: f"/synthetic/{host}" for host in selected_hosts(operation)
@@ -392,6 +401,9 @@ def test_registry_interrupt_stops_without_retry_and_cleans_snapshot(registry_lau
 @pytest.mark.parametrize("operation,phase", [
     ("registry-storage-apply", ""), ("registry-smoke", ""),
     ("registry-storage-apply", "storage-idempotence"),
+    ("registry-stopped-repair", ""),
+    ("registry-stopped-repair", "registry-stopped-repair-idempotence"),
+    ("registry-stopped-repair", "registry-stopped-repair-post-check"),
 ])
 def test_registry_native_callback_and_real_second_apply(registry_launcher, operation, phase):
     result, commands = registry_launcher(operation, native=True, phase=phase, fault="changed")

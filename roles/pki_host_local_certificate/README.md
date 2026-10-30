@@ -215,6 +215,13 @@ schema-2 response, activates and validates the selected adapter locally, and
 rolls back on failure. Success requires final `status=complete` and
 `required_action=none`.
 
+The fixed registry CI entry additionally requires a prepared local Zot image.
+An initial `not-activated` failure is not activation replay. The narrow
+[stopped image-source repair](../../docs/registry-operations.md#stopped-image-source-repair)
+can finalize that failure with the unchanged helper and repair the exact admitted
+Quadlet before a **new** request/signing cycle. It preserves old candidate files
+and terminal history; it does not reset PKI state.
+
 After successful request publication, the request route reports only the
 authenticated 32-hex `request_id` outside its protected `no_log` task. Carry that
 exact ID into the separately authorized offline request, approval, signing, and

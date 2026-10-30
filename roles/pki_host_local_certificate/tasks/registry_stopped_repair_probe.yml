@@ -1,0 +1,19 @@
+---
+- name: Authenticate retained initial failure and exact stopped registry artifacts
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/timeout
+      - --kill-after=5s
+      - 120s
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/pki_host_local_certificate/files/registry-stopped-repair-preflight.py', rstrip=false) }}"
+      - "{{ registry_stopped_repair_inputs | to_json }}"
+  register: registry_stopped_repair_probe
+  changed_when: false
+  check_mode: false
+
+- name: Record authenticated stopped registry observations
+  ansible.builtin.set_fact:
+    registry_stopped_repair_observed: "{{ registry_stopped_repair_probe.stdout | from_json }}"

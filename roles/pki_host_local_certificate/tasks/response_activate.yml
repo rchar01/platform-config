@@ -224,8 +224,9 @@
       }}
   register: pki_host_local_certificate_activation_start_result
   changed_when: >-
-    (pki_host_local_certificate_activation_start_result.stdout | from_json).status
-    == 'local-validated'
+    pki_host_local_certificate_activation_start_result.rc == 0
+    and (pki_host_local_certificate_activation_start_result.stdout | from_json).status
+        == 'local-validated'
   when: >-
     (pki_host_local_certificate_post_download_status_result.stdout | from_json).status
     == 'response-ready'

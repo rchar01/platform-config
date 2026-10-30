@@ -1,0 +1,180 @@
+---
+- name: Validate reviewed registry trust bindings
+  ansible.builtin.import_tasks: validate_trust.yml
+
+- name: Bind the fixed repair to the staged Zot lifecycle
+  ansible.builtin.assert:
+    that:
+      - pki_host_local_certificate_state_root == zot_registry_tls_host_local_state_root
+      - pki_host_local_certificate_pending_root == zot_registry_tls_host_local_pending_root
+      - pki_host_local_certificate_versions_root == zot_registry_tls_host_local_versions_root
+      - pki_host_local_certificate_service == zot_registry_tls_host_local_service
+      - pki_host_local_certificate_target == zot_registry_tls_host_local_target
+      - pki_host_local_certificate_lifecycle_helper_path == zot_registry_tls_host_local_lifecycle_helper_path
+      - pki_host_local_certificate_service_config_path == zot_registry_config_path
+      - pki_host_local_certificate_service_unit == 'zot.service'
+      - pki_host_local_certificate_minimum_remaining_lifetime_seconds is integer
+      - pki_host_local_certificate_minimum_remaining_lifetime_seconds > 0
+      - pki_host_local_certificate_reviewed_ca_mode in ['0600', '0644']
+      - pki_host_local_certificate_reviewed_ca_sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: Stopped registry repair requires the existing initial Zot identity and reviewed CA.
+
+- name: Validate protected reviewed controller trust and CA sources
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -c
+      - |
+        import json, sys
+        sys.path.insert(0, sys.argv[1])
+        from platform_pki_secure_source import pin_controller_source
+        values = json.loads(sys.argv[2])
+        for name, path in values['sources'].items():
+            source = pin_controller_source(path, values['sha256'][name])
+            try:
+                source.recheck()
+            finally:
+                source.close()
+        source = pin_controller_source(values['ca'], values['ca_sha256'], maximum=1048576)
+        try:
+            source.recheck()
+        finally:
+            source.close()
+      - "{{ playbook_dir }}/../plugins/module_utils"
+      - "{{ registry_stopped_repair_sources | to_json }}"
+  vars:
+    registry_stopped_repair_sources:
+      sources: "{{ pki_host_local_certificate_trust_sources }}"
+      sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+      ca: "{{ pki_host_local_certificate_reviewed_ca_source }}"
+      ca_sha256: "{{ pki_host_local_certificate_reviewed_ca_sha256 }}"
+    ansible_become: false
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Render the only admitted predecessor Quadlet
+  ansible.builtin.set_fact:
+    registry_stopped_repair_predecessor_sha256: >-
+      {{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/zot_registry/templates/zot.container.j2') | hash('sha256') }}
+  vars:
+    zot_registry_image: ghcr.io/project-zot/zot:v2.1.17
+
+- name: Bind stopped registry observations to reviewed source bytes
+  ansible.builtin.set_fact:
+    registry_stopped_repair_inputs:
+      image: "{{ zot_registry_image }}"
+      state: "{{ pki_host_local_certificate_state_root }}"
+      pending: "{{ pki_host_local_certificate_pending_root }}"
+      versions: "{{ pki_host_local_certificate_versions_root }}"
+      service: "{{ pki_host_local_certificate_service }}"
+      target: "{{ pki_host_local_certificate_target }}"
+      trust_id: "{{ pki_host_local_certificate_trust_id }}"
+      trust_paths: "{{ pki_host_local_certificate_trust_paths }}"
+      trust_sha256: "{{ pki_host_local_certificate_trust_sha256 }}"
+      common_name: "{{ pki_host_local_certificate_common_name }}"
+      dns_sans: "{{ pki_host_local_certificate_dns_sans }}"
+      ip_sans: "{{ pki_host_local_certificate_ip_sans }}"
+      minimum_lifetime: "{{ pki_host_local_certificate_minimum_remaining_lifetime_seconds }}"
+      helper: "{{ pki_host_local_certificate_lifecycle_helper_path }}"
+      helper_sha256: >-
+        {{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/pki_host_local_certificate/files/platform-pki-host-local-lifecycle', rstrip=false) | hash('sha256') }}
+      config: "{{ zot_registry_config_path }}"
+      config_sha256: >-
+        {{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/zot_registry/templates/config.json.j2') | hash('sha256') }}
+      cert: "{{ zot_registry_tls_cert_path }}"
+      key: "{{ zot_registry_tls_key_path }}"
+      quadlet: "{{ zot_registry_quadlet_path }}"
+      quadlet_sha256: >-
+        {{ lookup('ansible.builtin.template', playbook_dir ~ '/../roles/zot_registry/templates/zot.container.j2') | hash('sha256') }}
+      predecessor_sha256: "{{ registry_stopped_repair_predecessor_sha256 }}"
+      data: "{{ zot_registry_data_dir }}"
+      mount: "{{ registry_data_storage_volumes[0].mountpoint }}"
+      ca: "{{ pki_host_local_certificate_reviewed_ca_target_path }}"
+      ca_mode: "{{ pki_host_local_certificate_reviewed_ca_mode }}"
+      ca_sha256: "{{ pki_host_local_certificate_reviewed_ca_sha256 }}"
+  vars:
+    zot_registry_tls_effective_cert_path: "{{ zot_registry_tls_cert_path }}"
+    zot_registry_tls_effective_key_path: "{{ zot_registry_tls_key_path }}"
+
+- name: Admit retained failure before image preparation
+  ansible.builtin.include_tasks: registry_stopped_repair_probe.yml
+
+- name: Prepare the reviewed rootful Zot image without starting it
+  ansible.builtin.include_tasks: ../../zot_registry/tasks/image.yml
+
+- name: Repeat stopped artifact and lifecycle admission after image preparation
+  ansible.builtin.include_tasks: registry_stopped_repair_probe.yml
+
+- name: Predict terminal failure publication in check mode
+  ansible.builtin.debug:
+    msg: The existing helper must finalize the failed initial activation before image-source repair.
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - registry_stopped_repair_observed.recover
+
+- name: Finalize only the authenticated failed initial activation
+  ansible.builtin.command:
+    argv: >-
+      {{
+        ['/usr/bin/timeout', '--kill-after=5s', '120s',
+         pki_host_local_certificate_lifecycle_helper_path, 'target-recover',
+         '--state-root', pki_host_local_certificate_state_root,
+         '--pending-root', pki_host_local_certificate_pending_root,
+         '--versions-root', pki_host_local_certificate_versions_root,
+         '--service', pki_host_local_certificate_service,
+         '--target', pki_host_local_certificate_target,
+         '--service-adapter', 'zot-v1', '--zot-config', zot_registry_config_path,
+         '--trust-id', pki_host_local_certificate_trust_id,
+         '--common-name', pki_host_local_certificate_common_name,
+         '--minimum-remaining-lifetime-seconds', pki_host_local_certificate_minimum_remaining_lifetime_seconds | string]
+        + (pki_host_local_certificate_dns_sans | map('regex_replace', '^', '--dns-san=') | list)
+        + (pki_host_local_certificate_ip_sans | map('regex_replace', '^', '--ip-san=') | list)
+      }}
+  register: registry_stopped_repair_recovery
+  changed_when: registry_stopped_repair_recovery.rc == 0
+  when:
+    - not ansible_check_mode
+    - registry_stopped_repair_observed.recover
+
+- name: Reauthenticate dormant custody after recovery
+  ansible.builtin.include_tasks: registry_stopped_repair_probe.yml
+  when: not ansible_check_mode
+
+- name: Require completed recovery before replacing the Quadlet
+  ansible.builtin.assert:
+    that: not registry_stopped_repair_observed.recover
+  when: not ansible_check_mode
+
+- name: Publish only the reviewed stopped image-source correction
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../roles/zot_registry/templates/zot.container.j2"
+    dest: "{{ zot_registry_quadlet_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: registry_stopped_repair_quadlet
+  when: registry_stopped_repair_observed.quadlet_change
+
+# Reload on every normal action so replay also covers interruption after publication.
+# The unit remains masked; this neither starts nor enables it.
+- name: Reload the stopped Quadlet while preserving the service mask
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Reauthenticate stopped successor state after publication
+  ansible.builtin.include_tasks: registry_stopped_repair_probe.yml
+  when: not ansible_check_mode
+
+- name: Require exact repaired artifacts and finalized failure
+  ansible.builtin.assert:
+    that:
+      - not registry_stopped_repair_observed.recover
+      - not registry_stopped_repair_observed.quadlet_change
+    fail_msg: Stopped repair is incomplete; retain state for review before any new request.
+  when: not ansible_check_mode

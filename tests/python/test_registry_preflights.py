@@ -23,6 +23,21 @@ scenario = json.loads((root / 'scenario.json').read_text())
 argv = sys.argv[2:]
 with (root / 'calls').open('a') as log:
     log.write(json.dumps(argv) + '\n')
+if argv[0] == '/usr/bin/timeout':
+    argv = argv[3:]
+if argv[0] == '/usr/bin/uname':
+    print(subprocess.check_output(argv, text=True).strip())
+    sys.exit(0)
+if argv[0] == '/usr/bin/podman':
+    assert argv[1:3] in [['image', 'exists'], ['image', 'inspect']], argv
+    if argv[2] == 'exists':
+        sys.exit(scenario.get('image_exists_rc', 0))
+    print(json.dumps([dict(Id='a' * 64, Os='linux',
+                          Architecture={'x86_64': 'amd64', 'aarch64': 'arm64', 'ppc64le': 'ppc64le', 's390x': 's390x'}[os.uname().machine],
+                          RepoTags=[argv[3]], RepoDigests=[argv[3]])]))
+    sys.exit(0)
+if argv[0] == '/usr/bin/python3':
+    argv[0] = 'python3'
 def status():
     state, action = scenario.get('status', ['request-pending', 'await-response'])
     return dict(schema='2', kind='platform-config-target-local-certificate-status',
@@ -90,9 +105,9 @@ def preflight(repo_root, isolated_test_dir, namespace_root_runner):
     project = root / "project"
     plays = project / "playbooks"
     plays.mkdir(parents=True)
-    for name in ("registry-operation-preflight.yml", "registry-pki-preflight.yml"):
+    for name in ("registry-operation-preflight.yml", "registry-pki-preflight.yml", "registry-pki-activate.yml"):
         shutil.copy(repo_root / "playbooks" / name, plays / name)
-    for role in ("pki_host_local_certificate", "zot_registry", "storage_volume"):
+    for role in ("pki_host_local_certificate", "zot_registry", "storage_volume", "rocky_repository_policy"):
         shutil.copytree(repo_root / "roles" / role, project / "roles" / role,
                         ignore=shutil.ignore_patterns("__pycache__"))
     maintenance = plays / "maintenance"
@@ -130,12 +145,21 @@ class ActionModule(ActionBase):
         path.write_text(yaml.safe_dump(tasks, sort_keys=False))
     wrapper = root / "target.py"
     wrapper.write_text(TARGET)
-    for path in (project / "roles/pki_host_local_certificate/tasks").glob("*.yml"):
-        tasks = yaml.safe_load(path.read_text())
+    def walk_tasks(tasks):
         for task in tasks:
+            yield task
+            for key in ("block", "rescue", "always"):
+                yield from walk_tasks(task.get(key, []))
+
+    for path in [*(project / "roles/pki_host_local_certificate/tasks").glob("*.yml"),
+                 project / "roles/zot_registry/tasks/image.yml"]:
+        tasks = yaml.safe_load(path.read_text())
+        for task in walk_tasks(tasks):
             if path.name == "filesystem_preflight.yml" and "ansible.builtin.stat" in task:
                 # Keep native stat and metadata checks; relocate only the target path.
                 task["ansible.builtin.stat"]["path"] = "{{ fixture_target }}{{ item }}"
+            if path.name == "image.yml" and "ansible.builtin.stat" in task:
+                task["ansible.builtin.stat"]["path"] = "{{ fixture_target }}/usr/bin/podman"
             if "ansible.builtin.command" in task and task.get("delegate_to") != "localhost":
                 original = task["ansible.builtin.command"]["argv"]
                 prefix = ["python3", str(wrapper), str(root)]
@@ -145,8 +169,11 @@ class ActionModule(ActionBase):
                 )
         path.write_text(yaml.safe_dump(tasks, sort_keys=False))
     target = root / "target"
-    for directory in ("etc/zot", "etc/ssh", "etc/containers/systemd", "var/lib/exchange-parent", "usr/local/libexec"):
+    for directory in ("etc/zot", "etc/ssh", "etc/containers/systemd", "var/lib/exchange-parent", "usr/local/libexec", "usr/bin"):
         (target / directory).mkdir(parents=True, exist_ok=True)
+    podman = target / "usr/bin/podman"
+    podman.write_text("#!/bin/sh\nexit 99\n")
+    podman.chmod(0o755)
     helper = target / "usr/local/libexec/platform-pki-host-local-lifecycle"
     shutil.copy(repo_root / "roles/pki_host_local_certificate/files/platform-pki-host-local-lifecycle", helper)
     helper.chmod(0o755)
@@ -210,8 +237,10 @@ class ActionModule(ActionBase):
 
     def run(action="stage", *, service="dormant", overrides=None, client_overrides=None,
             groups=None, limit=None, pki=False,
-            status=("request-pending", "await-response"), check=False):
-        (root / "scenario.json").write_text(json.dumps(dict(service=service, status=status)))
+            status=("request-pending", "await-response"), check=False, image_exists_rc=0,
+            direct_activation=False):
+        (root / "scenario.json").write_text(json.dumps(dict(
+            service=service, status=status, image_exists_rc=image_exists_rc)))
         host_values = {**values, **(overrides or {})}
         client_values = {
             "registry_ca_trust_source": str(source / "ca.crt"),
@@ -238,13 +267,24 @@ class ActionModule(ActionBase):
             "client-a,client-b" if action == "clients" else
             "registry-a,client-a,client-b" if action == "smoke" else "registry-a")
         play = "registry-pki-preflight.yml" if pki else "registry-operation-preflight.yml"
+        if direct_activation:
+            play = "registry-pki-activate.yml"
+            (project / "roles/pki_host_local_certificate/tasks/response_activate.yml").write_text(
+                yaml.safe_dump([{"ansible.builtin.import_tasks": "response_preflight.yml"},
+                                {"name": "Response consumption boundary reached",
+                                 "ansible.builtin.debug": {"msg": "Readiness admitted response consumption"}}]))
         extra = ({"registry_pki_preflight_action": action} if pki and action != "request"
                  else {} if pki else {"registry_operation_action": action})
+        if direct_activation:
+            extra = {}
         before = {str(p.relative_to(target)): p.read_bytes() for p in target.rglob("*") if p.is_file()}
         result = namespace_root_runner.run([
             "ansible-playbook", "-i", inv, plays / play, "--limit", selected,
             "--extra-vars", json.dumps(extra), *(["--check"] if check else []),
-        ], timeout=90, environment={"ANSIBLE_ACTION_PLUGINS": str(storage_plugins) + os.pathsep + str(repo_root / "plugins/action")})
+        ], timeout=90, environment={
+            "ANSIBLE_ACTION_PLUGINS": str(storage_plugins) + os.pathsep + str(repo_root / "plugins/action"),
+            "ANSIBLE_ROLES_PATH": str(project / "roles"),
+        })
         assert {str(p.relative_to(target)): p.read_bytes() for p in target.rglob("*") if p.is_file()} == before
         assert "changed=0" in result.stdout, result.diagnostics()
         return result
@@ -285,7 +325,7 @@ def test_general_preflight_rejects_active_before_mutation(preflight, action):
     assert "requires inactive Zot" in result.stdout
 
 
-@pytest.mark.parametrize("action", ["storage", "stage"])
+@pytest.mark.parametrize("action", ["storage", "stage", "stopped-repair"])
 def test_general_preflight_rejects_storage_unrelated_to_default_zot_data(preflight, action):
     run, _, _, root = preflight
     result = run(action, overrides={
@@ -495,9 +535,137 @@ class ActionModule(ActionBase):
     assert log.read_text().splitlines() == ["target-recover", "target-status"]
 
 
+def test_activation_start_empty_stdout_preserves_native_failure(repo_root, isolated_test_dir, command_runner):
+    root = isolated_test_dir
+    helper = root / "failed-start"
+    helper.write_text("#!/usr/bin/env python3\nimport sys\n"
+                      "assert sys.argv[1] == 'target-activate-start'\n"
+                      "sys.stderr.write('native activation start refused: synthetic service failure\\n')\n"
+                      "sys.exit(7)\n")
+    helper.chmod(0o755)
+    tasks = yaml.safe_load((repo_root / "roles/pki_host_local_certificate/tasks/response_activate.yml").read_text())
+    start = next(task for task in tasks if task["name"] == "Start and locally validate target-local certificate activation")
+    play = root / "failed-start.yml"
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {
+            PKI + "lifecycle_helper_path": str(helper),
+            PKI + "lifecycle_common_argv": [], PKI + "lifecycle_config_argv": [],
+            PKI + "lifecycle_candidate_argv": [], PKI + "service_adapter": "zot-v1",
+            PKI + "endpoint": "https://registry.example.invalid/v2/",
+            PKI + "reviewed_ca_target_path": "/synthetic/ca.crt",
+            PKI + "reviewed_ca_mode": "0644", PKI + "rollback_seconds": 0,
+            PKI + "post_download_status_result": {"stdout": json.dumps({"status": "response-ready"})},
+        },
+        "tasks": [start, {"ansible.builtin.debug": {"msg": "Unexpected activation continuation"}}],
+    }], sort_keys=False))
+    result = command_runner.run(["ansible-playbook", "-i", "localhost,", play])
+    result.assert_failure()
+    assert "native activation start refused: synthetic service failure" in result.stdout
+    assert "rc: 7" in result.stdout
+    assert "changed=0" in result.stdout
+    assert "Unexpected activation continuation" not in result.stdout
+    assert "from_json" not in result.stdout + result.stderr
+    assert "changed_when" not in result.stdout + result.stderr
+
+
 def test_pki_preflight_requires_literal_hostname(preflight):
     run, *_ = preflight
     run("request", pki=True, limit="registry").assert_failure()
+
+
+@pytest.mark.parametrize("action", ["request", "activate"])
+@pytest.mark.parametrize("image_exists_rc", [0, 1, 125])
+def test_pki_readiness_requires_present_image_without_preparation(preflight, action, image_exists_rc):
+    run, _, _, root = preflight
+    result = run(action, pki=True, image_exists_rc=image_exists_rc)
+    if image_exists_rc == 0:
+        result.assert_success()
+    else:
+        result.assert_failure()
+    calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+    image_calls = [call for call in calls if '/usr/bin/podman' in call]
+    assert [call[4:6] for call in image_calls] == (
+        [['image', 'exists'], ['image', 'inspect']] if image_exists_rc == 0 else [['image', 'exists']])
+
+
+@pytest.mark.parametrize("action", ["request", "activate"])
+def test_pki_preflight_preserves_existing_native_check_rejection(preflight, action):
+    run, _, _, root = preflight
+    result = run(action, pki=True, check=True)
+    result.assert_failure()
+    assert "not ansible_check_mode" in result.stdout
+    assert not (root / "calls").exists()
+
+
+@pytest.mark.parametrize("case", ["ready", "missing-image", "terminal", "missing-helper", "scope"])
+def test_direct_activation_readiness_precedes_response_consumption(preflight, case):
+    run, target, _, root = preflight
+    if case == "missing-helper":
+        (target / "usr/local/libexec/platform-pki-host-local-lifecycle").unlink()
+    result = run("activate", pki=True, direct_activation=True,
+                 image_exists_rc=1 if case == "missing-image" else 0,
+                 status=("rolled-back", "none") if case == "terminal" else ("request-pending", "await-response"),
+                 limit="registry" if case == "scope" else None)
+    if case == "ready":
+        result.assert_success()
+        assert "Readiness admitted response consumption" in result.stdout
+    else:
+        result.assert_failure()
+        assert "Readiness admitted response consumption" not in result.stdout
+    calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()] if (root / "calls").exists() else []
+    if case in {"terminal", "missing-helper", "scope"}:
+        assert all('/usr/bin/podman' not in call for call in calls)
+
+
+def test_stopped_repair_common_preflight_defers_lifecycle_to_repair_guard(preflight):
+    run, target, _, root = preflight
+    play = root / "project/playbooks/registry-operation-preflight.yml"
+    plays = yaml.safe_load(play.read_text())
+    plays.append({
+        "name": "Verify storage bindings persist into the repair play",
+        "hosts": "registry", "gather_facts": False,
+        "tasks": [{"ansible.builtin.assert": {"that": [
+            "registry_data_storage_volumes == storage_volumes",
+            "registry_data_storage_initialize is boolean",
+            "not registry_data_storage_initialize",
+            "zot_registry_data_dir == '/var/lib/zot/data'",
+        ]}}],
+    })
+    play.write_text(yaml.safe_dump(plays, sort_keys=False))
+    (target / "var/lib/registry-pki").mkdir(mode=0o700)
+    run("stopped-repair", service="failed", check=True).assert_success()
+    assert not (root / "calls").exists()
+
+
+@pytest.mark.parametrize("transport,operation", [("gitlab", "issue"), (None, "issue"), ("gitlab", "renew")])
+def test_direct_activation_preserves_existing_gitlab_route(preflight, transport, operation):
+    run, _, _, root = preflight
+    overrides = {
+        PKI + "operation": operation,
+        PKI + "gitlab_project_record_source": "/synthetic/project-record",
+        PKI + "gitlab_ca_source": "/synthetic/gitlab-ca.pem",
+        PKI + "platform_pki_source": "/synthetic/platform-pki",
+        PKI + "platform_pki_sha256": "b" * 64,
+    }
+    if operation == "renew":
+        overrides[PKI + "current_cert_sha256"] = "derived"
+    if transport is None:
+        # A missing declaration must continue to select the existing role default.
+        host_values = yaml.safe_load((root / "render.yml").read_text())[0]["vars"]
+        host_values = {key: value for key, value in host_values.items() if key.startswith(PKI)}
+        host_values.pop(PKI + "transport")
+        groups = {"registry": {"hosts": {"registry-a": {**host_values, **overrides}}}}
+    else:
+        overrides[PKI + "transport"] = transport
+        groups = None
+    result = run("activate", pki=True, direct_activation=True, overrides=overrides,
+                 groups=groups, limit="registry", image_exists_rc=1)
+    result.assert_success()
+    assert "Readiness admitted response consumption" in result.stdout
+    calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+    assert all('/usr/bin/podman' not in call for call in calls)
+    assert [call[1] for call in calls if call[0].endswith('platform-pki-host-local-lifecycle')] == ['target-status']
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -576,8 +744,9 @@ def test_activation_preflight_does_not_consume_request_ttl(preflight):
     ).assert_success()
 
 
+@pytest.mark.parametrize("operation", ["registry-stage-apply", "registry-stopped-repair-plan", "registry-stopped-repair"])
 def test_real_stage_launcher_stops_before_zot_writes_on_unmounted_bound_volume(
-    preflight, repo_root, namespace_root_runner,
+    preflight, repo_root, namespace_root_runner, operation,
 ):
     run, target, _, root = preflight
     mount = target / "registry-volume"
@@ -615,7 +784,7 @@ def test_real_stage_launcher_stops_before_zot_writes_on_unmounted_bound_volume(
     controller.write_text("{}")
     controller.chmod(0o600)
     result = namespace_root_runner.run([
-        scripts / "platform-config-operation", "registry-stage-apply",
+        scripts / "platform-config-operation", operation,
         "--inventory", root / "inventory.yml", "--controller-vars", controller,
     ], timeout=60, environment={"ANSIBLE_ROLES_PATH": str(project / "roles")})
     result.assert_failure()

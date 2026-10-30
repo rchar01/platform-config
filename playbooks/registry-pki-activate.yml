@@ -3,7 +3,30 @@
   hosts: registry
   become: true
   gather_facts: false
+  any_errors_fatal: true
+  strategy: linear
   tasks:
+    - name: Admit initial filesystem registry activation before response consumption
+      when:
+        - pki_host_local_certificate_transport | default('gitlab') == 'filesystem'
+        - pki_host_local_certificate_operation | default('') == 'issue'
+      block:
+        - name: Require the literal singleton registry activation scope
+          ansible.builtin.assert:
+            that:
+              - groups.get('registry', []) | length == 1
+              - ansible_play_hosts_all == groups.get('registry', [])
+              - ansible_limit | default('') == inventory_hostname
+            fail_msg: Registry activation requires the literal registry hostname.
+
+        - name: Resolve registry defaults separately from inventory
+          ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/registry_defaults.yml
+
+        - name: Validate read-only registry activation readiness before response consumption
+          ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/registry_pki_preflight.yml
+          vars:
+            registry_pki_preflight_action: activate
+
     - name: Run structurally fixed target-local response activation
       ansible.builtin.include_role:
         name: pki_host_local_certificate

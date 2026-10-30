@@ -108,6 +108,12 @@ Old or ambiguous lifecycle state is rejected. Preserve it for review; reset or
 recreate the target only under separate authorization before beginning this
 workflow.
 
+The fixed CI [stopped image-source repair](registry-operations.md#stopped-image-source-repair)
+is a narrow exception for an authenticated initial Zot 2.1.17 `not-activated`
+failure with exact stopped artifacts and empty mounted data. It retains evidence,
+uses existing recovery and requires a fresh issuance afterward; it is not a reset
+or same-request retry route.
+
 An expired pending request is preserved and reported as `status=request-expired`,
 `request_id=none`, and `required_action=reset-required`. No route exposes its
 coordinates or removes it.

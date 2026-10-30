@@ -53,6 +53,7 @@ arguments.
 | `registry-clients-plan` | `registry-clients-apply` | All declared clients: guarded common host aliases, applied NSS verification, existing client tools and CA trust, with zero-change post-check. |
 | `registry-pki-request-plan` | `registry-pki-request` | Registry only: read-only readiness, then existing target-local request/export route. |
 | `registry-pki-activate-plan` | `registry-pki-activate` | Registry only: read-only authenticated lifecycle readiness, then existing response import/activation route. |
+| `registry-stopped-repair-plan` | `registry-stopped-repair` | Registry only: finalize a failed initial activation and correct the stopped Zot 2.1.17 image source; real zero-change replay and post-check. |
 | `registry-smoke-plan` | `registry-smoke` | Registry and all clients: input/trust plan, then existing API/UI/OCI/Podman/Helm smoke and zero-change registry/client post-check. |
 
 Every phase requires complete successful evidence before the next command. A zero
@@ -66,6 +67,13 @@ preparation routes, not active-registry maintenance. Staging installs the native
 PKI helper and its Python cryptography dependency while leaving Zot dormant.
 Inventory defaults are resolved separately so explicit values retain precedence.
 
+Staging prepares the rootful `zot_registry_image` before writing the Quadlet.
+Use a reviewed digest reference at a reachable registry in private inventory.
+Normal preparation pulls a missing image with strict TLS and inspects its local
+identity; check mode predicts the pull without downloading. Request and activation
+readiness require the selected image already present and inspected, including
+check-mode observations. They never pull an image to satisfy that prerequisite.
+
 Request/activation plans do not invoke certificate mutation in Ansible check
 mode. Request readiness verifies staged bytes, signing tools/key metadata,
 protected source pins and exchange parents; existing pending requests still go
@@ -78,6 +86,40 @@ restoring safety is not proof of successful activation. Terminal failed states
 fail preflight, and the action still requires final `complete/none`. Actionable
 activation checks the reviewed CA source before response import. The existing
 helper owns validation and rollback.
+
+### Stopped Image-Source Repair
+
+Select `registry-stopped-repair` only for a failed **initial** Zot 2.1.17
+activation. Its automatic plan is read-only; the separately approved action:
+
+1. Authenticates the retained `not-activated` candidate, exact helper/trust/CA and
+   dormant configuration, masked/inactive service, empty mounted data and absence
+   of retained containers on the dedicated registry host. Journal-only status is
+   insufficient: the probe also runs the exact protected helper's read-only
+   candidate validators under its shared lifecycle lock.
+2. Pulls and inspects the inventory-selected rootful image with strict TLS.
+3. Uses the existing `target-recover` helper if required to finalize failure,
+   retaining the signed request, installed certificate and terminal history.
+4. Replaces only the image-source difference in the exact staged Quadlet, reloads
+   systemd while keeping Zot masked, then verifies the stopped successor state.
+5. Requires a real zero-change second action and a zero-change read-only post-check.
+
+The admitted predecessor is the current template using
+`ghcr.io/project-zot/zot:v2.1.17`; the successor is the same template using an
+explicit registry's `/project-zot/zot@sha256:48b0c11c8c61a07246e047f22e02aad615816683fd8d8073b2862fb7ed0a3cc0`.
+This is a source correction of the same runtime, not an image upgrade or a
+general configuration repair. Both exact predecessor and successor are admitted
+so an interrupted action can be reviewed and resumed. Unknown/partial artifacts,
+another pending request, active/rollback state, unrelated configuration drift,
+nonempty data and failed observations are rejected without cleanup.
+
+After successful repair, select **`registry-pki-request`**, approve/sign the new
+request offline, transfer its response, then select `registry-pki-activate` and
+`registry-smoke`. The failed request remains terminal and cannot be retried. The
+repair route stops being eligible once a new request exists. Do not rerun pristine
+staging over retained PKI state. Exclude concurrent lifecycle, container, storage
+and out-of-band configuration changes throughout repair; the CI writer lock does
+not coordinate those activities. Image inspection is not runtime/TLS qualification.
 
 ### Client Enrollment
 
@@ -113,7 +155,7 @@ registry/client tool-and-trust post-checks as separate acceptance gates.
 
 ## GitLab Deployment Sequence
 
-The `platform-ci` `registry-operations` component uses seven closed selectors and
+The `platform-ci` `registry-operations` component uses eight closed selectors and
 two visible jobs: automatic plan and dependent blocking manual action. It stages
 only selected SSH identities and the public files needed by the selected phase, fetches
 an immutable config revision, and invokes the fixed routes. See that component's
@@ -125,6 +167,8 @@ canonical HTTPS registry origin and strict certificate validation on every host.
 Both PKI phases additionally need the four reviewed
 signer/policy trust sources. Request planning and execution share the same
 read-only filesystem path checks; execution repeats them before writing.
+Stopped repair uses those same four public trust sources and validation CA; it
+does not copy htpasswd or consume certificate transfer payloads.
 
 Authenticated stage/smoke jobs may supply the component's fixed protected htpasswd
 File, and smoke jobs its password File. Private inventory selects authentication,
@@ -167,3 +211,20 @@ The filesystem lane is issue-only. Active certificate renewal, registry credenti
 rotation, image publication, RKE2 worker pulls and production
 qualification need their own reviewed procedures. Offline tests do not establish
 the fresh VM, GitLab permissions, transfer access or live service acceptance.
+
+## Offline Verification
+
+Run the image and stopped-repair regressions in the isolated test container:
+
+```bash
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 900s \
+  python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_zot_registry_image.py tests/python/test_registry_stopped_repair.py
+```
+
+The repair fixture uses real signed requests/responses, the unchanged lifecycle
+helper, native recovery and fresh request generation. It exercises the shipped
+Ansible checks, template publication and zero-change replay, including rejection
+of corrupt journal-only candidates before image preparation. Systemd, Podman and
+mount observations are doubles and canonical paths are relocated; these tests do
+not establish target image downloads, startup, TLS acceptance or live GitLab behavior.

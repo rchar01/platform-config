@@ -56,6 +56,20 @@
   CI's optional fixed htpasswd/smoke-password Files do not select authentication;
   private inventory owns policy and exact-byte password lookups. Keep active
   configuration-drift refusal and temporary client-authentication cleanup.
+
+- Registry staging prepares and inspects the rootful image with strict TLS;
+  request/activation readiness only inspects an already-present image. The fixed
+  `registry-stopped-repair-plan/registry-stopped-repair` pair admits only an
+  authenticated initial `not-activated` candidate, exact stopped config/helper/
+  trust/CA, empty mounted data and no retained containers. Correct only the exact
+  Zot 2.1.17 public-tag template to its reviewed digest at an explicit registry.
+  Reuse existing recovery, preserve all signed/history/version evidence and frozen
+  helper bytes, reload while masked, and require real zero-change replay/post-check.
+  Journal-only status is not candidate authentication: use the protected exact
+  helper's read-only validators under its shared lock before image preparation.
+  No activation, same-request retry, generic repair or state deletion. A fresh
+  request/signing cycle follows; exclude concurrent lifecycle/out-of-band work.
+  See [Stopped Repair](docs/registry-operations.md#stopped-image-source-repair).
 - `registry-clients.yml` admits the complete nonempty client group, disjoint from
   registry hosts, under linear fatal-error execution before any alias/tool/CA write.
   Reuse only common's alias preflight/apply/verify task entries, including shared

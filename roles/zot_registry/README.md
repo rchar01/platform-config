@@ -38,6 +38,41 @@ policy. See [Registry Operations](../../docs/registry-operations.md).
 
 When `zot_registry_firewalld_manage` is true and firewalld is installed but stopped, the role manages permanent rules offline. The focused registry playbook installs the standard firewalld tooling and Python bindings before this role runs.
 
+## Image Preparation And Readiness
+
+`tasks/image.yml` is a reusable task-only entry, without service actions. Include
+the task file directly with `ansible.builtin.include_tasks` to avoid the role's
+meta dependencies, supplying the resolved `zot_registry_image` and preinstalled
+Podman/Python/timeout. It uses `ansible_system` and `ansible_architecture` when
+available, otherwise a bounded read-only `uname -s -m` observation (no full fact
+gathering). Linux `x86_64`, `aarch64`, `ppc64le`,
+and `s390x` map to their OCI architectures; other platforms fail closed.
+
+`registry_zot_image_require_ready` is a strict boolean, defaulting to `false`
+when omitted. Ordinary check mode predicts a missing image without pulling;
+if Podman itself is absent, preparation check mode likewise predicts image
+preparation without invoking Podman. Normal execution and readiness-only callers
+require Podman to be installed. An existing binary must be a root-owned regular
+executable, without symlinks, special mode bits or group/other write access;
+unsafe metadata and command failures are never treated as absence. Apply pulls
+only an absent exact reference into rootful Podman with explicit
+strict TLS and the host platform. With `true`, both modes require the image to
+be preloaded and verified, and never pull. Existing images are always inspected,
+including check mode and replay. `zot_registry_image_ready` becomes true only
+after successful inspection; a missing-image check prediction leaves it false.
+
+`zot_registry_image` must be a fully qualified explicit tag or lowercase SHA-256
+digest reference. The public default remains `ghcr.io/project-zot/zot:v2.1.17`;
+reviewed private mirror selections should use an explicit `@sha256:` digest.
+Native inspection requires a single image, a full 64-hex image ID, Linux and the
+host architecture, and the exact reference in `RepoTags` or `RepoDigests`.
+An OCI index digest may appear in `RepoDigests` while `.Digest` identifies its
+platform manifest. Tags retain compatibility but do not provide immutable pins.
+Commands have fixed time bounds; unexpected existence/inspection/pull failures
+stop execution. Ordinary convergence runs this entry after custody and active
+configuration-drift guards, before configuration/Quadlet/service writes.
+Preloading and metadata checks do not qualify live registry access or activation.
+
 Example:
 
 ```yaml

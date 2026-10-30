@@ -102,11 +102,24 @@ def test_playbooks_dispatch_only_target_local_role_routes(
     assert play["hosts"] == "registry"
     assert play["become"] is True
     assert play["gather_facts"] is False
-    assert len(play["tasks"]) == 1
-    assert play["tasks"][0]["ansible.builtin.include_role"] == {
+    assert len(play["tasks"]) == (2 if tasks_from == "response_activate" else 1)
+    assert play["tasks"][-1]["ansible.builtin.include_role"] == {
         "name": "pki_host_local_certificate",
         "tasks_from": tasks_from,
     }
+    if tasks_from == "response_activate":
+        assert play["any_errors_fatal"] is True
+        assert play["strategy"] == "linear"
+        admission = play["tasks"][0]
+        assert admission["when"] == [
+            "pki_host_local_certificate_transport | default('gitlab') == 'filesystem'",
+            "pki_host_local_certificate_operation | default('') == 'issue'",
+        ]
+        guards = admission["block"]
+        assert "ansible_limit | default('') == inventory_hostname" in guards[0]["ansible.builtin.assert"]["that"]
+        assert guards[1]["ansible.builtin.include_tasks"].endswith("/registry_defaults.yml")
+        assert guards[2]["ansible.builtin.include_tasks"].endswith("/registry_pki_preflight.yml")
+        assert guards[2]["vars"] == {"registry_pki_preflight_action": "activate"}
 
 
 def test_target_local_task_chains_use_facades_and_recover_before_download(

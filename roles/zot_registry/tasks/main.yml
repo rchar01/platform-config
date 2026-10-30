@@ -78,6 +78,9 @@
       zot_registry_allow_insecure_anonymous_access=true only for isolated
       development environments.
 
+- name: Prepare and verify the exact Zot image
+  ansible.builtin.import_tasks: image.yml
+
 - name: Ensure Zot directories exist
   ansible.builtin.file:
     path: "{{ item.path }}"

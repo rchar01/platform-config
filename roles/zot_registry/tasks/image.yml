@@ -1,0 +1,218 @@
+---
+- name: Validate Zot image preparation inputs
+  ansible.builtin.assert:
+    that:
+      - registry_zot_image_require_ready | default(false) is boolean
+      - zot_registry_image is string
+      - zot_registry_image | length <= 512
+      - >-
+        zot_registry_image is match(
+          '\A(?:localhost|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?::[1-9][0-9]{0,4})?/'
+          ~ '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*'
+          ~ '(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})\Z')
+      - >-
+        ':' not in zot_registry_image.split('/')[0]
+        or (zot_registry_image.split('/')[0].split(':')[-1] | int) <= 65535
+    fail_msg: >-
+      Zot requires an explicit fully qualified tagged or sha256 image reference,
+      and a boolean registry_zot_image_require_ready.
+
+- name: Observe Zot host platform when facts are unavailable
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/timeout
+      - --kill-after=5s
+      - 10s
+      - /usr/bin/uname
+      - -s
+      - -m
+  register: zot_registry_image_uname
+  changed_when: false
+  check_mode: false
+  when: ansible_system is not defined or ansible_architecture is not defined
+
+- name: Validate native Zot host platform observation
+  ansible.builtin.assert:
+    that:
+      - zot_registry_image_uname.stdout is match('\ALinux (x86_64|aarch64|ppc64le|s390x)\Z')
+  when: ansible_system is not defined or ansible_architecture is not defined
+
+- name: Resolve Zot host platform
+  ansible.builtin.set_fact:
+    zot_registry_image_host_system: "{{ ansible_system | default(zot_registry_image_uname.stdout.split()[0]) }}"
+    zot_registry_image_host_architecture: "{{ ansible_architecture | default(zot_registry_image_uname.stdout.split()[1]) }}"
+
+- name: Require a supported Linux Zot host
+  ansible.builtin.assert:
+    that:
+      - zot_registry_image_host_system == 'Linux'
+      - zot_registry_image_host_architecture in ['x86_64', 'aarch64', 'ppc64le', 's390x']
+
+- name: Initialize Zot image readiness
+  ansible.builtin.set_fact:
+    zot_registry_image_ready: false
+    zot_registry_image_platform_architecture: >-
+      {{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'ppc64le': 'ppc64le', 's390x': 's390x'}[zot_registry_image_host_architecture] }}
+
+- name: Inspect Zot Podman executable
+  ansible.builtin.stat:
+    path: /usr/bin/podman
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  become: true
+  become_user: root
+  register: zot_registry_image_podman
+
+- name: Validate existing Zot Podman executable
+  ansible.builtin.assert:
+    that:
+      - zot_registry_image_podman.stat.isreg
+      - not zot_registry_image_podman.stat.islnk
+      - zot_registry_image_podman.stat.uid == 0
+      - zot_registry_image_podman.stat.gid == 0
+      - zot_registry_image_podman.stat.executable
+      - zot_registry_image_podman.stat.mode is match('\A0[1357][0145][0145]\Z')
+    fail_msg: Unsafe Zot Podman executable; refusing image preparation or readiness.
+  when: zot_registry_image_podman.stat.exists
+
+- name: Require Podman except for fresh preparation check predictions
+  ansible.builtin.assert:
+    that:
+      - >-
+        zot_registry_image_podman.stat.exists
+        or (ansible_check_mode and not (registry_zot_image_require_ready | default(false)))
+    fail_msg: Podman is required for normal image preparation and readiness-only callers.
+
+- name: Check exact rootful Zot image availability
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/timeout
+      - --kill-after=5s
+      - 30s
+      - /usr/bin/podman
+      - image
+      - exists
+      - "{{ zot_registry_image }}"
+  become: true
+  become_user: root
+  register: zot_registry_image_exists
+  changed_when: false
+  failed_when: zot_registry_image_exists.rc not in [0, 1]
+  check_mode: false
+  when: zot_registry_image_podman.stat.exists
+
+- name: Require preloaded Zot image for readiness-only callers
+  ansible.builtin.assert:
+    that:
+      - zot_registry_image_exists.rc == 0
+    fail_msg: Zot image is absent; readiness-only callers cannot pull it.
+  when: registry_zot_image_require_ready | default(false)
+
+- name: Predict missing Zot image preparation
+  ansible.builtin.debug:
+    msg: Podman must be available and the exact Zot image pulled and inspected during apply.
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - not zot_registry_image_podman.stat.exists or zot_registry_image_exists.rc == 1
+
+- name: Pull exact rootful Zot image with strict TLS
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/timeout
+      - --kill-after=10s
+      - 300s
+      - /usr/bin/podman
+      - pull
+      - --tls-verify=true
+      - --platform
+      - "linux/{{ zot_registry_image_platform_architecture }}"
+      - "{{ zot_registry_image }}"
+  become: true
+  become_user: root
+  register: zot_registry_image_pull
+  changed_when: true
+  when:
+    - zot_registry_image_podman.stat.exists
+    - not ansible_check_mode
+    - not (registry_zot_image_require_ready | default(false))
+    - zot_registry_image_exists.rc == 1
+
+- name: Inspect and authenticate available Zot image metadata
+  when:
+    - zot_registry_image_podman.stat.exists
+    - zot_registry_image_exists.rc == 0 or not ansible_check_mode
+  block:
+    - name: Inspect exact rootful Zot image
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/timeout
+          - --kill-after=5s
+          - 30s
+          - /usr/bin/podman
+          - image
+          - inspect
+          - "{{ zot_registry_image }}"
+      become: true
+      become_user: root
+      register: zot_registry_image_inspect
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Validate native Zot image identity and platform
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/timeout
+          - --kill-after=5s
+          - 30s
+          - /usr/bin/python3
+          - -c
+          - |
+            import json
+            import re
+            import sys
+
+            def validate():
+                raw = sys.stdin.read(4 * 1024 * 1024 + 1)
+                if len(raw) > 4 * 1024 * 1024:
+                    raise ValueError()
+                data = json.loads(raw)
+                if not isinstance(data, list) or len(data) != 1:
+                    raise ValueError()
+                image = data[0]
+                if not isinstance(image, dict):
+                    raise ValueError()
+                identity = image.get('Id')
+                if not isinstance(identity, str) or not re.fullmatch(r'(?:sha256:)?[0-9a-f]{64}', identity):
+                    raise ValueError()
+                if image.get('Os') != 'linux' or image.get('Architecture') != sys.argv[2]:
+                    raise ValueError()
+                for key in ('RepoTags', 'RepoDigests'):
+                    values = image.get(key)
+                    if values is not None and (
+                        not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+                    ):
+                        raise ValueError()
+                # An index digest can differ from the platform-specific Digest.
+                key = 'RepoDigests' if '@sha256:' in sys.argv[1] else 'RepoTags'
+                if sys.argv[1] not in (image.get(key) or []):
+                    raise ValueError()
+
+            try:
+                validate()
+            except (ValueError, TypeError, KeyError):
+                sys.exit('Zot image metadata does not match the exact reference and Linux host platform')
+          - "{{ zot_registry_image }}"
+          - "{{ zot_registry_image_platform_architecture }}"
+        stdin: "{{ zot_registry_image_inspect.stdout }}"
+        stdin_add_newline: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Record verified Zot image readiness
+      ansible.builtin.set_fact:
+        zot_registry_image_ready: true

@@ -135,6 +135,11 @@
     - registry_pki_preflight_action | default('request') == 'activate'
     - (pki_host_local_certificate_initial_status_result.stdout | from_json).status == 'recovery-required'
 
+- name: Require the prepared Zot image before request or activation
+  ansible.builtin.include_tasks: ../../zot_registry/tasks/image.yml
+  vars:
+    registry_zot_image_require_ready: true
+
 - name: Validate reviewed CA before actionable registry activation
   platform_pki_reviewed_ca:
     source: "{{ pki_host_local_certificate_reviewed_ca_source }}"

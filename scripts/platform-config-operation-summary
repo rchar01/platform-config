@@ -108,6 +108,13 @@ OPERATIONS = {
         "inventory", "connectivity", "registry-preflight", "registry-stage-check",
         "registry-stage-apply", "registry-stage-post-check",
     ),
+    "registry-stopped-repair-plan": (
+        "inventory", "connectivity", "registry-preflight", "registry-stopped-repair-check",
+    ),
+    "registry-stopped-repair": (
+        "inventory", "connectivity", "registry-preflight", "registry-stopped-repair-check",
+        "registry-stopped-repair", "registry-stopped-repair-idempotence", "registry-stopped-repair-post-check",
+    ),
     "registry-clients-plan": ("inventory", "connectivity", "registry-preflight", "registry-clients-check"),
     "registry-clients-apply": (
         "inventory", "connectivity", "registry-preflight", "registry-clients-check",
@@ -318,6 +325,8 @@ UNCHANGED_PHASES = frozenset(
         "registry-bootstrap-post-check",
         "registry-base-os-post-check",
         "registry-stage-post-check",
+        "registry-stopped-repair-idempotence",
+        "registry-stopped-repair-post-check",
         "registry-clients-post-check",
         "registry-smoke-post-check",
         "failover-plan",
