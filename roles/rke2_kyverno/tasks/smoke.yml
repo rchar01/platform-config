@@ -1,0 +1,12 @@
+---
+- name: Validate Kyverno smoke inputs
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Require enabled Kyverno for smoke
+  ansible.builtin.assert:
+    that: rke2_kyverno_enabled
+    fail_msg: "Kyverno smoke requires rke2_kyverno_enabled: true in inventory."
+
+- name: Inspect Kyverno from the bootstrap server
+  ansible.builtin.include_tasks: verify.yml
+  when: inventory_hostname == groups['rke2_servers'][0]

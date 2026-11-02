@@ -1,0 +1,114 @@
+---
+- name: Inspect the existing RKE2 manifest directory
+  ansible.builtin.stat:
+    path: "{{ rke2_kyverno_manifest_dir }}"
+    follow: false
+  register: _rke2_kyverno_directory
+
+- name: Require a protected RKE2 manifest directory
+  ansible.builtin.assert:
+    that:
+      - _rke2_kyverno_directory.stat.isdir | default(false)
+      - not (_rke2_kyverno_directory.stat.islnk | default(false))
+      - _rke2_kyverno_directory.stat.uid == 0
+      - _rke2_kyverno_directory.stat.mode in ['0700', '0750', '0755']
+
+- name: Require an active RKE2 server
+  ansible.builtin.command:
+    argv: [systemctl, is-active, rke2-server.service]
+  register: _rke2_kyverno_service
+  changed_when: false
+  check_mode: false
+  failed_when: _rke2_kyverno_service.rc != 0 or _rke2_kyverno_service.stdout != 'active'
+
+- name: Read the Kubernetes server version
+  ansible.builtin.command:
+    argv: "{{ _rke2_kyverno_kubectl + ['get', '--raw=/version'] }}"
+  register: _rke2_kyverno_server_version
+  changed_when: false
+  check_mode: false
+
+- name: Require a supported Kubernetes minor version
+  vars:
+    _version: "{{ _rke2_kyverno_server_version.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - _version.major == '1'
+      - _version.minor in ['33', '34', '35']
+    fail_msg: "This Kyverno 1.19 installation supports Kubernetes 1.33–1.35."
+
+- name: Inspect the Kyverno source manifest
+  ansible.builtin.stat:
+    path: "{{ rke2_kyverno_manifest_dir }}/kyverno.yaml"
+    follow: false
+    get_checksum: false
+  register: _rke2_kyverno_source_stat
+
+- name: Require a protected regular Kyverno source when present
+  ansible.builtin.assert:
+    that:
+      - _rke2_kyverno_source_stat.stat.isreg | default(false)
+      - not (_rke2_kyverno_source_stat.stat.islnk | default(false))
+      - _rke2_kyverno_source_stat.stat.uid == 0
+      - _rke2_kyverno_source_stat.stat.nlink == 1
+      - _rke2_kyverno_source_stat.stat.mode in ['0600', '0640', '0644']
+      - _rke2_kyverno_source_stat.stat.size > 0
+      - _rke2_kyverno_source_stat.stat.size <= 1048576
+  when: _rke2_kyverno_source_stat.stat.exists
+
+- name: Read the existing Kyverno source
+  ansible.builtin.slurp:
+    src: "{{ rke2_kyverno_manifest_dir }}/kyverno.yaml"
+  register: _rke2_kyverno_source
+  when: _rke2_kyverno_source_stat.stat.exists
+
+- name: Refuse adoption of a foreign Kyverno source
+  vars:
+    _source: "{{ _rke2_kyverno_source.content | b64decode | from_yaml }}"
+  ansible.builtin.assert:
+    that:
+      - _source.apiVersion == 'helm.cattle.io/v1'
+      - _source.kind == 'HelmChart'
+      - _source.metadata.name == 'kyverno'
+      - _source.metadata.namespace == 'kube-system'
+      - _source.metadata.labels['app.kubernetes.io/managed-by'] == 'platform-config'
+      - _source.metadata.annotations['rke2.cattle.io/inject-cluster-config'] == 'false'
+      - _source.spec.chart == 'kyverno'
+      - _source.spec.targetNamespace == 'kyverno'
+    fail_msg: "Existing kyverno.yaml must be this role's owned HelmChart; migration/adoption requires separate review."
+  when: _rke2_kyverno_source_stat.stat.exists
+
+- name: Inspect Kyverno chart and namespace ownership
+  ansible.builtin.command:
+    argv: "{{ _rke2_kyverno_kubectl + item + ['--ignore-not-found', '-o=json'] }}"
+  loop:
+    - [-n, kube-system, get, helmcharts.helm.cattle.io, kyverno]
+    - [-n, kube-system, get, helmchartconfigs.helm.cattle.io, kyverno]
+    - [get, namespace, kyverno]
+  register: _rke2_kyverno_existing
+  changed_when: false
+  check_mode: false
+
+- name: Refuse competing Kyverno installation owners
+  vars:
+    _live: "{{ _rke2_kyverno_existing.results[0].stdout | from_json if _rke2_kyverno_existing.results[0].stdout else {} }}"
+  ansible.builtin.assert:
+    that:
+      - _rke2_kyverno_existing.results[1].stdout == ''
+      - _rke2_kyverno_source_stat.stat.exists or (_live == {} and _rke2_kyverno_existing.results[2].stdout == '')
+      - >-
+        _live == {} or
+        (_live.metadata.labels['app.kubernetes.io/managed-by'] == 'platform-config'
+         and _live.spec == (_rke2_kyverno_source.content | b64decode | from_yaml).spec)
+    fail_msg: >-
+      Fresh Kyverno installation requires an absent kyverno namespace and HelmChart.
+      Existing installations require the owned source and matching live chart.
+      A separate kyverno HelmChartConfig is not supported.
+
+- name: Publish the Kyverno HelmChart
+  ansible.builtin.template:
+    src: kyverno-helmchart.yaml.j2
+    dest: "{{ rke2_kyverno_manifest_dir }}/kyverno.yaml"
+    owner: root
+    group: root
+    mode: "0644"

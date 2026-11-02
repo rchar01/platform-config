@@ -1,0 +1,50 @@
+---
+- name: Validate Kyverno enablement
+  ansible.builtin.assert:
+    that: rke2_kyverno_enabled is boolean
+
+- name: Validate enabled Kyverno configuration
+  ansible.builtin.assert:
+    that:
+      - groups.get('rke2_servers', []) | length > 0
+      - groups['rke2_servers'][0] in ansible_play_hosts_all
+      - rke2_kyverno_chart_repo is string
+      - rke2_kyverno_chart_repo is match('^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~/-]*)?\Z')
+      - rke2_kyverno_chart_version is string
+      - rke2_kyverno_chart_version is match('^3\.9\.[0-9]+\Z')
+      - rke2_kyverno_image_tags is mapping
+      - rke2_kyverno_image_tags.keys() | sort == ['admission', 'background', 'cleanup', 'cli', 'init', 'readiness', 'reports']
+      - rke2_kyverno_admission_replicas is integer
+      - rke2_kyverno_admission_replicas >= 1
+      - rke2_kyverno_wait_seconds is integer
+      - rke2_kyverno_wait_seconds >= 1
+      - rke2_kyverno_wait_seconds <= 3600
+      - rke2_kyverno_manifest_dir is string and rke2_kyverno_manifest_dir.startswith('/')
+      - rke2_kyverno_kubectl is string and rke2_kyverno_kubectl.startswith('/')
+      - rke2_kyverno_kubeconfig is string and rke2_kyverno_kubeconfig.startswith('/')
+    fail_msg: >-
+      Kyverno requires the first inventory rke2_servers host in the play selection,
+      an HTTPS chart repository, a stable 3.9.x chart, complete image pins, positive integer replicas
+      and a wait of 1–3600 seconds. Paths must be absolute.
+  when: rke2_kyverno_enabled
+
+- name: Validate Kyverno image pins
+  ansible.builtin.assert:
+    that:
+      - item.value is string
+      - item.value is match('^v1\.19\.[0-9]+@sha256:[0-9a-f]{64}\Z')
+    fail_msg: "Every Kyverno component and hook needs a stable 1.19.x tag and SHA-256 digest."
+  loop: "{{ rke2_kyverno_image_tags | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: rke2_kyverno_enabled
+
+- name: Resolve Kyverno target commands and desired chart
+  ansible.builtin.set_fact:
+    _rke2_kyverno_kubectl:
+      - "{{ rke2_kyverno_kubectl }}"
+      - --kubeconfig
+      - "{{ rke2_kyverno_kubeconfig }}"
+      - --request-timeout=30s
+    _rke2_kyverno_chart: "{{ lookup('ansible.builtin.template', 'kyverno-helmchart.yaml.j2') | from_yaml }}"
+  when: rke2_kyverno_enabled

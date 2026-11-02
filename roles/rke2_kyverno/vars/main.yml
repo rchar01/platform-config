@@ -1,0 +1,39 @@
+---
+_rke2_kyverno_controllers:
+  - name: admission
+    image: kyverno
+    replicas: "{{ rke2_kyverno_admission_replicas }}"
+  - name: background
+    image: background-controller
+    replicas: 1
+  - name: cleanup
+    image: cleanup-controller
+    replicas: 1
+  - name: reports
+    image: reports-controller
+    replicas: 1
+
+# CRDs rendered by the pinned chart, including its bundled kyverno-api dependency.
+_rke2_kyverno_crds:
+  - cleanuppolicies.kyverno.io
+  - clustercleanuppolicies.kyverno.io
+  - clusterpolicies.kyverno.io
+  - globalcontextentries.kyverno.io
+  - policies.kyverno.io
+  - policyexceptions.kyverno.io
+  - updaterequests.kyverno.io
+  - clusterephemeralreports.reports.kyverno.io
+  - ephemeralreports.reports.kyverno.io
+  - clusterpolicyreports.wgpolicyk8s.io
+  - policyreports.wgpolicyk8s.io
+  - deletingpolicies.policies.kyverno.io
+  - generatingpolicies.policies.kyverno.io
+  - imagevalidatingpolicies.policies.kyverno.io
+  - mutatingpolicies.policies.kyverno.io
+  - validatingpolicies.policies.kyverno.io
+  - namespaceddeletingpolicies.policies.kyverno.io
+  - namespacedgeneratingpolicies.policies.kyverno.io
+  - namespacedimagevalidatingpolicies.policies.kyverno.io
+  - namespacedmutatingpolicies.policies.kyverno.io
+  - namespacedvalidatingpolicies.policies.kyverno.io
+  - policyexceptions.policies.kyverno.io

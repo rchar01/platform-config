@@ -1,0 +1,16 @@
+---
+- name: Validate Kyverno inputs
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Install Kyverno from the bootstrap server
+  ansible.builtin.include_tasks: install.yml
+  when:
+    - rke2_kyverno_enabled
+    - inventory_hostname == groups['rke2_servers'][0]
+
+- name: Verify the installed Kyverno controller
+  ansible.builtin.include_tasks: verify.yml
+  when:
+    - rke2_kyverno_enabled
+    - inventory_hostname == groups['rke2_servers'][0]
+    - not ansible_check_mode

@@ -1,0 +1,9 @@
+---
+- name: Install the Kyverno controller on RKE2
+  hosts: rke2_servers
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  roles:
+    - rke2_kyverno

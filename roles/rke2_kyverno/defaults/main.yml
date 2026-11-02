@@ -1,0 +1,23 @@
+---
+rke2_kyverno_enabled: false
+rke2_kyverno_chart_repo: https://kyverno.github.io/kyverno/
+rke2_kyverno_chart_version: "3.9.2"
+
+# Dev sizing. The other three controllers use one replica each.
+rke2_kyverno_admission_replicas: 1
+rke2_kyverno_wait_seconds: 600
+
+# Upstream multi-platform image indexes, reviewed with chart 3.9.2 / Kyverno 1.19.2.
+# The chart's image helper accepts tag@digest, not a separate digest field.
+rke2_kyverno_image_tags:
+  admission: v1.19.2@sha256:c8c4dd09e720d2cd7fd24ca73ac28e46651001372f988e0cba3f2f612f04b955
+  init: v1.19.2@sha256:27f3cc52e628559b56d08363b85316819802086c9808606914f7805a244148f4
+  background: v1.19.2@sha256:c46e124f21ef8a6bb4b48de57106808b1007edcd5ddd4ff7df5d23b9efa60ce2
+  cleanup: v1.19.2@sha256:d7340aa7c9315080c3dafa7b765d090ced37353e89e5cd7a3f9ac69e8fb532b2
+  reports: v1.19.2@sha256:5fb6d3e738050dbce84f60ecabaede7665fbe0578d07c1e8c912443b035e79c3
+  cli: v1.19.2@sha256:322ec5044d600930cb3af0e56dc33154a2d1d1fba58f4cadad3f47be7e78b11c
+  readiness: v1.19.2@sha256:02600428e7c956e222f4376413525866ed9fec28e6bcb1222774ce6bf5fc904a
+
+rke2_kyverno_manifest_dir: /var/lib/rancher/rke2/server/manifests
+rke2_kyverno_kubectl: /var/lib/rancher/rke2/bin/kubectl
+rke2_kyverno_kubeconfig: /etc/rancher/rke2/rke2.yaml

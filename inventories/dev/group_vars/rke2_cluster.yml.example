@@ -43,6 +43,12 @@ rke2_kube_vip_env:
   lb_port: "6443"
   vip_interface: "{{ rke2_kube_vip_interface }}"
 
+# Optional standalone Kyverno controller; see roles/rke2_kyverno/README.md.
+# Enable only in private inventory, then use playbooks/kyverno.yml separately.
+rke2_kyverno_enabled: false
+rke2_kyverno_chart_version: "3.9.2"
+rke2_kyverno_admission_replicas: 1
+
 # Optional in-cluster Runner. Enabling it requires a pre-created project Runner
 # token and reviewed GitLab CA in the outside-Git configuration tree.
 rke2_gitlab_runner_enabled: false

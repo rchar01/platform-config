@@ -1,0 +1,53 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: kyverno
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/managed-by: platform-config
+  annotations:
+    # Kyverno does not consume RKE2 globals; avoid native spec.set source rewrites.
+    rke2.cattle.io/inject-cluster-config: "false"
+spec:
+  chart: kyverno
+  repo: {{ rke2_kyverno_chart_repo | to_json }}
+  version: {{ rke2_kyverno_chart_version | to_json }}
+  targetNamespace: kyverno
+  createNamespace: true
+  driver: secret
+  failurePolicy: abort
+  backOffLimit: 1
+  timeout: 10m0s
+  valuesContent: |-
+    fullnameOverride: kyverno
+    admissionController:
+      replicas: {{ rke2_kyverno_admission_replicas }}
+      container:
+        image:
+          tag: {{ rke2_kyverno_image_tags.admission | to_json }}
+      initContainer:
+        image:
+          tag: {{ rke2_kyverno_image_tags.init | to_json }}
+    backgroundController:
+      replicas: 1
+      image:
+        tag: {{ rke2_kyverno_image_tags.background | to_json }}
+    cleanupController:
+      replicas: 1
+      image:
+        tag: {{ rke2_kyverno_image_tags.cleanup | to_json }}
+    reportsController:
+      replicas: 1
+      image:
+        tag: {{ rke2_kyverno_image_tags.reports | to_json }}
+    crds:
+      install: true
+      migration:
+        image:
+          tag: {{ rke2_kyverno_image_tags.cli | to_json }}
+    webhooksCleanup:
+      image:
+        tag: {{ rke2_kyverno_image_tags.readiness | to_json }}
+    test:
+      image:
+        tag: {{ rke2_kyverno_image_tags.readiness | to_json }}

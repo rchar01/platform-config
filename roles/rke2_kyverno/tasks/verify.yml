@@ -1,0 +1,127 @@
+---
+- name: Wait for the desired Kyverno HelmChart
+  ansible.builtin.command:
+    argv: "{{ _rke2_kyverno_kubectl + ['-n', 'kube-system', 'get', 'helmcharts.helm.cattle.io', 'kyverno', '-o=json'] }}"
+  register: _rke2_kyverno_live_chart
+  changed_when: false
+  check_mode: false
+  retries: "{{ [1, (rke2_kyverno_wait_seconds / 5) | int] | max }}"
+  delay: 5
+  until:
+    - _rke2_kyverno_live_chart.rc == 0
+    - (_rke2_kyverno_live_chart.stdout | from_json).spec == _rke2_kyverno_chart.spec
+    - (_rke2_kyverno_live_chart.stdout | from_json).metadata.labels['app.kubernetes.io/managed-by'] == 'platform-config'
+
+- name: Require absent overriding Kyverno HelmChartConfig
+  ansible.builtin.command:
+    argv: "{{ _rke2_kyverno_kubectl + ['-n', 'kube-system', 'get', 'helmchartconfigs.helm.cattle.io', 'kyverno', '--ignore-not-found', '-o=json'] }}"
+  register: _rke2_kyverno_live_config
+  changed_when: false
+  check_mode: false
+  failed_when: _rke2_kyverno_live_config.rc != 0 or _rke2_kyverno_live_config.stdout != ''
+
+# helm-controller 0.17.1 hashes each Secret data key followed by its base64 value.
+# Binding the Job to the desired values avoids accepting an earlier completed Job.
+- name: Wait for the matching Kyverno Helm installation Job
+  vars:
+    _job: "{{ _rke2_kyverno_job.stdout | from_json }}"
+    # Native empty values (such as HELM_VERSION) are omitted from API JSON.
+    _env: >-
+      {{ _job.spec.template.spec.containers[0].env
+         | selectattr('name', 'in', ['VERSION', 'REPO', 'TARGET_NAMESPACE', 'FAILURE_POLICY'])
+         | items2dict(key_name='name', value_name='value') }}
+  ansible.builtin.command:
+    argv: "{{ _rke2_kyverno_kubectl + ['-n', 'kube-system', 'get', 'job', 'helm-install-kyverno', '-o=json'] }}"
+  register: _rke2_kyverno_job
+  changed_when: false
+  check_mode: false
+  retries: "{{ [1, (rke2_kyverno_wait_seconds / 5) | int] | max }}"
+  delay: 5
+  until:
+    - _rke2_kyverno_job.rc == 0
+    - _job.status.succeeded | default(0) == 1
+    - >-
+      (_job.metadata.ownerReferences | selectattr('kind', 'equalto', 'HelmChart')
+       | map(attribute='uid') | list) == [(_rke2_kyverno_live_chart.stdout | from_json).metadata.uid]
+    - >-
+      _job.spec.template.metadata.annotations['helmcharts.helm.cattle.io/configHash']
+      == 'SHA256=' ~ (('HelmChartValuesContent' ~ (_rke2_kyverno_chart.spec.valuesContent | b64encode)) | hash('sha256') | upper)
+    - _env.VERSION == rke2_kyverno_chart_version
+    - _env.REPO == rke2_kyverno_chart_repo
+    - _env.TARGET_NAMESPACE == 'kyverno'
+    - _env.FAILURE_POLICY == 'abort'
+
+- name: Wait for Kyverno controller images and rollout
+  vars:
+    _deployment: "{{ _rke2_kyverno_deployment.stdout | from_json }}"
+  ansible.builtin.command:
+    argv: "{{ _rke2_kyverno_kubectl + ['-n', 'kyverno', 'get', 'deployment', 'kyverno-' ~ item.name ~ '-controller', '-o=json'] }}"
+  loop: "{{ _rke2_kyverno_controllers }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _rke2_kyverno_deployment
+  changed_when: false
+  check_mode: false
+  retries: "{{ [1, (rke2_kyverno_wait_seconds / 5) | int] | max }}"
+  delay: 5
+  until:
+    - _rke2_kyverno_deployment.rc == 0
+    - _deployment.metadata.annotations['meta.helm.sh/release-name'] == 'kyverno'
+    - _deployment.metadata.annotations['meta.helm.sh/release-namespace'] == 'kyverno'
+    - _deployment.metadata.labels['helm.sh/chart'] == 'kyverno-' ~ rke2_kyverno_chart_version
+    - _deployment.spec.replicas == item.replicas
+    - _deployment.status.observedGeneration | default(0) >= _deployment.metadata.generation
+    - _deployment.status.updatedReplicas | default(0) == item.replicas
+    - _deployment.status.readyReplicas | default(0) == item.replicas
+    - _deployment.status.availableReplicas | default(0) == item.replicas
+    - >-
+      (_deployment.spec.template.spec.containers | map(attribute='image') | list)
+      == ['reg.kyverno.io/kyverno/' ~ item.image ~ ':' ~ rke2_kyverno_image_tags[item.name]]
+    - >-
+      item.name != 'admission' or
+      (_deployment.spec.template.spec.initContainers | map(attribute='image') | list)
+      == ['reg.kyverno.io/kyverno/kyvernopre:' ~ rke2_kyverno_image_tags.init]
+
+- name: Require all Kyverno CRDs established
+  ansible.builtin.command:
+    argv: >-
+      {{ _rke2_kyverno_kubectl + ['wait', '--for=condition=Established', '--timeout=' ~ rke2_kyverno_wait_seconds ~ 's']
+         + (_rke2_kyverno_crds | map('regex_replace', '^', 'crd/') | list) }}
+  changed_when: false
+  check_mode: false
+
+- name: Wait for the Kyverno policy validation webhook
+  vars:
+    _webhooks: "{{ (_rke2_kyverno_webhook.stdout | from_json).webhooks }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ _rke2_kyverno_kubectl + ['get', 'validatingwebhookconfiguration', 'kyverno-policy-validating-webhook-cfg', '-o=json'] }}
+  register: _rke2_kyverno_webhook
+  changed_when: false
+  check_mode: false
+  retries: "{{ [1, (rke2_kyverno_wait_seconds / 5) | int] | max }}"
+  delay: 5
+  until:
+    - _rke2_kyverno_webhook.rc == 0
+    - _webhooks | length == 1
+    - _webhooks[0].name == 'validate-policy.kyverno.svc'
+    - _webhooks[0].failurePolicy == 'Fail'
+    - _webhooks[0].clientConfig.caBundle | length > 0
+    - >-
+      _webhooks[0].clientConfig.service == {'name': 'kyverno-svc', 'namespace': 'kyverno', 'port': 443, 'path': '/policyvalidate'}
+
+- name: Wait for ready Kyverno admission service endpoints
+  ansible.builtin.command:
+    argv: >-
+      {{ _rke2_kyverno_kubectl + ['-n', 'kyverno', 'get', 'endpointslices.discovery.k8s.io',
+         '-l', 'kubernetes.io/service-name=kyverno-svc', '-o=json'] }}
+  register: _rke2_kyverno_endpoints
+  changed_when: false
+  check_mode: false
+  retries: "{{ [1, (rke2_kyverno_wait_seconds / 5) | int] | max }}"
+  delay: 5
+  until:
+    - _rke2_kyverno_endpoints.rc == 0
+    - >-
+      (_rke2_kyverno_endpoints.stdout | from_json)['items'] | map(attribute='endpoints')
+      | flatten | selectattr('conditions.ready', 'defined') | selectattr('conditions.ready', 'equalto', true) | length > 0

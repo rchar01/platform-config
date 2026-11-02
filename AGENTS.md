@@ -359,6 +359,15 @@
 
 ## RKE2 Runner Boundary
 
+- Kyverno controller installation is the standalone, dependency-free
+  `kyverno.yml` / `smoke-kyverno.yml` pair. Keep false-by-default enablement,
+  bootstrap-only publication, upstream chart/component pins, strict TLS,
+  injection opt-out and abort-on-Helm-failure. Check predicts without publication;
+  smoke uses only the read-only role entry and preserves inventory precedence.
+  Refuse foreign source/live ownership and competing HelmChartConfig. Policies
+  and native Runner admission remain separately owned; readiness is not a live
+  AdmissionReview or enforcement proof. See `roles/rke2_kyverno/README.md`.
+
 - RKE2 smoke reads each inventory node's declared `rke2_extra_config.node-label`
   entries and requires matching live labels, allowing unrelated labels. Keep this
   check read-only and active in check mode; do not repair labels or restart nodes.
