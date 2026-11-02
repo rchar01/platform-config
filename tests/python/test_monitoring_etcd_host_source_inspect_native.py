@@ -58,6 +58,7 @@ def inputs(repo_root):
 @pytest.fixture
 def native(helper, inputs, tmp_path, monkeypatch):
     state = SimpleNamespace(events=[], configs=[], bases=[], release='10', version='4.20.0',
+        environment=helper.environment, configuration_files=helper.configuration_files,
         cache_escape=False, config_escape=False, fail=False, weak=False, drift=False,
         variables={'/etc/yum/vars': {'releasever': '10.1'}, '/etc/dnf/vars': {'releasever': '10.2'}},
         dirs=['/etc/yum/vars', '/etc/dnf/vars'])
@@ -146,6 +147,7 @@ def native(helper, inputs, tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, 'dnf', dnf)
     def configuration(pluginpath):
         assert pluginpath == dnf.const.PLUGINPATH
+        helper.STAGE = 'configuration-files'
         state.events.append('snapshot')
         return dict(files={'/etc/dnf/dnf.conf': 'a' * 64}, ids=['baseos'],
             variables=copy.deepcopy(state.variables), plugins=report()['plugins'],
@@ -204,6 +206,64 @@ def test_native_error_is_sanitized_and_worker_reaped(helper, inputs, native, tmp
     native.fail = True
     assert helper.bounded(inputs, tmp_path) == helper.failure('native')
     assert 'PRIVATE_NATIVE' not in ''.join(capfd.readouterr())
+
+
+def test_post_scan_drift_restores_observation_failure_stage(helper, inputs, native, tmp_path):
+    native.drift = True
+    assert helper.bounded(inputs, tmp_path) == dict(schema=1, inspection='failed', stage='observation')
+
+
+def test_configuration_failure_stages_through_real_worker(helper, inputs, native,
+        config_files, tmp_path, monkeypatch, capfd):
+    # Restore real admission functions; only target filesystem/native APIs are doubled.
+    monkeypatch.setattr(helper, 'environment', native.environment)
+    monkeypatch.setattr(helper, 'configuration_files', native.configuration_files)
+    original = copy.deepcopy(config_files)
+    cases = [
+        ('environment', None, None, {'PYTHONPATH': 'PRIVATE_NATIVE'}),
+        ('environment', None, None, {'PYTHONPATH': ''}),
+        ('environment', None, None, {'PYTHONDONTWRITEBYTECODE': '1'}),
+        ('configuration-files', '/etc/dnf/dnf.conf', '[main]\ninclude=PRIVATE_NATIVE\n', {}),
+        ('plugin-layout', '/etc/dnf/plugins/copr.d', None, {}),
+        ('plugin-config', '/etc/dnf/plugins/copr.conf', '[main]\nenabled=1\n[fedora]\n', {}),
+        ('plugin-options', '/etc/dnf/plugins/debuginfo-install.conf', '[main]\nenabled=1\nautoupdate=0\n', {}),
+    ]
+    for stage, path, content, environment in cases:
+        config_files.clear()
+        config_files.update(original)
+        if path:
+            config_files[path] = content
+        monkeypatch.setattr(os, 'environ', {'HOME': '/root'} | environment)
+        result = helper.bounded(inputs, tmp_path)
+        assert result == dict(schema=1, inspection='failed', stage=stage)
+        assert 'PRIVATE_NATIVE' not in ''.join(capfd.readouterr())
+        with pytest.raises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)
+
+
+def test_dnf_and_native_configuration_stages(helper, inputs, native, tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, 'dnf', None)
+        assert helper.bounded(inputs, tmp_path) == dict(schema=1, inspection='failed', stage='dnf')
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.modules['dnf'], 'VERSION', 'unknown')
+        assert helper.bounded(inputs, tmp_path) == dict(schema=1, inspection='failed', stage='dnf')
+    native.config_escape = True
+    assert helper.bounded(inputs, tmp_path) == dict(schema=1, inspection='failed', stage='native-configuration')
+
+
+def test_failure_stage_disclosure_allowlist(helper, inputs, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['observer', '--validate-output'])
+    for stage in sorted(helper.STAGES - {'complete'}):
+        result = dict(schema=1, inspection='failed', stage=stage)
+        monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': result})))
+        assert helper.main() == 1
+        assert json.loads(capsys.readouterr().out) == result
+    for result in (dict(schema=1, inspection='failed', stage='PRIVATE_NATIVE'),
+                   dict(schema=1, inspection='failed', stage='environment', raw='PRIVATE_NATIVE')):
+        monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': result})))
+        assert helper.main() == 1
+        assert json.loads(capsys.readouterr().out) == helper.failure('input')
 
 
 def test_timeout_stops_owned_worker_before_any_late_write(helper, inputs, tmp_path, monkeypatch):

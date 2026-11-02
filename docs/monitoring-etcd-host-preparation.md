@@ -168,6 +168,17 @@ plugin configuration/code are represented by bounded presence/settings and hashe
 plugin files are never imported. Release provenance includes RPM-detected
 releasever and ordered configured releasever-variable paths/values.
 
+Failed observations disclose only a fixed stage, never raw errors or configuration.
+Before native source reads, stages distinguish `environment`, `dnf` (import/version),
+`configuration-files`, `plugin-layout` (directory entries), `plugin-config`
+(protected reads, parsing and sections), `plugin-options` (keys and values), and
+`native-configuration` (DNF configuration initialization/admission). Older observer
+revisions report these collectively as `configuration`. These stages identify a
+rejected check group, not permission to remove files or relax policy. For example,
+the current scanner rejects plugin subdirectories, extra configuration sections
+and non-versionlock options other than `enabled`, even when distribution-shipped.
+Review the observed stage before proposing a separately tested compatibility fix.
+
 The observer admits only the protected stock `/etc/yum/vars -> ../dnf/vars` and
 `/etc/yum/protected.d -> ../dnf/protected.d` aliases, retaining native directory
 ordering. It rejects arbitrary aliases. This narrow observation support does not

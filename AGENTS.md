@@ -99,8 +99,12 @@
   no metadata, sack/solver, plugin execution, package, image or service actions.
   False readiness and absent source policy are admissible. Bound and validate
   releasever provenance and credential-free source fields before disclosure;
-  failures expose only allowlisted stages. Never infer policy from OS release,
-  select it automatically or authorize preparation. Keep the original no-DNF
+  failures expose only allowlisted stages.
+  Preserve diagnostic separation of environment/DNF, file and plugin-layout/
+  config/options guards from native configuration, without exposing raw inputs
+  or relaxing admission for distribution-shipped plugin files.
+  Never infer policy from OS release, select it automatically or authorize
+  preparation. Keep the original no-DNF
   inspector and mandatory-policy qualifier unchanged. See
   `docs/monitoring-etcd-host-preparation.md#native-source-observation`.
 

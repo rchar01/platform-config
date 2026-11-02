@@ -37,7 +37,7 @@ class ActionModule(ActionBase):
         scenario = v.get('fixture_source_scenario', '')
         if scenario == 'failure':
             return dict(changed=False, rc=1, stderr='', stdout=json.dumps(
-                dict(schema=1, inspection='failed', stage='configuration')))
+                dict(schema=1, inspection='failed', stage=v.get('fixture_failure_stage', 'configuration'))))
         if scenario == 'extra':
             report['raw'] = 'PRIVATE_NATIVE'
         if scenario == 'counter':
@@ -136,9 +136,13 @@ def test_entire_output_is_revalidated_before_any_source_disclosure(source_play, 
 
 def test_sanitized_native_failure_remains_failure(source_play):
     run, calls, _, _ = source_play
-    result = run(override={HOSTS[-1]: {'fixture_source_scenario': 'failure'}}).assert_failure()
+    stages = ['environment', 'plugin-options']
+    result = run(override={host: {'fixture_source_scenario': 'failure', 'fixture_failure_stage': stage}
+        for host, stage in zip(HOSTS, stages)}).assert_failure()
     assert len(calls()) == 3
-    assert 'configuration' in result.stdout
+    for stage in stages:
+        assert stage in result.stdout
+    assert 'native_config_without_plugins' in result.stdout
     assert 'no package preparation was authorized' in result.stdout
 
 

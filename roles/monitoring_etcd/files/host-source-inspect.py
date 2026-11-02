@@ -32,7 +32,9 @@ MAX_OUTPUT = 131072
 WALL_SECONDS = 60
 STAGE = 'input'
 STAGES = {'input', 'configuration', 'native', 'observation', 'timeout', 'worker',
-          'interrupted', 'cleanup', 'complete'}
+          'interrupted', 'cleanup', 'complete', 'environment', 'dnf',
+          'configuration-files', 'plugin-layout', 'plugin-config', 'plugin-options',
+          'native-configuration'}
 REPOSDIR = ('/etc/yum.repos.d', '/etc/yum/repos.d', '/etc/distro.repos.d')
 VARSDIR = ('/etc/yum/vars', '/etc/dnf/vars')
 RELEASE_VARS = ('releasever', 'releasever_major', 'releasever_minor')
@@ -131,6 +133,8 @@ def environment():
 
 def configuration_files(pluginpath):
     """Snapshot bounded protected inputs, before and after native config reads."""
+    global STAGE
+    STAGE = 'configuration-files'
     files, ids, plugins, variables = {}, set(), {}, {}
 
     def read(path, optional=False):
@@ -181,14 +185,18 @@ def configuration_files(pluginpath):
     for directory in ('/etc/dnf/protected.d', '/etc/yum/protected.d'):
         for path in entries(standard_directory(directory)):
             read(path)
+    STAGE = 'plugin-layout'
     for path in entries('/etc/dnf/plugins'):
+        STAGE = 'plugin-layout'
         if path.name == 'versionlock.list':
             continue
         require(path.suffix == '.conf' and matches(path.stem, r'[A-Za-z0-9_-]{1,64}'))
+        STAGE = 'plugin-config'
         content = read(path)
         parser = configparser.ConfigParser(interpolation=None, strict=True)
         parser.read_string(content)
         require(not parser.defaults() and parser.sections() == ['main'])
+        STAGE = 'plugin-options'
         allowed = {'enabled', 'locklist', 'follow_obsoletes'} if path.stem == 'versionlock' else {'enabled'}
         require(set(parser['main']) <= allowed)
         if parser.has_option('main', 'locklist'):
@@ -197,6 +205,7 @@ def configuration_files(pluginpath):
             parser.getboolean('main', 'follow_obsoletes')
         plugins[path.stem] = dict(name=path.stem, config_sha256=digest(content), code_sha256='',
             configured_enabled=parser.getboolean('main', 'enabled', fallback=True))
+    STAGE = 'configuration-files'
     lock = read(LOCK, optional=True)
     for path in entries(pluginpath):
         if path.name == '__pycache__':
@@ -364,12 +373,14 @@ def isolated(conf, root):
 def observe(values, workspace):
     global STAGE
     policy = validate_input(values)
-    STAGE = 'configuration'
+    STAGE = 'environment'
     environment()
+    STAGE = 'dnf'
     import dnf
 
     require(dnf.VERSION == '4.20.0')
     original = configuration_files(dnf.const.PLUGINPATH)
+    STAGE = 'native-configuration'
     errors = NativeErrors()
     logging.getLogger().addHandler(errors)
     base = None
@@ -419,7 +430,9 @@ def observe(values, workspace):
             for key in record['gpgkey']:
                 text(key[len('file://'):])
             repos[repo.id] = record
-        require(configuration_files(dnf.const.PLUGINPATH) == original)
+        current = configuration_files(dnf.const.PLUGINPATH)
+        STAGE = 'observation'
+        require(current == original)
         variables = [dict(path=directory + '/' + name, present=name in original['variables'][directory],
                           value=original['variables'][directory].get(name))
                      for directory in conf.varsdir for name in RELEASE_VARS]
