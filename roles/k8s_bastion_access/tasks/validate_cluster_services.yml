@@ -76,6 +76,21 @@
   check_mode: false
   no_log: true
 
+- name: Require native issuer network list types before Ansible storage
+  ansible.builtin.assert:
+    that:
+      - k8s_bastion_issuer_network_lists_valid
+    fail_msg: Native issuer namespace ingress and both CIDR inputs must be YAML lists.
+  vars:
+    # Ansible variable storage converts YAML sets to lists; inspect raw types.
+    k8s_bastion_issuer_network_lists_valid: >-
+      {%- set policy = (lookup('file', k8s_bastion_issuer_values_src) | from_yaml).networkPolicy -%}
+      {{ policy is mapping
+         and policy.allowedIngressNamespaces | default([]) | type_debug == 'list'
+         and policy.apiServerProxyCIDRs | default(none) | type_debug == 'list'
+         and policy.apiServerCIDRs | default(none) | type_debug == 'list' }}
+  no_log: true
+
 - name: Read admitted native cluster policy and private chart values
   ansible.builtin.set_fact:
     k8s_bastion_cluster_host_policy: "{{ lookup('file', k8s_bastion_policy_src) | from_yaml }}"
@@ -124,21 +139,38 @@
   when: k8s_bastion_enable_controller_convergence
   no_log: true
 
-- name: Validate explicit translated API endpoint addresses
+- name: Validate native issuer network inputs and translated API endpoint addresses
   ansible.builtin.command:
     argv:
       - python3
       - -c
       - |
         import ipaddress, json, sys
-        endpoints = json.load(sys.stdin)
-        for endpoint in endpoints:
+        inputs = json.load(sys.stdin)
+        policy = inputs['issuerNetworkPolicy']
+        # Omission uses the chart's empty-list default, not a namespace overlay.
+        namespaces = policy.get('allowedIngressNamespaces', [])
+        if type(namespaces) is not list or namespaces:
+            raise ValueError('Native issuer ingress must use only the API server proxy')
+        for field in ('apiServerProxyCIDRs', 'apiServerCIDRs'):
+            cidrs = policy.get(field)
+            if type(cidrs) is not list or not cidrs:
+                raise ValueError('Issuer ingress and egress require explicit nonempty CIDR lists')
+            for cidr in cidrs:
+                if not isinstance(cidr, str) or '%' in cidr:
+                    raise ValueError('Issuer CIDRs must be IP network strings without zone IDs')
+                network = ipaddress.ip_network(cidr, strict=True)
+                if network.prefixlen == 0 or str(network) != cidr:
+                    raise ValueError('Issuer CIDRs must be canonical bounded IP networks')
+        for endpoint in inputs['endpoints']:
             if set(endpoint) != {'cidr', 'port'}:
                 raise ValueError('API endpoints require exactly cidr and port')
             network = ipaddress.ip_network(endpoint['cidr'], strict=True)
             if network.prefixlen == 0 or type(endpoint['port']) is not int or not 1 <= endpoint['port'] <= 65535:
                 raise ValueError('API endpoints require bounded CIDRs and integer TCP ports')
-    stdin: "{{ k8s_bastion_cluster_api_endpoints | to_json }}"
+    stdin: >-
+      {{ {'endpoints': k8s_bastion_cluster_api_endpoints,
+          'issuerNetworkPolicy': k8s_bastion_cluster_issuer_values.networkPolicy} | to_json }}
   delegate_to: localhost
   become: false
   vars:

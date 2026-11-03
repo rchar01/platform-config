@@ -115,6 +115,13 @@ Both require NetworkPolicies and reviewed network inputs. Keep chart default
 resource names, ServiceAccounts, RBAC, Service, ConfigMap and PodDisruptionBudget
 enabled, including issuer Service port `http`.
 
+Issuer values must resolve `networkPolicy.allowedIngressNamespaces` to the empty
+list (omission uses the chart default). Explicit null, strings and nonempty lists
+are rejected. Both `apiServerProxyCIDRs` (ingress sources) and `apiServerCIDRs`
+(egress destinations) require explicit nonempty lists of canonical IP networks,
+without IPv4 or IPv6 `/0`. These lists serve different directions and need not
+match. Values files are direct Helm inputs, not overlays merged by this role.
+
 Native convergence labels only the owned `bastion-system` Namespace with
 `pod-security.kubernetes.io/{enforce,audit,warn}: restricted` and all three
 corresponding `*-version: latest` labels, for issuer-only and paired convergence.
@@ -146,7 +153,13 @@ has its own stricter ownership/removal contract.
 
 RBAC boundaries remain separate:
 
-- Issuer bootstrap-token Secret verbs are exactly `create/delete`.
+- Issuer Secret verbs are exactly `create/delete` (legacy) or
+  `create/get/delete` (guarded revocation), selected by the reviewed chart pin and
+  matching issuer image, not by a version-string heuristic or new role switch.
+  The latter grants named reads of **any Secret in `kube-system`**, not just
+  managed tokens. No other rule fields, extra rules, wildcard verbs or additional
+  verbs such as `list/watch/update` are admitted. The fixed issuer ServiceAccount,
+  RoleBinding subject/reference and digest image checks remain mandatory.
 - Approver ownership lookup has its own Secret `get`; it does not widen issuer RBAC.
 - `system:bootstrappers:platform-users` gets CSR `create/get` through
   `bastion-bootstrap-csr-client`.
@@ -162,6 +175,33 @@ Check mode renders and reads live state, allocating temporary rendering files;
 it does not install missing host prerequisites. An absent namespace allows only
 creation prediction, not server-side diff. An unchanged apply issues no cluster
 writes. Local artifact pins alone are not release provenance or staging acceptance.
+
+### Issuer RBAC Compatibility and Rollout
+
+Legacy charts, including the existing `0.4.0` candidate with `create/delete`, remain
+accepted. Select `create/get/delete` only with a reviewed issuer image implementing
+managed-token GET validation followed by UID/resourceVersion-guarded deletion.
+Admission of that Role does not attest the image's revocation behavior; review and
+qualify the exact chart/image pair rather than inferring it from a shared version.
+
+For upgrade, establish and verify the matching GET authority before switching to
+the guarded issuer image; removing GET requires retiring that image first. The
+current convergence sends one desired resource List to server-side apply, then
+waits for rollout. It has no separate RBAC-first phase or authorization-propagation
+barrier, and chart resource ordering is not such a guarantee. Plan a separately
+reviewed RBAC-first transition; do not treat the combined apply as an atomic or
+ordered migration. A missing/late GET grant can make guarded revocation fail
+closed. This role does not add a staged migration route.
+
+### Native Proxy Trust Boundary
+
+The exact `get/create` Service proxy grants confer privileged issuer access,
+not per-user authorization. The managed host daemon authenticates local callers
+and owns user-policy authorization; proxy permission does not bind a request to
+that user. Writers in the issuer namespace and node administrators are trusted
+within this design. NetworkPolicies are additive and have node-traffic exceptions:
+empty namespace ingress and narrow CIDRs prevent misconfiguration, but do not
+prove backend authentication or isolation from other reachable clients.
 
 ## Issuer Proxy Credential
 

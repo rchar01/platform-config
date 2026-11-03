@@ -104,7 +104,10 @@
   ansible.builtin.assert:
     that:
       - >-
-        issuer_role.rules == [{'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create', 'delete']}]
+        issuer_role.rules in [
+          [{'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create', 'delete']}],
+          [{'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create', 'get', 'delete']}]
+        ]
       - deployment.spec.template.spec.containers | length == 1
       - deployment.spec.replicas is integer and deployment.spec.replicas > 0
       - deployment.spec.template.spec.containers[0].image == k8s_bastion_cluster_issuer_values.image.repository + ':' + k8s_bastion_cluster_issuer_values.image.tag
@@ -113,7 +116,7 @@
         binding.subjects == [{'kind': 'ServiceAccount', 'name': 'bastion-token-issuer', 'namespace': 'bastion-system'}]
       - >-
         binding.roleRef == {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'capability-k8s-bootstrap-token-issuer'}
-    fail_msg: Issuer chart must retain exact Secret create/delete authority and the reviewed digest image.
+    fail_msg: Issuer chart must retain exact legacy create/delete or guarded create/get/delete Secret authority and the reviewed digest image.
   vars:
     issuer_role: "{{ k8s_bastion_cluster_component_objects | selectattr('kind', 'equalto', 'Role') | first }}"
     binding: "{{ k8s_bastion_cluster_component_objects | selectattr('kind', 'equalto', 'RoleBinding') | first }}"

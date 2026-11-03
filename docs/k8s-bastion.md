@@ -35,10 +35,10 @@ outside Git. Keep environment-specific execution notes and results private.
 
 VM provisioning belongs to the upstream infrastructure workflow. A rebuilt
 bastion still needs its Linux accounts and SSH keys before user enrollment.
-For managed Rocky 10.2 package desired state, first follow the separate
-[security baseline](k8s-bastion-security-baseline.md): fresh-host preparation and
-explicit existing-host maintenance share one private baseline. Ordinary access
-convergence does not select package maintenance.
+Use the environment's normal base OS preparation, as for its other VMs. VM
+hardening, package updates and kernel maintenance are separate work, not
+bastion-to-Kubernetes access prerequisites. Ordinary access convergence does not
+select package maintenance.
 
 ### Protected Inputs
 
@@ -93,6 +93,13 @@ Helm renders the reviewed charts; Ansible applies owned differences without a
 Helm release. The role stops the old host CSR timers and oneshots before cluster
 publication. It installs no new signing CA or signing Secret.
 
+Issuer RBAC accepts either the exact legacy Secret `create/delete` profile or the
+guarded-revocation `create/get/delete` profile. Select a reviewed matching chart
+and image; GET can read any Secret in `kube-system`. Follow the
+[RBAC compatibility and rollout limits](../roles/k8s_bastion_access/README.md#issuer-rbac-compatibility-and-rollout):
+GET authority must be effective before the guarded image is selected, and the
+ordinary combined apply provides no RBAC-first authorization barrier.
+
 The owned `bastion-system` namespace has explicit Restricted Pod Security
 `enforce`, `audit` and `warn` labels, each with version `latest`. This follows the
 target API server's supported policy revision, including v1.35 on RKE2 1.35,
@@ -111,6 +118,11 @@ does not adopt foreign resources or automatically roll back/prune workloads;
 turning it off does not uninstall them. Keep one writer per cluster. See the
 [native service contract](../roles/k8s_bastion_access/README.md#native-cluster-services)
 for exact RBAC, ownership and failure behavior.
+Review the [native proxy trust boundary](../roles/k8s_bastion_access/README.md#native-proxy-trust-boundary)
+before enabling issuer access; input admission is not backend authentication.
+The [issuer authentication recommendation](k8s-bastion-issuer-authentication.md)
+compares a private authenticated HTTPS gateway with aggregation and the current
+design. It is a proposal, not a prerequisite or an implemented transport change.
 
 ### User Bootstrap Modes
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -111,7 +112,9 @@ def cluster_fixture(tmp_path, repo_root, command_runner):
     digest = 'sha256:' + '1' * 64
     issuer_values = {'image': {'repository': 'example.invalid/issuer', 'tag': '0.3.1@' + digest},
                      'bootstrap': {'apiServer': policy['cluster']['server'], 'clusterName': policy['cluster']['name']},
-                     'networkPolicy': {'enabled': True}}
+                     'networkPolicy': {'enabled': True, 'allowedIngressNamespaces': [],
+                                       'apiServerProxyCIDRs': ['192.0.2.20/32'],
+                                       'apiServerCIDRs': ['192.0.2.10/32']}}
     controller_values = {'image': {'repository': 'example.invalid/controller', 'digest': digest},
                          'modes': {mode: {'enabled': mode == 'approver'} for mode in ['approver', 'signer', 'cleanup']},
                          'networkPolicy': {'enabled': True, 'apiServer': {'endpoints': endpoints}}}
@@ -169,6 +172,75 @@ def cluster_fixture(tmp_path, repo_root, command_runner):
     (tmp_path / 'systemd.yml').write_text(yaml.safe_dump(systemd))
 
     class Fixture:
+        def issuer_cases(self, cases):
+            render_dir = tmp_path / 'component-render'
+            render_dir.mkdir()
+            tasks = [
+                {'ansible.builtin.copy': {'content': '{{ case.objects | to_json }}',
+                                         'dest': str(tmp_path / 'issuer-render.json'), 'mode': '0600'}},
+                {'ansible.builtin.set_fact': {'admitted': False, 'k8s_bastion_cluster_rendered': []}},
+                {'block': [
+                    {'ansible.builtin.import_tasks': str(role / 'tasks/cluster_component.yml')},
+                    {'ansible.builtin.set_fact': {'admitted': True}},
+                ], 'rescue': [{'ansible.builtin.set_fact': {
+                    'admitted': False, 'failed_component_task': '{{ ansible_failed_task.name }}'}}]},
+                {'ansible.builtin.assert': {'that': ['admitted == case.admitted'],
+                                           'fail_msg': 'Unexpected admission for {{ case.name }}'}},
+                {'ansible.builtin.assert': {'that': [
+                    "failed_component_task == 'Verify rendered issuer Secret authority and image pin'"
+                ]}, 'when': 'not admitted'},
+            ]
+            tasks_path = tmp_path / 'issuer-case.yml'
+            tasks_path.write_text(yaml.safe_dump(tasks))
+            play = [{'hosts': 'localhost', 'gather_facts': False, 'connection': 'local',
+                     'vars': {**variables, 'k8s_bastion_cluster_tmp': {'path': str(render_dir)},
+                              'k8s_bastion_cluster_component': {
+                                  'name': 'issuer', 'chart': variables['k8s_bastion_issuer_chart_src'],
+                                  'sha256': variables['k8s_bastion_issuer_chart_sha256'], 'values': issuer_values}},
+                     'environment': {'PATH': f"{tmp_path}:{command_runner.environment['PATH']}",
+                                     'BASTION_FIXTURE': str(tmp_path)},
+                     'tasks': [{'ansible.builtin.import_tasks': str(role / 'tasks/validate_bootstrap.yml')},
+                               {'ansible.builtin.include_tasks': str(tasks_path), 'loop': cases,
+                                'loop_control': {'loop_var': 'case', 'label': '{{ case.name }}'}}]}]
+            path = tmp_path / 'issuer-play.yml'
+            path.write_text(yaml.safe_dump(play))
+            return command_runner.run(['ansible-playbook', '-i', 'localhost,', str(path)], timeout=600)
+
+        def preflight_cases(self, cases):
+            # Batch the input matrix through the shipped preflight, before any
+            # systemd/Helm/API stages. No validator logic is copied into the test.
+            inputs = []
+            for name, network, admitted in cases:
+                path = tmp_path / (name + '-values.yml')
+                path.write_text(yaml.safe_dump({**issuer_values, 'networkPolicy': network}))
+                inputs.append({'name': name, 'path': str(path), 'admitted': admitted})
+            tasks = [
+                {'ansible.builtin.set_fact': {'admitted': False}},
+                {'block': [
+                    {'ansible.builtin.import_tasks': str(role / 'tasks/validate_bootstrap.yml')},
+                    {'ansible.builtin.set_fact': {'admitted': True}},
+                ], 'rescue': [{'ansible.builtin.set_fact': {
+                    'admitted': False, 'failed_preflight_task': '{{ ansible_failed_task.name }}'}}]},
+                {'ansible.builtin.assert': {'that': ['admitted == case.admitted'],
+                                           'fail_msg': 'Unexpected admission for {{ case.name }}'}},
+                {'ansible.builtin.assert': {'that': [
+                    "failed_preflight_task in ['Require native issuer network list types before Ansible storage', "
+                    "'Validate native issuer network inputs and translated API endpoint addresses']"
+                ]}, 'when': 'not admitted'},
+            ]
+            tasks_path = tmp_path / 'preflight-case.yml'
+            tasks_path.write_text(yaml.safe_dump(tasks))
+            play = [{'hosts': 'localhost', 'gather_facts': False, 'connection': 'local',
+                     'vars': variables,
+                     'environment': {'PATH': f"{tmp_path}:{command_runner.environment['PATH']}",
+                                     'BASTION_FIXTURE': str(tmp_path)},
+                     'tasks': [{'ansible.builtin.include_tasks': str(tasks_path),
+                                'loop': inputs, 'loop_control': {'loop_var': 'case', 'label': '{{ case.name }}'},
+                                'vars': {'k8s_bastion_issuer_values_src': '{{ case.path }}'}}]}]
+            path = tmp_path / 'preflight-play.yml'
+            path.write_text(yaml.safe_dump(play))
+            return command_runner.run(['ansible-playbook', '-i', 'localhost,', str(path), '--check'], timeout=600)
+
         def run(self, *, check=False, flags=None):
             play = [{'hosts': 'localhost', 'gather_facts': False, 'connection': 'local',
                      'vars': {**variables, **(flags or {}), 'k8s_bastion_systemd_units_result': {'changed': False}},
@@ -192,6 +264,89 @@ def cluster_fixture(tmp_path, repo_root, command_runner):
             return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     return Fixture()
+
+
+@pytest.mark.parametrize('verbs', [['create', 'delete'], ['create', 'get', 'delete']])
+def test_native_issuer_exact_authority_profiles(cluster_fixture, tmp_path, verbs):
+    values_path = tmp_path / 'issuer-values.yml'
+    values = yaml.safe_load(values_path.read_text())
+    values['image']['tag'] = '0.4.0@' + values['image']['tag'].split('@', 1)[1]
+    values_path.write_text(yaml.safe_dump(values))
+    path = tmp_path / 'issuer-render.json'
+    objects = json.loads(path.read_text())
+    next(o for o in objects if o['kind'] == 'Role')['rules'][0]['verbs'] = verbs
+    path.write_text(json.dumps(objects))
+    cluster_fixture.run().assert_success()
+    assert cluster_fixture.state()['objects']['Role/kube-system/capability-k8s-bootstrap-token-issuer']['rules'] == [
+        {'apiGroups': [''], 'resources': ['secrets'], 'verbs': verbs}]
+    replay = cluster_fixture.run().assert_success()
+    assert 'changed=0' in replay.stdout
+
+
+def test_native_issuer_rejects_other_authority_and_identity(cluster_fixture, tmp_path):
+    objects = json.loads((tmp_path / 'issuer-render.json').read_text())
+    role = next(o for o in objects if o['kind'] == 'Role')
+    role['rules'][0]['verbs'] = ['create', 'get', 'delete']
+    cases = []
+    for index, verbs in enumerate([[], ['get'], ['create', 'get'], ['get', 'delete'],
+                                  ['create', 'get', 'delete', 'get'], ['*']] + [
+                                      ['create', 'get', 'delete', extra]
+                                      for extra in ['list', 'watch', 'update', 'patch', 'deletecollection']]):
+        changed = deepcopy(objects)
+        next(o for o in changed if o['kind'] == 'Role')['rules'][0]['verbs'] = verbs
+        cases.append({'name': f'verbs-{index}', 'objects': changed, 'admitted': False})
+    for field, value in [('apiGroups', ['*']), ('resources', ['*']), ('resources', ['secrets', 'configmaps'])]:
+        changed = deepcopy(objects)
+        next(o for o in changed if o['kind'] == 'Role')['rules'][0][field] = value
+        cases.append({'name': f'{field}-{value}', 'objects': changed, 'admitted': False})
+    changed = deepcopy(objects)
+    next(o for o in changed if o['kind'] == 'Role')['rules'].append(
+        {'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['get']})
+    cases.append({'name': 'extra-rule', 'objects': changed, 'admitted': False})
+    for field, value in [('subjects', []), ('subjects', [{'kind': 'ServiceAccount', 'name': 'other', 'namespace': 'bastion-system'}]),
+                         ('subjects', [{'kind': 'ServiceAccount', 'name': 'bastion-token-issuer', 'namespace': 'other'}]),
+                         ('roleRef', {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'Role', 'name': 'other'})]:
+        changed = deepcopy(objects)
+        next(o for o in changed if o['kind'] == 'RoleBinding')[field] = value
+        cases.append({'name': f'binding-{len(cases)}', 'objects': changed, 'admitted': False})
+    changed = deepcopy(objects)
+    next(o for o in changed if o['kind'] == 'Deployment')['spec']['template']['spec']['serviceAccountName'] = 'other'
+    cases.append({'name': 'deployment-identity', 'objects': changed, 'admitted': False})
+    cluster_fixture.issuer_cases(cases).assert_success()
+    assert cluster_fixture.state()['objects'] == {}
+    assert not any(args[0] in ['apply', 'create'] for tool, args in cluster_fixture.trace() if tool == 'kubectl')
+
+
+def test_native_issuer_network_preflight(cluster_fixture):
+    network = {'enabled': True, 'allowedIngressNamespaces': [],
+               'apiServerProxyCIDRs': [f'192.0.2.{host}/32' for host in range(20, 26)],
+               'apiServerCIDRs': ['192.0.2.10/32', '2001:db8::1/128']}
+    cases = [('narrow-distinct-lists', network, True),
+             ('namespace-default', {k: v for k, v in network.items() if k != 'allowedIngressNamespaces'}, True)]
+    for index, namespaces in enumerate([['default'], ['bastion-system'], None, '', '[]', {}, False, [None], set()]):
+        cases.append((f'namespace-{index}', {**network, 'allowedIngressNamespaces': namespaces}, False))
+    invalid_cidrs = [None, '', '192.0.2.20/32', {}, [], [None], [True], [123], ['invalid'],
+                     ['0.0.0.0/0'], ['::/0'], ['192.0.2.21/24'], ['192.0.2.20'],
+                     ['192.0.2.0/255.255.255.0'], ['2001:0db8::/32'], ['2001:db8::1/64'], ['fe80::%eth0/64'],
+                     {'192.0.2.20/32'}]
+    for field in ['apiServerProxyCIDRs', 'apiServerCIDRs']:
+        cases.append((field + '-omitted', {k: v for k, v in network.items() if k != field}, False))
+        for index, cidrs in enumerate(invalid_cidrs):
+            cases.append((f'{field}-{index}', {**network, field: cidrs}, False))
+    cluster_fixture.preflight_cases(cases).assert_success()
+    assert cluster_fixture.state()['objects'] == {}
+    assert not any(tool in ['helm', 'kubectl', 'systemctl'] for tool, _ in cluster_fixture.trace())
+
+
+@pytest.mark.parametrize('field,value', [('allowedIngressNamespaces', ['default']), ('apiServerProxyCIDRs', ['::/0'])])
+def test_native_issuer_network_fails_before_writes(cluster_fixture, tmp_path, field, value):
+    path = tmp_path / 'issuer-values.yml'
+    values = yaml.safe_load(path.read_text())
+    values['networkPolicy'][field] = value
+    path.write_text(yaml.safe_dump(values))
+    cluster_fixture.run().assert_failure()
+    assert cluster_fixture.state()['objects'] == {}
+    assert not any(tool in ['helm', 'kubectl', 'systemctl'] for tool, _ in cluster_fixture.trace())
 
 
 def test_native_cluster_guards_precede_protected_writes(admission_preflight_fixture, cluster_fixture):
