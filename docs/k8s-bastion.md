@@ -120,9 +120,6 @@ turning it off does not uninstall them. Keep one writer per cluster. See the
 for exact RBAC, ownership and failure behavior.
 Review the [native proxy trust boundary](../roles/k8s_bastion_access/README.md#native-proxy-trust-boundary)
 before enabling issuer access; input admission is not backend authentication.
-The [issuer authentication recommendation](k8s-bastion-issuer-authentication.md)
-compares a private authenticated HTTPS gateway with aggregation and the current
-design. It is a proposal, not a prerequisite or an implemented transport change.
 
 ### User Bootstrap Modes
 
