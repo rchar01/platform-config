@@ -220,22 +220,34 @@ def test_configuration_failure_stages_through_real_worker(helper, inputs, native
     monkeypatch.setattr(helper, 'configuration_files', native.configuration_files)
     original = copy.deepcopy(config_files)
     cases = [
-        ('environment', None, None, {'PYTHONPATH': 'PRIVATE_NATIVE'}),
-        ('environment', None, None, {'PYTHONPATH': ''}),
-        ('environment', None, None, {'PYTHONDONTWRITEBYTECODE': '1'}),
-        ('configuration-files', '/etc/dnf/dnf.conf', '[main]\ninclude=PRIVATE_NATIVE\n', {}),
-        ('plugin-layout', '/etc/dnf/plugins/copr.d', None, {}),
-        ('plugin-config', '/etc/dnf/plugins/copr.conf', '[main]\nenabled=1\n[fedora]\n', {}),
-        ('plugin-options', '/etc/dnf/plugins/debuginfo-install.conf', '[main]\nenabled=1\nautoupdate=0\n', {}),
+        ('environment', None, None, {'PYTHONPATH': 'PRIVATE_NATIVE'}, None),
+        ('environment', None, None, {'PYTHONPATH': ''}, None),
+        ('environment', None, None, {'PYTHONDONTWRITEBYTECODE': '1'}, None),
+        ('configuration-files', '/etc/dnf/dnf.conf', '[main]\ninclude=PRIVATE_NATIVE\n', {}, 'option-name'),
+        ('configuration-files', '/etc/yum.repos.d/empty.repo', '', {}, 'ini-sections'),
+        ('configuration-files', '/etc/yum.repos.d/comment.repo', '# PRIVATE_NATIVE\n', {}, 'ini-sections'),
+        ('configuration-files', '/etc/yum.repos.d/bad.repo', '[PRIVATE_NATIVE\n', {}, 'ini-syntax'),
+        ('plugin-layout', '/etc/dnf/plugins/copr.d', None, {}, 'plugin-name'),
+        ('plugin-config', '/etc/dnf/plugins/copr.conf', '[main]\nenabled=1\n[fedora]\n', {}, 'plugin-sections'),
+        ('plugin-options', '/etc/dnf/plugins/debuginfo-install.conf', '[main]\nenabled=1\nautoupdate=0\n', {}, 'plugin-options'),
     ]
-    for stage, path, content, environment in cases:
+    for stage, path, content, environment, reason in cases:
         config_files.clear()
         config_files.update(original)
         if path:
             config_files[path] = content
         monkeypatch.setattr(os, 'environ', {'HOME': '/root'} | environment)
         result = helper.bounded(inputs, tmp_path)
-        assert result == dict(schema=1, inspection='failed', stage=stage)
+        expected = dict(schema=1, inspection='failed', stage=stage)
+        if reason:
+            expected['diagnostic'] = dict(check=reason, scan='initial', path_sha256=helper.digest(path),
+                file_sha256=helper.digest(content) if content is not None else None)
+        assert result == expected
+        # Exercise the actual pure controller entry for every new failure record.
+        monkeypatch.setattr(sys, 'argv', ['observer', '--validate-output'])
+        monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': result})))
+        assert helper.main() == 1
+        assert json.loads(capfd.readouterr().out) == expected
         assert 'PRIVATE_NATIVE' not in ''.join(capfd.readouterr())
         with pytest.raises(ChildProcessError):
             os.waitpid(-1, os.WNOHANG)
@@ -264,6 +276,56 @@ def test_failure_stage_disclosure_allowlist(helper, inputs, monkeypatch, capsys)
         monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': result})))
         assert helper.main() == 1
         assert json.loads(capsys.readouterr().out) == helper.failure('input')
+
+
+def test_final_scan_diagnostic_and_invalid_detail_rejection(helper, inputs, native, tmp_path, monkeypatch, capsys):
+    snapshot = helper.configuration_files
+    def configuration(path):
+        value = snapshot(path)
+        if native.events.count('snapshot') == 2:
+            raise helper.FileRejection('ini-sections', '/etc/yum.repos.d/changed.repo', 'a' * 64)
+        return value
+    monkeypatch.setattr(helper, 'configuration_files', configuration)
+    result = helper.bounded(inputs, tmp_path)
+    assert result['diagnostic'] == dict(check='ini-sections', scan='final',
+        path_sha256=helper.digest('/etc/yum.repos.d/changed.repo'), file_sha256='a' * 64)
+    invalid = []
+    for key, value in [('check', 'PRIVATE_NATIVE'), ('scan', 'PRIVATE_NATIVE'),
+                       ('path_sha256', '/PRIVATE_NATIVE'), ('file_sha256', 'PRIVATE_NATIVE'),
+                       ('raw', 'PRIVATE_NATIVE'), ('check', []), ('scan', True)]:
+        record = copy.deepcopy(result)
+        record['diagnostic'][key] = value
+        invalid.append(record)
+    record = copy.deepcopy(result)
+    del record['diagnostic']['file_sha256']
+    invalid.append(record)
+    invalid.append(result | {'stage': 'native'})
+    for record in invalid:
+        monkeypatch.setattr(helper, 'observe', lambda *args: record)
+        assert helper.bounded(inputs, tmp_path) == helper.failure('worker')
+        monkeypatch.setattr(sys, 'argv', ['observer', '--validate-output'])
+        monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': record})))
+        assert helper.main() == 1
+        assert json.loads(capsys.readouterr().out) == helper.failure('input')
+
+
+def test_file_digest_uses_bytes_while_parser_keeps_universal_newlines(helper, tmp_path, monkeypatch):
+    path = tmp_path / 'comment.repo'
+    # Admission metadata is covered separately; this exercises real bounded I/O.
+    monkeypatch.setattr(helper, 'protected', lambda value, **kwargs: value)
+    monkeypatch.setattr(os, 'fstat', lambda fd: SimpleNamespace(
+        st_mode=stat.S_IFREG | 0o600, st_nlink=1, st_uid=0, st_gid=0))
+    for raw in ('# PRIVATE_NATIVE\r\n', '\r\n' * (1024 * 1024)):
+        path.write_bytes(raw.encode())
+        hashes = {}
+        assert helper.text(path, hashes=hashes) == raw.replace('\r\n', '\n')
+        assert hashes[str(path)] == helper.digest(raw)
+    path.write_bytes(b'\r\n' * (1024 * 1024 + 1))
+    hashes = {}
+    with pytest.raises(helper.FileRejection) as error:
+        helper.text(path, hashes=hashes)
+    assert error.value.detail['check'] == 'file-size'
+    assert error.value.detail['file_sha256'] is None and hashes == {}
 
 
 def test_timeout_stops_owned_worker_before_any_late_write(helper, inputs, tmp_path, monkeypatch):
@@ -386,8 +448,14 @@ def test_protected_paths_reject_unsafe_metadata(helper, monkeypatch, unsafe):
             info['st_mode'] = stat.S_IFLNK | 0o777
         return SimpleNamespace(**info)
     monkeypatch.setattr(Path, 'lstat', metadata)
-    with pytest.raises(ValueError):
-        helper.protected(target)
+    def forbidden(*args, **kwargs):
+        raise AssertionError('unsafe file must not be opened or hashed')
+    monkeypatch.setattr(os, 'open', forbidden)
+    with pytest.raises(helper.FileRejection) as error:
+        helper.text(target)
+    expected_path = target.parent if unsafe == 'parent' else target
+    assert error.value.detail == dict(check='path-type' if unsafe == 'hardlink'
+        else 'path-metadata', path_sha256=helper.digest(str(expected_path)), file_sha256=None)
 
 
 @pytest.fixture
@@ -398,7 +466,12 @@ def config_files(helper, monkeypatch):
         '/etc/dnf/plugins/versionlock.conf': '[main]\nenabled=1\nlocklist=/etc/dnf/plugins/versionlock.list\n',
         '/etc/dnf/plugins/versionlock.list': 'PRIVATE_PACKAGE_FILTER\n',
         '/usr/lib/python3.12/site-packages/dnf-plugins/versionlock.py': 'raise RuntimeError("NEVER_EXECUTE")\n'}
-    monkeypatch.setattr(helper, 'text', lambda path, **kwargs: files.get(str(path)))
+    def text(path, hashes=None, **kwargs):
+        value = files.get(str(path))
+        if hashes is not None and value is not None:
+            hashes[str(path)] = helper.digest(value)
+        return value
+    monkeypatch.setattr(helper, 'text', text)
     monkeypatch.setattr(helper, 'entries', lambda directory:
         sorted(Path(path) for path in files if str(Path(path).parent) == directory))
     monkeypatch.setattr(helper, 'standard_directory', lambda path: path)

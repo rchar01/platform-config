@@ -31,6 +31,7 @@ POLICY_SHA256 = 'c32d24dc5f1de52199987ffc85c83afed78a01687d1da65d47ba2a76f5ceb5c
 MAX_OUTPUT = 131072
 WALL_SECONDS = 60
 STAGE = 'input'
+SCAN = None
 STAGES = {'input', 'configuration', 'native', 'observation', 'timeout', 'worker',
           'interrupted', 'cleanup', 'complete', 'environment', 'dnf',
           'configuration-files', 'plugin-layout', 'plugin-config', 'plugin-options',
@@ -44,6 +45,12 @@ BOOLS = ('gpgcheck', 'repo_gpgcheck', 'sslverify', 'proxy_sslverify', 'skip_if_u
 FILTERS = ('excludepkgs', 'includepkgs')
 ID = r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}'
 DIGEST = r'[a-f0-9]{64}'
+FILE_CHECKS = frozenset(('path-syntax path-missing path-metadata path-type path-stat '
+    'file-open file-metadata file-read file-size directory-read directory-count '
+    'alias-target ini-syntax ini-defaults ini-sections section-name section-duplicate '
+    'option-name storage-path glob-reference variable-name variable-value '
+    'plugin-name plugin-sections plugin-options plugin-locklist plugin-boolean '
+    'plugin-code-name').split())
 RELEASE = r'10(?:\.[0-9]{1,3})?'
 # Unknown options fail closed before the native reader can follow paths. These
 # ordinary options have no external input paths; filters are disclosed as hashes.
@@ -58,8 +65,16 @@ MAIN_OPTIONS = REPO_OPTIONS | set(('plugins reposdir varsdir pluginpath pluginco
     'disable_excludes protected_packages protect_running_kernel').split())
 
 
-def require(value):
+class FileRejection(ValueError):
+    def __init__(self, check, path, file_sha256=None):
+        super().__init__('source-inspection-rejected')
+        self.detail = dict(check=check, path_sha256=digest(str(path)), file_sha256=file_sha256)
+
+
+def require(value, check=None, path=None, file_sha256=None):
     if not value:
+        if check is not None:
+            raise FileRejection(check, path, file_sha256)
         raise ValueError('source-inspection-rejected')
 
 
@@ -74,37 +89,56 @@ def matches(value, pattern):
 def protected(path, *, optional=False, directory=False):
     """The qualifier's protected-path contract, without importing active code."""
     path = Path(path)
-    require(path.is_absolute() and str(path) == os.path.normpath(str(path)))
+    require(path.is_absolute() and str(path) == os.path.normpath(str(path)), 'path-syntax', path)
     for part in [*reversed(path.parents), path]:
         try:
             info = part.lstat()
         except FileNotFoundError:
-            require(optional)
+            require(optional, 'path-missing', part)
             return None
-        require(info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022)
+        except OSError:
+            raise FileRejection('path-stat', part) from None
+        require(info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022, 'path-metadata', part)
         require(stat.S_ISDIR(info.st_mode) if part != path or directory
-                else stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+                else stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'path-type', part)
     return path
 
 
-def text(path, *, optional=False):
+def text(path, *, optional=False, hashes=None):
     if protected(path, optional=optional) is None:
         return None
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as stream:
-        info = os.fstat(stream.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                and info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022)
-        content = stream.read(1024 * 1024 + 1)
-    require(len(content) <= 1024 * 1024)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise FileRejection('file-open', path) from None
+    try:
+        with os.fdopen(fd, newline='') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022,
+                    'file-metadata', path)
+            # Each normalized character occupies at most two untranslated
+            # characters (CRLF). Retain the original normalized-character cap.
+            raw = stream.read(2 * (1024 * 1024 + 1))
+            encoding = stream.encoding
+    except (OSError, UnicodeError):
+        raise FileRejection('file-read', path) from None
+    content = raw.replace('\r\n', '\n').replace('\r', '\n')
+    require(len(content) <= 1024 * 1024, 'file-size', path)
+    if hashes is not None:
+        hashes[str(path)] = hashlib.sha256(raw.encode(encoding)).hexdigest()
+    # Preserve the original universal-newline parsing, but bind diagnostics to bytes.
     return content
 
 
 def entries(directory):
     if protected(directory, optional=True, directory=True) is None:
         return []
-    result = sorted(Path(directory).iterdir())
-    require(len(result) <= 128)
+    try:
+        result = sorted(Path(directory).iterdir())
+    except OSError:
+        raise FileRejection('directory-read', directory) from None
+    require(len(result) <= 128, 'directory-count', directory)
     return result
 
 
@@ -114,9 +148,13 @@ def standard_directory(directory):
     path = Path(directory)
     if directory in ('/etc/yum/vars', '/etc/yum/protected.d') and path.is_symlink():
         protected('/etc/yum', directory=True)
-        info = path.lstat()
+        try:
+            info = path.lstat()
+            target = os.readlink(path)
+        except OSError:
+            raise FileRejection('path-stat', path) from None
         require(info.st_uid == info.st_gid == 0 and info.st_nlink == 1
-                and os.readlink(path) == '../dnf/' + path.name)
+                and target == '../dnf/' + path.name, 'alias-target', path)
         canonical = '/etc/dnf/' + path.name
         protected(canonical, directory=True)
         return canonical
@@ -138,10 +176,18 @@ def configuration_files(pluginpath):
     files, ids, plugins, variables = {}, set(), {}, {}
 
     def read(path, optional=False):
-        value = text(path, optional=optional)
-        if value is not None:
-            files[str(path)] = digest(value)
-        return value
+        return text(path, optional=optional, hashes=files)
+
+    def check(value, reason, path):
+        require(value, reason, path, files.get(str(path)))
+
+    def parse(path, content):
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        try:
+            parser.read_string(content)
+        except configparser.Error:
+            raise FileRejection('ini-syntax', path, files.get(str(path))) from None
+        return parser
 
     configs = [('/etc/dnf/dnf.conf', read('/etc/dnf/dnf.conf'))]
     for directory in REPOSDIR:
@@ -149,38 +195,38 @@ def configuration_files(pluginpath):
             if path.suffix == '.repo':
                 configs.append((str(path), read(path)))
     for path, content in configs:
-        parser = configparser.ConfigParser(interpolation=None, strict=True)
-        parser.read_string(content)
-        require(not parser.defaults() and parser.sections())
+        parser = parse(path, content)
+        check(not parser.defaults(), 'ini-defaults', path)
+        check(parser.sections(), 'ini-sections', path)
         for section in parser.sections():
-            require(matches(section, ID))
+            check(matches(section, ID), 'section-name', path)
             if section != 'main':
-                require(section not in ids)
+                check(section not in ids, 'section-duplicate', path)
                 ids.add(section)
             allowed = MAIN_OPTIONS if section == 'main' else REPO_OPTIONS
             for key, value in parser.items(section):
-                require(key in allowed)
+                check(key in allowed, 'option-name', path)
                 if key in WRITE_PATHS:
                     # Isolation is an observer implementation detail, not license
                     # to accept an unknown original storage layout.
-                    require(value == {'cachedir': '/var/cache/dnf', 'system_cachedir': '/var/cache/dnf',
-                        'persistdir': '/var/lib/dnf', 'logdir': '/var/log'}[key])
+                    check(value == {'cachedir': '/var/cache/dnf', 'system_cachedir': '/var/cache/dnf',
+                        'persistdir': '/var/lib/dnf', 'logdir': '/var/log'}[key], 'storage-path', path)
                 if 'glob:' in value:
-                    require(key == 'protected_packages')
-                    require(all(not token.startswith('glob:') or token in (
+                    check(key == 'protected_packages', 'glob-reference', path)
+                    check(all(not token.startswith('glob:') or token in (
                         'glob:/etc/dnf/protected.d/*.conf', 'glob:/etc/yum/protected.d/*.conf')
-                        for token in value.replace(',', ' ').split()))
+                        for token in value.replace(',', ' ').split()), 'glob-reference', path)
     require(len(ids) <= 64)
     for directory in VARSDIR:
         variables[directory] = {}
         for path in entries(standard_directory(directory)):
-            require(matches(path.name, r'[A-Za-z0-9_]{1,64}'))
+            check(matches(path.name, r'[A-Za-z0-9_]{1,64}'), 'variable-name', path)
             value = read(path)
             # Native update_from_etc reads only the first line and removes LF,
             # not arbitrary whitespace. Do not silently normalize that value.
             first = value.split('\n', 1)[0]
-            require(len(value) <= 4096 and matches(first, r'[A-Za-z0-9_./-]{0,256}')
-                    and '..' not in first.split('/'))
+            check(len(value) <= 4096 and matches(first, r'[A-Za-z0-9_./-]{0,256}')
+                    and '..' not in first.split('/'), 'variable-value', path)
             variables[directory][path.name] = first
     for directory in ('/etc/dnf/protected.d', '/etc/yum/protected.d'):
         for path in entries(standard_directory(directory)):
@@ -190,28 +236,31 @@ def configuration_files(pluginpath):
         STAGE = 'plugin-layout'
         if path.name == 'versionlock.list':
             continue
-        require(path.suffix == '.conf' and matches(path.stem, r'[A-Za-z0-9_-]{1,64}'))
+        check(path.suffix == '.conf' and matches(path.stem, r'[A-Za-z0-9_-]{1,64}'), 'plugin-name', path)
         STAGE = 'plugin-config'
         content = read(path)
-        parser = configparser.ConfigParser(interpolation=None, strict=True)
-        parser.read_string(content)
-        require(not parser.defaults() and parser.sections() == ['main'])
+        parser = parse(path, content)
+        check(not parser.defaults() and parser.sections() == ['main'], 'plugin-sections', path)
         STAGE = 'plugin-options'
         allowed = {'enabled', 'locklist', 'follow_obsoletes'} if path.stem == 'versionlock' else {'enabled'}
-        require(set(parser['main']) <= allowed)
+        check(set(parser['main']) <= allowed, 'plugin-options', path)
         if parser.has_option('main', 'locklist'):
-            require(parser.get('main', 'locklist') == LOCK)
-        if parser.has_option('main', 'follow_obsoletes'):
-            parser.getboolean('main', 'follow_obsoletes')
+            check(parser.get('main', 'locklist') == LOCK, 'plugin-locklist', path)
+        try:
+            if parser.has_option('main', 'follow_obsoletes'):
+                parser.getboolean('main', 'follow_obsoletes')
+            enabled = parser.getboolean('main', 'enabled', fallback=True)
+        except ValueError:
+            raise FileRejection('plugin-boolean', path, files.get(str(path))) from None
         plugins[path.stem] = dict(name=path.stem, config_sha256=digest(content), code_sha256='',
-            configured_enabled=parser.getboolean('main', 'enabled', fallback=True))
+            configured_enabled=enabled)
     STAGE = 'configuration-files'
     lock = read(LOCK, optional=True)
     for path in entries(pluginpath):
         if path.name == '__pycache__':
             protected(path, directory=True)
             continue  # No bytecode is loaded or executed.
-        require(path.suffix == '.py' and matches(path.stem, r'[A-Za-z0-9_-]{1,64}'))
+        check(path.suffix == '.py' and matches(path.stem, r'[A-Za-z0-9_-]{1,64}'), 'plugin-code-name', path)
         content = read(path)
         record = plugins.setdefault(path.stem, dict(name=path.stem, config_sha256='',
             code_sha256='', configured_enabled=True))
@@ -292,8 +341,17 @@ def validate_output(result, policy):
     require(type(result) is dict and type(result.get('schema')) is int and result['schema'] == 1)
     require(result.get('inspection') in ('complete', 'failed'))
     if result['inspection'] == 'failed':
-        require(set(result) == {'schema', 'inspection', 'stage'}
+        require(set(result) in ({'schema', 'inspection', 'stage'},
+                               {'schema', 'inspection', 'stage', 'diagnostic'})
                 and result['stage'] in STAGES - {'complete'})
+        if 'diagnostic' in result:
+            require(result['stage'] in {'configuration-files', 'plugin-layout', 'plugin-config', 'plugin-options'})
+            detail = result['diagnostic']
+            require(type(detail) is dict and set(detail) == {'check', 'scan', 'path_sha256', 'file_sha256'})
+            require(type(detail['check']) is str and detail['check'] in FILE_CHECKS
+                    and detail['scan'] in ('initial', 'final')
+                    and matches(detail['path_sha256'], DIGEST)
+                    and (detail['file_sha256'] is None or matches(detail['file_sha256'], DIGEST)))
         return result
     require(set(result) == {'schema', 'inspection', 'stage', 'dnf_version', 'scope', 'releasever',
         'rpm_releasever', 'releasever_variables', 'varsdir', 'repositories', 'settings', 'plugins',
@@ -371,7 +429,8 @@ def isolated(conf, root):
 
 
 def observe(values, workspace):
-    global STAGE
+    global STAGE, SCAN
+    SCAN = None
     policy = validate_input(values)
     STAGE = 'environment'
     environment()
@@ -379,7 +438,9 @@ def observe(values, workspace):
     import dnf
 
     require(dnf.VERSION == '4.20.0')
+    SCAN = 'initial'
     original = configuration_files(dnf.const.PLUGINPATH)
+    SCAN = None
     STAGE = 'native-configuration'
     errors = NativeErrors()
     logging.getLogger().addHandler(errors)
@@ -430,7 +491,9 @@ def observe(values, workspace):
             for key in record['gpgkey']:
                 text(key[len('file://'):])
             repos[repo.id] = record
+        SCAN = 'final'
         current = configuration_files(dnf.const.PLUGINPATH)
+        SCAN = None
         STAGE = 'observation'
         require(current == original)
         variables = [dict(path=directory + '/' + name, present=name in original['variables'][directory],
@@ -469,6 +532,10 @@ def bounded(values, workspace, seconds=WALL_SECONDS):
         os.chdir(workspace)
         try:
             result = observe(values, workspace)
+        except FileRejection as error:
+            result = failure(STAGE)
+            if SCAN in ('initial', 'final'):
+                result['diagnostic'] = error.detail | {'scan': SCAN}
         except BaseException:
             result = failure(STAGE)
         with os.fdopen(writer, 'wb') as stream:

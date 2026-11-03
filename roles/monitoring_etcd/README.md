@@ -12,6 +12,8 @@ The separate [native source observer](../../docs/monitoring-etcd-host-preparatio
 reads DNF configuration before plugins or metadata when private repository policy
 is unresolved. It retains false readiness and never chooses policy or authorizes
 preparation; post-plugin source and package qualification remain separate.
+Rejected configuration scans report fixed check codes and hashed input identities
+for diagnosis; unsafe files are rejected before content hashing.
 
 The separate [initial host preparation](../../docs/monitoring-etcd-host-preparation.md)
 entry prepares tooling, Podman and the pinned image before PKI or source staging.

@@ -99,7 +99,9 @@
   no metadata, sack/solver, plugin execution, package, image or service actions.
   False readiness and absent source policy are admissible. Bound and validate
   releasever provenance and credential-free source fields before disclosure;
-  failures expose only allowlisted stages.
+  failures expose only allowlisted stages and bounded scan diagnostics (fixed
+  check codes and path/content hashes, never raw values). Unsafe inputs must fail
+  before content hashing; validate the complete diagnostic at both transport ends.
   Preserve diagnostic separation of environment/DNF, file and plugin-layout/
   config/options guards from native configuration, without exposing raw inputs
   or relaxing admission for distribution-shipped plugin files.

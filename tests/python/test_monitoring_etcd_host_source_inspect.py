@@ -36,8 +36,10 @@ class ActionModule(ActionBase):
         report = json.loads(Path(v['fixture_source_report']).read_text())
         scenario = v.get('fixture_source_scenario', '')
         if scenario == 'failure':
-            return dict(changed=False, rc=1, stderr='', stdout=json.dumps(
-                dict(schema=1, inspection='failed', stage=v.get('fixture_failure_stage', 'configuration'))))
+            result = dict(schema=1, inspection='failed', stage=v.get('fixture_failure_stage', 'configuration'))
+            if 'fixture_failure_diagnostic' in v:
+                result['diagnostic'] = v['fixture_failure_diagnostic']
+            return dict(changed=False, rc=1, stderr='', stdout=json.dumps(result))
         if scenario == 'extra':
             report['raw'] = 'PRIVATE_NATIVE'
         if scenario == 'counter':
@@ -136,13 +138,16 @@ def test_entire_output_is_revalidated_before_any_source_disclosure(source_play, 
 
 def test_sanitized_native_failure_remains_failure(source_play):
     run, calls, _, _ = source_play
-    stages = ['environment', 'plugin-options']
+    stages = ['configuration-files', 'plugin-options']
     result = run(override={host: {'fixture_source_scenario': 'failure', 'fixture_failure_stage': stage}
+        | ({'fixture_failure_diagnostic': dict(check='ini-sections', scan='initial',
+            path_sha256='a' * 64, file_sha256='b' * 64)} if host == HOSTS[0] else {})
         for host, stage in zip(HOSTS, stages)}).assert_failure()
     assert len(calls()) == 3
     for stage in stages:
         assert stage in result.stdout
     assert 'native_config_without_plugins' in result.stdout
+    assert 'ini-sections' in result.stdout
     assert 'no package preparation was authorized' in result.stdout
 
 

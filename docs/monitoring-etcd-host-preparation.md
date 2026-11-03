@@ -168,7 +168,7 @@ plugin configuration/code are represented by bounded presence/settings and hashe
 plugin files are never imported. Release provenance includes RPM-detected
 releasever and ordered configured releasever-variable paths/values.
 
-Failed observations disclose only a fixed stage, never raw errors or configuration.
+Failed observations disclose a fixed stage, never raw errors or configuration.
 Before native source reads, stages distinguish `environment`, `dnf` (import/version),
 `configuration-files`, `plugin-layout` (directory entries), `plugin-config`
 (protected reads, parsing and sections), `plugin-options` (keys and values), and
@@ -178,6 +178,25 @@ rejected check group, not permission to remove files or relax policy. For exampl
 the current scanner rejects plugin subdirectories, extra configuration sections
 and non-versionlock options other than `enabled`, even when distribution-shipped.
 Review the observed stage before proposing a separately tested compatibility fix.
+
+Individual file/directory scan rejections additionally report a bounded `diagnostic` object:
+`check` is a fixed rejection code, `scan` is `initial` or `final`, `path_sha256`
+identifies the rejected path without printing it, and `file_sha256` identifies
+the safely read file bytes. The content digest is `null` for failures before a
+safe complete read, including unsafe metadata and directory-entry rejection;
+the observer never opens an unsafe file just to hash it. Parent-path failures
+identify that parent. Both output validators reject unknown codes, extra fields
+and malformed digests; older stage-only failures remain accepted.
+Aggregate count limits retain stage-only failures rather than identify an
+unrelated file.
+
+For example, `ini-sections` with a file digest identifies an empty/comment-only
+INI input rejected by the current scanner. Compare the digest with the static
+inspection's repository-file hashes; a reason code alone does not establish the
+filename. `initial` and `final` distinguish admission from the post-native rescan.
+Content hashes use original bytes while parsing retains universal-newline
+handling. These diagnostics do not admit previously rejected inputs or authorize
+preparation.
 
 The observer admits only the protected stock `/etc/yum/vars -> ../dnf/vars` and
 `/etc/yum/protected.d -> ../dnf/protected.d` aliases, retaining native directory
