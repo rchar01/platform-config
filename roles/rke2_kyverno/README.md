@@ -61,6 +61,25 @@ Installation check mode only inspects prerequisites/ownership and predicts the
 source write; it neither creates the namespace nor waits for a fresh installation.
 Standalone smoke also works in check mode and never publishes a manifest.
 
+## GitLab Installation
+
+The isolated `platform-ci` component `rke2-kyverno` calls fixed CI-only routes
+`rke2-kyverno-plan` and `rke2-kyverno-apply`. Both select the complete nonempty
+`rke2_servers` group with explicit boolean enablement. Transport-only controller
+JSON is snapshotted before inventory resolution; workers are not SSH targets.
+The original inventory order still determines the sole bootstrap writer.
+
+Plan runs connectivity and installation check/diff. Manual apply repeats that
+check, runs the existing installation/readiness play, a real zero-change second
+apply, a zero-change post-check and standalone smoke. Every phase requires
+complete successful server evidence before the next begins. CI owns scoped SSH
+Files, strict source fetch, the shared writer lock and restricted summaries.
+
+For initial dev qualification, use GitLab first, then run the Make check/smoke
+above at the same config/private revisions. An optional Make apply should also
+report zero changes. Run these sequentially; GitLab's writer lock does not cover
+workstation Make. The CI routes do not join ordinary RKE2 convergence.
+
 ## Configuration and Lifecycle
 
 | Variable | Default | Purpose |
@@ -102,5 +121,6 @@ Focused offline tests use local files and synthetic Kubernetes responses:
 
 ```bash
 PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
-  timeout 360s python -m pytest -n 0 -x --durations=10 tests/python/test_rke2_kyverno.py
+  timeout 360s python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_rke2_kyverno.py tests/python/test_rke2_kyverno_operations.py
 ```

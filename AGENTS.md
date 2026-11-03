@@ -367,6 +367,12 @@
   Refuse foreign source/live ownership and competing HelmChartConfig. Policies
   and native Runner admission remain separately owned; readiness is not a live
   AdmissionReview or enforcement proof. See `roles/rke2_kyverno/README.md`.
+  CI-only `rke2-kyverno-plan/apply` require the complete nonempty coherent server
+  group, explicit boolean enablement and transport snapshots before inventory.
+  Preserve inventory bootstrap order and server-only SSH scope. Manual apply
+  repeats check, then install/readiness, real zero-change replay, post-check and
+  standalone smoke with complete phase evidence. Keep Make usable and policies
+  separately owned; no inclusion in ordinary RKE2 convergence.
 
 - RKE2 smoke reads each inventory node's declared `rke2_extra_config.node-label`
   entries and requires matching live labels, allowing unrelated labels. Keep this

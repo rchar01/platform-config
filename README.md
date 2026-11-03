@@ -112,8 +112,10 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
 
 - **Kyverno controller:** the standalone [Kyverno role](roles/rke2_kyverno/README.md)
   installs the pinned upstream chart and digest-pinned images, with check-mode
-  prediction, installation readiness and read-only smoke. Private inventory opts
-  in; the default sizing is for dev. Workload policies are deployed separately.
+  prediction, installation readiness and read-only smoke. The isolated GitLab
+  plan/manual-apply pair adds zero-change replay and post-check; Make remains
+  supported. Private inventory opts in; the default sizing is for dev. Workload
+  policies are deployed separately.
 - **Scheduling labels:** RKE2 smoke checks inventory-declared `rke2_extra_config.node-label`
   entries against live Node labels, allowing unrelated labels and reporting missing
   or incorrect values without changing nodes.

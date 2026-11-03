@@ -15,6 +15,11 @@ from typing import Any
 
 
 OPERATIONS = {
+    "rke2-kyverno-plan": ("inventory", "connectivity", "kyverno-check"),
+    "rke2-kyverno-apply": (
+        "inventory", "connectivity", "kyverno-check", "kyverno-apply",
+        "kyverno-idempotence", "kyverno-post-check", "kyverno-smoke",
+    ),
     "monitoring-etcd-host-inspect": (
         "inventory", "connectivity", "monitoring-etcd-host-inspect",
     ),
@@ -281,6 +286,7 @@ MONITORING_HOST_OPERATIONS = frozenset({
     "monitoring-etcd-host-source-inspect",
 })
 KUBE_BENCH_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-kube-bench-"))
+KYVERNO_OPERATIONS = frozenset({"rke2-kyverno-plan", "rke2-kyverno-apply"})
 INGRESS_NONE_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-ingress-none-"))
 CALICO_MTU_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-calico-mtu-canary-"))
 REGISTRY_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("registry-"))
@@ -293,11 +299,14 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | MONITORING_HOST_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | KYVERNO_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | MONITORING_HOST_OPERATIONS | {"rke2-deployment-runners-smoke"}
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(
     {
+        "kyverno-idempotence",
+        "kyverno-post-check",
+        "kyverno-smoke",
         "monitoring-etcd-host-inspect",
         "monitoring-etcd-host-source-inspect",
         "monitoring-etcd-host-qualify",
@@ -791,6 +800,29 @@ def command_hosts(args: argparse.Namespace) -> None:
                         "role": "server" if node in servers else "agent"})
     elif node is not None and operation not in OPENBAO_PKI_OPERATIONS | CALICO_MTU_OPERATIONS:
         raise SummaryError
+    elif operation in KYVERNO_OPERATIONS:
+        selected = group_hosts(inventory, "rke2_servers")
+        agents = group_hosts(inventory, "rke2_agents")
+        if not selected or selected & agents or group_hosts(inventory, "rke2_cluster") != selected | agents:
+            raise SummaryError
+        metadata = inventory.get("_meta", {})
+        hostvars = metadata.get("hostvars") if isinstance(metadata, dict) else None
+        if not isinstance(hostvars, dict) or getattr(args, "controller_vars", None) is None:
+            raise SummaryError
+        for host in sorted(selected):
+            values = hostvars.get(host)
+            if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}", host) is None
+                    or host in inventory or host in {"all", "ungrouped"}
+                    or re.fullmatch(r"[0-9.]+", host)
+                    or not isinstance(values, dict) or values.get("rke2_kyverno_enabled") is not True):
+                raise SummaryError
+            records.append({"schema": 1, "kind": "host", "host": host, "role": "server"})
+        transport = transport_controller_vars(args.controller_vars)
+        if ("platform_ci_ssh_private_key_files" in transport
+                and set(transport["platform_ci_ssh_private_key_files"]) != selected):
+            raise SummaryError
+        if "platform_ci_ssh_private_key_files_by_target" in transport:
+            validate_target_keys(transport, hostvars, selected)
     elif operation in MONITORING_HOST_OPERATIONS:
         selected = group_hosts(inventory, "monitoring")
         excluded = set().union(*(group_hosts(inventory, group) for group in (

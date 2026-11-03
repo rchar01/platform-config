@@ -7,6 +7,7 @@ usage() {
     'CI-only read-only monitoring inspection: monitoring-etcd-host-inspect' \
     'CI-only monitoring DNF source observation: monitoring-etcd-host-source-inspect' \
     'CI-only initial monitoring host preparation: monitoring-etcd-host-prepare-plan, monitoring-etcd-host-prepare' \
+    'CI-only Kyverno controller: rke2-kyverno-plan, rke2-kyverno-apply' \
     'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-stopped-repair-plan, registry-stopped-repair, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
     'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
@@ -104,6 +105,7 @@ case "$operation" in
   rke2-host-aliases-plan | rke2-host-aliases-apply | monitoring-etcd-host-inspect) ;;
   monitoring-etcd-host-prepare-plan | monitoring-etcd-host-prepare) ;;
   monitoring-etcd-host-source-inspect) ;;
+  rke2-kyverno-plan | rke2-kyverno-apply) ;;
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
   rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
@@ -291,6 +293,12 @@ openbao_active=false
 ingress_none=false
 calico_mtu=false
 case "$operation" in
+  rke2-kyverno-plan | rke2-kyverno-apply)
+    [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "Kyverno routes require the GitLab CI lane"
+    if [[ $operation == rke2-kyverno-apply ]]; then
+      [[ ${CI_JOB_MANUAL:-} == true ]] || fail "Kyverno apply requires a manual action"
+    fi
+    ;;
   monitoring-etcd-host-inspect)
     [[ ${CI:-} == true ]] || fail "Monitoring host inspection requires the CI lane"
     ;;
@@ -361,7 +369,7 @@ if [[ $operation == storage-apply || $operation == openbao-storage-check || $ope
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
 fi
-if [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-* || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
+if [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-* || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-kyverno-* || $operation == rke2-deployment-runners-smoke ]]; then
   "$summary_tool" transport-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" ||
     fail "$operation controller-vars must be transport-only JSON"
@@ -429,7 +437,7 @@ extra_vars=(--extra-vars "@$controller_vars")
 summary_host_args=()
 if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   summary_host_args=(--node "$node")
-elif [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-* || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-deployment-runners-smoke ]]; then
+elif [[ $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-* || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-kyverno-* || $operation == rke2-deployment-runners-smoke ]]; then
   summary_host_args=(--controller-vars "$controller_vars")
   if [[ $operation == openbao-pki-* || $calico_mtu == true ]]; then
     summary_host_args+=(--node "$node")
@@ -623,6 +631,23 @@ case "$operation" in
 esac
 
 case "$operation" in
+  rke2-kyverno-plan | rke2-kyverno-apply)
+    require_phase_evidence inventory
+    ping_group connectivity rke2_servers
+    require_phase_evidence connectivity
+    run_playbook kyverno-check playbooks/kyverno.yml rke2_servers --check --diff
+    require_phase_evidence kyverno-check
+    if [[ $operation == rke2-kyverno-apply ]]; then
+      run_playbook kyverno-apply playbooks/kyverno.yml rke2_servers
+      require_phase_evidence kyverno-apply
+      run_playbook kyverno-idempotence playbooks/kyverno.yml rke2_servers
+      require_phase_evidence kyverno-idempotence
+      run_playbook kyverno-post-check playbooks/kyverno.yml rke2_servers --check --diff
+      require_phase_evidence kyverno-post-check
+      run_playbook kyverno-smoke playbooks/smoke-kyverno.yml rke2_servers
+      require_phase_evidence kyverno-smoke
+    fi
+    ;;
   openbao-kubernetes-configure-plan | openbao-kubernetes-configure)
     require_phase_evidence inventory
     ping_group connectivity openbao
