@@ -11,8 +11,7 @@ the release and workloads use the dedicated `kyverno` namespace.
   **3.9.2**, application **1.19.2**. The role supports the 3.9.x / 1.19.x family;
   update chart and image pins together after reviewing upstream changes.
 - [Kyverno support](https://kyverno.io/docs/installation/releases/): Kubernetes
-  **1.33–1.35**. Installation checks the running API version. The dev inventory's
-  RKE2 `v1.35.5+rke2r2` is within that range.
+  **1.33–1.35**. The role checks the running API version before installation.
 - An existing active RKE2 server, its native kubectl/admin kubeconfig, and a
   protected RKE2 manifest directory. The play selection must include the first
   inventory server, which is the sole writer and probe host.
@@ -25,10 +24,13 @@ the release and workloads use the dedicated `kyverno` namespace.
   Kyverno manages its webhook certificates; external cert-manager/OpenBao setup
   is not required.
 
-Fresh installation requires an absent `kyverno` namespace and HelmChart. An
-existing installation must have this role's protected source and matching live
-chart. Foreign sources, symlinks and a separate `kyverno` HelmChartConfig are
-rejected before publication. This entry point does not adopt another installation.
+Keep TLS verification enabled for chart downloads and Kubernetes API access.
+
+For a new installation, the `kyverno` namespace and HelmChart must be absent.
+For an existing installation, the protected manifest must belong to this role and
+match the live HelmChart. The role rejects unrecognized manifests, symlinks and
+a separate `kyverno` HelmChartConfig before writing. It does not adopt other
+installations.
 
 ## Dev Installation
 
@@ -47,8 +49,8 @@ make check ENV=dev PLAYBOOK=playbooks/kyverno.yml LIMIT=rke2_servers
 make apply ENV=dev PLAYBOOK=playbooks/kyverno.yml LIMIT=rke2_servers
 ```
 
-Repeat the real apply to confirm `changed=0`, then run a zero-change check and
-the standalone read-only smoke:
+Run apply again to check idempotence, then run check mode and standalone smoke.
+All three commands must report `changed=0`:
 
 ```bash
 make apply ENV=dev PLAYBOOK=playbooks/kyverno.yml LIMIT=rke2_servers
@@ -56,29 +58,28 @@ make check ENV=dev PLAYBOOK=playbooks/kyverno.yml LIMIT=rke2_servers
 make apply ENV=dev PLAYBOOK=playbooks/smoke-kyverno.yml LIMIT=rke2_servers
 ```
 
-Normal installation automatically runs the same smoke tasks after publication.
-Installation check mode only inspects prerequisites/ownership and predicts the
-source write; it neither creates the namespace nor waits for a fresh installation.
-Standalone smoke also works in check mode and never publishes a manifest.
+Apply runs smoke checks after writing the manifest. Check mode inspects
+prerequisites and ownership and reports planned file changes; it does not create
+the namespace or wait for a new installation. Standalone smoke uses the read-only
+role tasks, respects inventory overrides and also works in check mode.
 
 ## GitLab Installation
 
-The isolated `platform-ci` component `rke2-kyverno` calls fixed CI-only routes
-`rke2-kyverno-plan` and `rke2-kyverno-apply`. Both select the complete nonempty
-`rke2_servers` group with explicit boolean enablement. Transport-only controller
-JSON is snapshotted before inventory resolution; workers are not SSH targets.
-The original inventory order still determines the sole bootstrap writer.
+The `platform-ci` component `rke2-kyverno` runs two CI-only commands:
+`rke2-kyverno-plan` and `rke2-kyverno-apply`. Both operate on every host in
+`rke2_servers` and require `rke2_kyverno_enabled: true` on each. The group must be
+nonempty and consistent with `rke2_cluster` and `rke2_agents`.
 
-Plan runs connectivity and installation check/diff. Manual apply repeats that
-check, runs the existing installation/readiness play, a real zero-change second
-apply, a zero-change post-check and standalone smoke. Every phase requires
-complete successful server evidence before the next begins. CI owns scoped SSH
-Files, strict source fetch, the shared writer lock and restricted summaries.
+The launcher accepts transport-only controller JSON and copies it before reading
+inventory. It connects only to servers; the first server in inventory order writes
+the manifest and runs Kubernetes checks.
 
-For initial dev qualification, use GitLab first, then run the Make check/smoke
-above at the same config/private revisions. An optional Make apply should also
-report zero changes. Run these sequentially; GitLab's writer lock does not cover
-workstation Make. The CI routes do not join ordinary RKE2 convergence.
+Plan checks connectivity and runs Ansible check/diff. Apply repeats the check,
+installs the controller and waits for readiness, then runs a second apply,
+post-check and standalone smoke. These last three steps must report zero changes.
+Every server must pass each phase before the next starts. For component setup,
+File variables, approvals and reports, see `platform-ci/docs/rke2-kyverno.md` at
+the selected component revision.
 
 ## Configuration and Lifecycle
 
@@ -88,8 +89,8 @@ workstation Make. The CI routes do not join ordinary RKE2 convergence.
 | `rke2_kyverno_chart_repo` | `https://kyverno.github.io/kyverno/` | HTTPS indexed chart repository. |
 | `rke2_kyverno_chart_version` | `3.9.2` | Exact stable chart version. |
 | `rke2_kyverno_admission_replicas` | `1` | Positive integer; other controllers use one replica each. |
-| `rke2_kyverno_image_tags` | Reviewed 1.19.2 tag/digest map | All controller, init, migration, cleanup and test image pins. |
-| `rke2_kyverno_wait_seconds` | `600` | Bounded readiness waits; Helm's own timeout is ten minutes. |
+| `rke2_kyverno_image_tags` | Pinned 1.19.2 tag/digest map | All controller, init, migration, cleanup and test image pins. |
+| `rke2_kyverno_wait_seconds` | `600` | Readiness timeout per check; Helm's own timeout is ten minutes. |
 
 Dev defaults are single-replica, not an HA deployment. Resource settings,
 scheduling and webhook namespace exclusions retain the pinned chart defaults.
@@ -101,7 +102,8 @@ source rewriting does not cause repeated Ansible changes. Helm uses
 `failurePolicy: abort` to retain failed installations for diagnosis rather than
 automatically uninstalling/reinstalling CRDs. Inspect the `helm-install-kyverno`
 Job and Kyverno Pods after a failure; do not treat a failed apply as rollback.
-Exclude simultaneous Helm/manual edits or RKE2 migrations during installation.
+Do not run Helm commands, edit the manifest or migrate RKE2 while installation
+is running.
 
 Setting enablement to false skips the role; it does not uninstall Kyverno.
 Uninstallation, minor-version migration and workload policies require separate
@@ -113,9 +115,8 @@ Smoke checks the exact HelmChart, absence of overriding HelmChartConfig, a
 successful chart-owned install Job bound to the selected version/repository and
 values, four image-pinned ready Deployments, all 22 established CRDs, the policy
 validation webhook's service/CA configuration, and ready admission endpoints.
-These are controller readiness checks, not proof of an API-server AdmissionReview
-round trip or policy enforcement. Qualify those with the subsequent dev policy
-deployment before enabling enforcement.
+Smoke verifies controller readiness. It does not test API-server AdmissionReview
+requests or policy enforcement; test those separately when deploying policies.
 
 Focused offline tests use local files and synthetic Kubernetes responses:
 

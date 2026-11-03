@@ -90,9 +90,8 @@ and other secrets belong outside Git.
 - [RKE2 Deployment Runners](../roles/rke2_gitlab_deployment_runners/README.md):
   Optional apps/platform acceptance pair with separate identities/namespaces,
   externally owned RBAC, NetworkPolicies, native Pod admission and standalone smoke.
-- [RKE2 Kyverno Controller](../roles/rke2_kyverno/README.md): Standalone pinned
-  controller installation, dev sizing, check-mode prediction and read-only smoke;
-  policies have a separate deployment lifecycle.
+- [RKE2 Kyverno Controller](../roles/rke2_kyverno/README.md): Installation,
+  configuration, lifecycle and smoke.
 - [GitLab PKI Package Exchange](pki-gitlab-package.md): Integration guidance for
   schema-2 request/response payloads, target-local token custody, and the live
   GitLab rollout gate.
