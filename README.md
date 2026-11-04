@@ -304,6 +304,10 @@ reports DNF configuration before plugins or metadata, so private repository
 policy can be reviewed without guessing from the OS release.
 Metadata rejections report file type, numeric ownership and permissions alongside
 the hashed path identity to guide diagnosis.
+The observer fingerprints plugin-specific settings without imposing a shared
+plugin schema or loading installed plugins.
+Normal [Rocky base OS configuration](roles/common/README.md#dnf-variable-permissions)
+maintains the existing infrastructure variable file's permissions before packages.
 The [preparation CI pair](docs/monitoring-etcd-host-preparation.md#approved-host-preparation)
 qualifies package sources before the existing preparation check/apply, real
 zero-change replay and post-check. Private readiness and live action remain

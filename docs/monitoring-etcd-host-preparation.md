@@ -134,6 +134,15 @@ logs. The component retains only
 Developer-access artifact. Source publication, private binding
 and host preparation remain separately reviewed steps.
 
+### Base OS DNF Variable Permissions
+
+Ordinary Rocky [common convergence](../roles/common/README.md#dnf-variable-permissions)
+maintains `root:root`/`0644` for an existing `/etc/dnf/vars/infra` before packages
+in `base-os.yml`. This is desired baseline configuration, not a separate repair
+CI route. Existing development-host corrections are separately approved manual
+operations; the source observer stays read-only and must be rerun afterward.
+Permissions do not establish effective repository policy or package readiness.
+
 ### Native Source Observation
 
 Use the separate `monitoring-etcd-host-source-inspect` CI component when static
@@ -165,7 +174,18 @@ cleanup and retains no installed helper. Both its parent and a controller-local
 validation invocation check the complete result before disclosure. Source URLs
 use a narrow HTTPS grammar with only `arch`/`repo` mirror query keys. Filters and
 plugin configuration/code are represented by bounded presence/settings and hashes;
-plugin files are never imported. Release provenance includes RPM-detected
+installed plugin modules are never imported. Generic plugin configuration is
+strictly parsed and fingerprinted without a per-plugin section/option allowlist.
+Extra sections such as Copr's `[fedora]` and options such as debuginfo's
+`autoupdate` are observed as hashed data, not interpreted or followed. Only
+`[main].enabled` is interpreted; omission of that option or section uses the native
+`true` fallback. Empty/comment-only generic plugin configs use the same fallback.
+`configured_enabled` is a configuration observation, not proof of plugin execution.
+Defaults, ambiguous INI syntax and invalid enabled booleans still fail.
+Versionlock retains its exact `[main]` schema, allowed options, fixed locklist path
+and boolean checks because its fixed lock state is reported separately. Protected
+metadata, bounded reads and before/after hash agreement apply to every file.
+Release provenance includes RPM-detected
 releasever and ordered configured releasever-variable paths/values.
 
 Failed observations disclose a fixed stage, never raw errors or configuration.
@@ -174,10 +194,11 @@ Before native source reads, stages distinguish `environment`, `dnf` (import/vers
 (protected reads, parsing and sections), `plugin-options` (keys and values), and
 `native-configuration` (DNF configuration initialization/admission). Older observer
 revisions report these collectively as `configuration`. These stages identify a
-rejected check group, not permission to remove files or relax policy. For example,
-the current scanner rejects plugin subdirectories, extra configuration sections
-and non-versionlock options other than `enabled`, even when distribution-shipped.
-Review the observed stage before proposing a separately tested compatibility fix.
+rejected check group, not permission to remove files or relax policy. The scanner
+still rejects plugin subdirectories and unsafe paths. Older revisions also
+rejected generic plugin sections/options outside `[main].enabled`, including
+distribution-shipped configuration; update the observer rather than rewrite
+valid host plugin configuration to satisfy that obsolete restriction.
 
 Individual file/directory scan rejections additionally report a bounded `diagnostic` object:
 `check` is a fixed rejection code, `scan` is `initial` or `final`, `path_sha256`

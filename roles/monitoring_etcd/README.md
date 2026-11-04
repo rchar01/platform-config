@@ -15,7 +15,14 @@ preparation; post-plugin source and package qualification remain separate.
 Rejected configuration scans report fixed check codes and hashed input identities
 for diagnosis; metadata rejections include bounded type, numeric ownership and
 octal permissions from the rejecting snapshot. Unsafe files are rejected before
-content hashing.
+content hashing. Generic plugin sections/options are fingerprinted rather than
+restricted to a shared schema; only the generic enabled setting is interpreted,
+with native defaults. Protected-file, strict parsing and versionlock-specific
+checks remain; installed plugins are never loaded by this observer.
+
+The normal [Rocky base OS configuration](../common/README.md#dnf-variable-permissions)
+sets the existing infrastructure variable file's permissions before package
+convergence. Source inspection reports unsafe metadata without repairing it.
 
 The separate [initial host preparation](../../docs/monitoring-etcd-host-preparation.md)
 entry prepares tooling, Podman and the pinned image before PKI or source staging.

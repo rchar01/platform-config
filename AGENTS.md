@@ -81,6 +81,13 @@
 
 ## Monitoring Boundary
 
+- Ordinary Rocky base OS convergence uses common's `dnf_variables.yml` to keep
+  an existing `/etc/dnf/vars/infra` root-owned with mode `0644`, before package
+  convergence. Require protected parents and a root-owned single-link regular
+  file; preserve content and absence. Check predicts without writes. Existing
+  DEV metadata corrections are manual operations, not new migration CI routes;
+  source inspection remains read-only. See `roles/common/README.md`.
+
 - `monitoring-etcd-host-inspect` is an isolated CI-only read-only prerequisite
   route over the complete coherent three-host monitoring cohort. Snapshot
   transport-only inputs before inventory and require complete zero-change phase
@@ -104,8 +111,12 @@
   raw configuration values or link targets). Unsafe inputs must fail
   before content hashing; validate the complete diagnostic at both transport ends.
   Preserve diagnostic separation of environment/DNF, file and plugin-layout/
-  config/options guards from native configuration, without exposing raw inputs
-  or relaxing admission for distribution-shipped plugin files.
+  config/options guards from native configuration without exposing raw inputs.
+  Generic plugin configs are protected, bounded, strictly parsed and hash-bound
+  observations, not a shared plugin schema: allow extra sections/options and an
+  absent main section, reject defaults/ambiguous syntax and invalid main enabled
+  booleans, and use enabled's native true fallback. Keep versionlock's fixed
+  schema/path checks, rescan equality and all metadata/disclosure guards.
   Never infer policy from OS release, select it automatically or authorize
   preparation. Keep the original no-DNF
   inspector and mandatory-policy qualifier unchanged. See

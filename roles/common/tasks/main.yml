@@ -1,4 +1,8 @@
 ---
+- name: Configure Rocky DNF variable file permissions
+  ansible.builtin.import_tasks: dnf_variables.yml
+  when: ansible_facts.distribution == 'Rocky'
+
 - name: Set platform timezone
   community.general.timezone:
     name: "{{ platform_timezone }}"

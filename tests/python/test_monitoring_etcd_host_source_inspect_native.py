@@ -18,6 +18,23 @@ from types import SimpleNamespace
 import pytest
 
 
+# Upstream dnf-plugins-core 4.7.0, etc/dnf/plugins/{copr,debuginfo-install}.conf.
+# Copr bytes also match the published Rocky RPM and the rejected host digest.
+COPR_CONFIG = '''[fedora]
+hostname = copr.fedorainfracloud.org
+protocol = https
+port = 443
+
+# To add another Copr hub, make a new section with its hostname, protocol and port.
+# (protocol and port are optional and their default values are `https` and `443` respectively).
+# [name-of-hub]
+# hostname = hub-hostname
+# protocol = https (optional)
+# port = 443 (optional)
+'''
+DEBUGINFO_CONFIG = '[main]\nenabled=1\nautoupdate=0\n'
+
+
 def report():
     return dict(schema=1, inspection='complete', stage='complete', dnf_version='4.20.0',
         scope='native_config_without_plugins', releasever='10.2', rpm_releasever='10',
@@ -228,8 +245,12 @@ def test_configuration_failure_stages_through_real_worker(helper, inputs, native
         ('configuration-files', '/etc/yum.repos.d/comment.repo', '# PRIVATE_NATIVE\n', {}, 'ini-sections'),
         ('configuration-files', '/etc/yum.repos.d/bad.repo', '[PRIVATE_NATIVE\n', {}, 'ini-syntax'),
         ('plugin-layout', '/etc/dnf/plugins/copr.d', None, {}, 'plugin-name'),
-        ('plugin-config', '/etc/dnf/plugins/copr.conf', '[main]\nenabled=1\n[fedora]\n', {}, 'plugin-sections'),
-        ('plugin-options', '/etc/dnf/plugins/debuginfo-install.conf', '[main]\nenabled=1\nautoupdate=0\n', {}, 'plugin-options'),
+        ('plugin-config', '/etc/dnf/plugins/copr.conf', '[DEFAULT]\nenabled=1\n[fedora]\n', {}, 'plugin-sections'),
+        ('plugin-config', '/etc/dnf/plugins/copr.conf', '[fedora]\n[fedora]\n', {}, 'ini-syntax'),
+        ('plugin-config', '/etc/dnf/plugins/versionlock.conf', '[main]\n[extra]\n', {}, 'plugin-sections'),
+        ('plugin-options', '/etc/dnf/plugins/versionlock.conf', '[main]\nenabled=1\nautoupdate=0\n', {}, 'plugin-options'),
+        ('plugin-options', '/etc/dnf/plugins/versionlock.conf', '[main]\nfollow_obsoletes=maybe\n', {}, 'plugin-boolean'),
+        ('plugin-options', '/etc/dnf/plugins/copr.conf', '[main]\nenabled=maybe\n[fedora]\n', {}, 'plugin-boolean'),
     ]
     for stage, path, content, environment, reason in cases:
         config_files.clear()
@@ -531,6 +552,39 @@ def test_configuration_records_plugins_locks_and_vars_without_executing(helper, 
     assert result['versionlock']['nonempty'] is True
     assert result['plugins'][0]['configured_enabled'] is True
     assert 'PRIVATE_PACKAGE_FILTER' not in json.dumps(result) and 'NEVER_EXECUTE' not in json.dumps(result)
+
+
+def test_generic_plugin_configs_are_observed_without_plugin_specific_schemas(
+        helper, inputs, native, config_files, tmp_path, monkeypatch, capsys):
+    assert helper.digest(COPR_CONFIG) == '37e657939cf24783ab4ead7e58718173f4370d25af1e292413afe38c2536b669'
+    config_files.update({
+        '/etc/dnf/plugins/copr.conf': COPR_CONFIG,
+        '/etc/dnf/plugins/debuginfo-install.conf': DEBUGINFO_CONFIG,
+        '/etc/dnf/plugins/custom.conf': '[main]\nenabled=0\nlocklist=/PRIVATE_NATIVE\n'
+            'follow_obsoletes=PRIVATE_NATIVE\n[custom]\nvalue=PRIVATE_NATIVE\n',
+        '/etc/dnf/plugins/comment.conf': '# No explicit enabled setting\n',
+        '/usr/lib/python3.12/site-packages/dnf-plugins/copr.py': 'raise RuntimeError("NEVER_EXECUTE")\n',
+    })
+    monkeypatch.setattr(helper, 'configuration_files', native.configuration_files)
+    result = helper.bounded(inputs, tmp_path)
+    assert result['inspection'] == 'complete'
+    plugins = {item['name']: item for item in result['plugins']}
+    assert plugins['copr']['configured_enabled'] is True  # Native default without [main].
+    assert plugins['debuginfo-install']['configured_enabled'] is True
+    assert plugins['custom']['configured_enabled'] is False
+    assert plugins['comment']['configured_enabled'] is True
+    assert plugins['copr']['config_sha256'] == helper.digest(COPR_CONFIG)
+    assert plugins['debuginfo-install']['config_sha256'] == helper.digest(DEBUGINFO_CONFIG)
+    assert plugins['copr']['code_sha256'] == helper.digest(config_files[
+        '/usr/lib/python3.12/site-packages/dnf-plugins/copr.py'])
+    assert result['plugin_execution'] == 'not_assessed'
+    assert result['host_preparation_authorized'] is False
+    monkeypatch.setattr(sys, 'argv', ['observer', '--validate-output'])
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': result})))
+    assert helper.main() == 0
+    disclosed = capsys.readouterr().out
+    assert json.loads(disclosed) == result
+    assert all(value not in disclosed for value in ('PRIVATE_NATIVE', 'NEVER_EXECUTE', 'copr.fedorainfracloud.org'))
 
 
 def test_unknown_config_include_credentials_and_plugin_paths_fail_closed(helper, config_files):

@@ -1,0 +1,56 @@
+---
+- name: Inspect DNF variable parent directories without following links
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - /etc
+    - /etc/dnf
+    - /etc/dnf/vars
+  register: platform_dnf_variable_parents
+
+- name: Require protected existing DNF variable parent directories
+  ansible.builtin.assert:
+    that:
+      - >-
+        not item.stat.exists or
+        (item.stat.isdir | default(false) and not item.stat.islnk | default(false)
+         and item.stat.uid == 0 and item.stat.gid == 0
+         and item.stat.mode[-2:] is not search('[2367]'))
+    fail_msg: DNF variable directories must be real root-owned directories without group or other write access.
+  loop: "{{ platform_dnf_variable_parents.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Inspect the existing Rocky infrastructure variable without reading contents
+  ansible.builtin.stat:
+    path: /etc/dnf/vars/infra
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: platform_dnf_infra_variable
+
+- name: Require a regular root-owned Rocky infrastructure variable
+  ansible.builtin.assert:
+    that:
+      - platform_dnf_infra_variable.stat.isreg | default(false)
+      - not platform_dnf_infra_variable.stat.islnk | default(false)
+      - platform_dnf_infra_variable.stat.nlink == 1
+      - platform_dnf_infra_variable.stat.uid == 0
+      - platform_dnf_infra_variable.stat.gid == 0
+    fail_msg: An existing DNF infrastructure variable must be a root-owned single-link regular file.
+  when: platform_dnf_infra_variable.stat.exists
+
+- name: Configure the Rocky infrastructure variable permissions
+  ansible.builtin.file:
+    path: /etc/dnf/vars/infra
+    state: file
+    owner: root
+    group: root
+    mode: "0644"
+    follow: false
+  when: platform_dnf_infra_variable.stat.exists

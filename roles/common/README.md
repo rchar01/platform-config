@@ -47,6 +47,20 @@ while retaining hosts-file admission. Both guarded routes admit the shared
 before writes; `host_aliases.yml` repeats those same checks immediately before
 its ordinary writes. Registry clients verify applied NSS before tools and trust.
 
+## DNF Variable Permissions
+
+On Rocky hosts, ordinary common convergence sets an existing
+`/etc/dnf/vars/infra` to `root:root`, mode `0644`. `playbooks/base-os.yml` runs
+common before packages, so new environments receive this desired configuration
+as part of their normal baseline rather than a separate migration job.
+
+`tasks/dnf_variables.yml` checks that existing parents are protected root-owned
+directories and the file is root-owned, regular and single-link. It preserves
+the file's contents and does not create a missing file or select its value.
+Check mode predicts permission changes without writing. Exclude concurrent
+package/configuration changes during convergence. The file's original creator
+is not established by this policy.
+
 ## Logrotate
 
 By default the role enables `compress` in `/etc/logrotate.conf` so rotated system logs do not accumulate uncompressed on the root filesystem.

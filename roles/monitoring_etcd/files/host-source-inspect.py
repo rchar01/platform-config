@@ -248,14 +248,18 @@ def configuration_files(pluginpath):
         STAGE = 'plugin-config'
         content = read(path)
         parser = parse(path, content)
-        check(not parser.defaults() and parser.sections() == ['main'], 'plugin-sections', path)
+        # Installed plugins are never loaded here. Hash their settings without
+        # imposing a shared plugin schema; only report the generic enabled flag.
+        # Keep the fixed versionlock reporting contract separately constrained.
+        versionlock = path.stem == 'versionlock'
+        check(not parser.defaults() and (not versionlock or parser.sections() == ['main']), 'plugin-sections', path)
         STAGE = 'plugin-options'
-        allowed = {'enabled', 'locklist', 'follow_obsoletes'} if path.stem == 'versionlock' else {'enabled'}
-        check(set(parser['main']) <= allowed, 'plugin-options', path)
-        if parser.has_option('main', 'locklist'):
-            check(parser.get('main', 'locklist') == LOCK, 'plugin-locklist', path)
+        if versionlock:
+            check(set(parser['main']) <= {'enabled', 'locklist', 'follow_obsoletes'}, 'plugin-options', path)
+            if parser.has_option('main', 'locklist'):
+                check(parser.get('main', 'locklist') == LOCK, 'plugin-locklist', path)
         try:
-            if parser.has_option('main', 'follow_obsoletes'):
+            if versionlock and parser.has_option('main', 'follow_obsoletes'):
                 parser.getboolean('main', 'follow_obsoletes')
             enabled = parser.getboolean('main', 'enabled', fallback=True)
         except ValueError:
