@@ -100,7 +100,8 @@
   False readiness and absent source policy are admissible. Bound and validate
   releasever provenance and credential-free source fields before disclosure;
   failures expose only allowlisted stages and bounded scan diagnostics (fixed
-  check codes and path/content hashes, never raw values). Unsafe inputs must fail
+  check codes, path/content hashes and rejecting-lstat type/UID/GID/mode, never
+  raw configuration values or link targets). Unsafe inputs must fail
   before content hashing; validate the complete diagnostic at both transport ends.
   Preserve diagnostic separation of environment/DNF, file and plugin-layout/
   config/options guards from native configuration, without exposing raw inputs

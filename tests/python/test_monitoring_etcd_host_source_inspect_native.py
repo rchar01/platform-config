@@ -429,7 +429,7 @@ def test_main_cleans_only_owned_workspace(helper, inputs, tmp_path, monkeypatch,
     assert json.loads(capsys.readouterr().out) == (report() if outcome == 'complete' else helper.failure(outcome))
 
 
-@pytest.mark.parametrize('unsafe', ['symlink', 'writable', 'owner', 'hardlink', 'parent'])
+@pytest.mark.parametrize('unsafe', ['symlink', 'writable', 'owner', 'group', 'hardlink', 'parent'])
 def test_protected_paths_reject_unsafe_metadata(helper, monkeypatch, unsafe):
     target = Path('/etc/dnf/dnf.conf')
     def metadata(path):
@@ -442,6 +442,8 @@ def test_protected_paths_reject_unsafe_metadata(helper, monkeypatch, unsafe):
                 info['st_mode'] |= 0o020
             elif unsafe == 'owner':
                 info['st_uid'] = 1000
+            elif unsafe == 'group':
+                info['st_gid'] = 1000
             elif unsafe == 'hardlink':
                 info['st_nlink'] = 2
         if unsafe == 'parent' and path == target.parent:
@@ -451,11 +453,56 @@ def test_protected_paths_reject_unsafe_metadata(helper, monkeypatch, unsafe):
     def forbidden(*args, **kwargs):
         raise AssertionError('unsafe file must not be opened or hashed')
     monkeypatch.setattr(os, 'open', forbidden)
+    monkeypatch.setattr(os, 'readlink', forbidden)
     with pytest.raises(helper.FileRejection) as error:
         helper.text(target)
     expected_path = target.parent if unsafe == 'parent' else target
-    assert error.value.detail == dict(check='path-type' if unsafe == 'hardlink'
+    expected = dict(check='path-type' if unsafe == 'hardlink'
         else 'path-metadata', path_sha256=helper.digest(str(expected_path)), file_sha256=None)
+    if unsafe != 'hardlink':
+        expected['metadata'] = dict(type='symlink' if unsafe in ('symlink', 'parent') else 'regular',
+            uid=1000 if unsafe == 'owner' else 0, gid=1000 if unsafe == 'group' else 0,
+            mode='0777' if unsafe in ('symlink', 'parent') else '0664' if unsafe == 'writable' else '0644')
+    assert error.value.detail == expected
+
+
+def test_metadata_diagnostic_worker_and_disclosure(helper, inputs, native, tmp_path, monkeypatch, capsys):
+    def configuration(path):
+        helper.STAGE = 'configuration-files'
+        helper.protected('/etc/dnf/vars/infra')
+    monkeypatch.setattr(helper, 'configuration_files', configuration)
+    monkeypatch.setattr(Path, 'lstat', lambda path: SimpleNamespace(st_uid=0, st_gid=1000 if path.name == 'infra' else 0,
+        st_nlink=1, st_mode=(stat.S_IFREG | 0o664) if path.name == 'infra' else (stat.S_IFDIR | 0o755)))
+    result = helper.bounded(inputs, tmp_path)
+    metadata = dict(type='regular', uid=0, gid=1000, mode='0664')
+    assert result == dict(schema=1, inspection='failed', stage='configuration-files',
+        diagnostic=dict(check='path-metadata', scan='initial',
+            path_sha256=helper.digest('/etc/dnf/vars/infra'), file_sha256=None, metadata=metadata))
+    monkeypatch.setattr(sys, 'argv', ['observer', '--validate-output'])
+    monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': result})))
+    assert helper.main() == 1
+    assert json.loads(capsys.readouterr().out) == result
+
+    invalid = []
+    for key, value in [('type', 'PRIVATE_NATIVE'), ('type', []), ('uid', True), ('uid', -1),
+                       ('uid', 2**32), ('gid', '0'), ('gid', -1), ('gid', 2**32),
+                       ('mode', 0o664), ('mode', '8888'), ('mode', '664'),
+                       ('target', '/PRIVATE_NATIVE')]:
+        record = copy.deepcopy(result)
+        record['diagnostic']['metadata'][key] = value
+        invalid.append(record)
+    for key, value in [('metadata', None), ('metadata', metadata | {'gid': 0, 'mode': '0644'}),
+                       ('metadata', {k: v for k, v in metadata.items() if k != 'uid'}),
+                       ('check', 'ini-sections'), ('file_sha256', 'a' * 64)]:
+        record = copy.deepcopy(result)
+        record['diagnostic'][key] = value
+        invalid.append(record)
+    for record in invalid:
+        monkeypatch.setattr(helper, 'observe', lambda *args: record)
+        assert helper.bounded(inputs, tmp_path) == helper.failure('worker')
+        monkeypatch.setattr(sys, 'stdin', io.StringIO(json.dumps(inputs | {'result': record})))
+        assert helper.main() == 1
+        assert json.loads(capsys.readouterr().out) == helper.failure('input')
 
 
 @pytest.fixture

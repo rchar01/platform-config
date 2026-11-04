@@ -45,6 +45,9 @@ BOOLS = ('gpgcheck', 'repo_gpgcheck', 'sslverify', 'proxy_sslverify', 'skip_if_u
 FILTERS = ('excludepkgs', 'includepkgs')
 ID = r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}'
 DIGEST = r'[a-f0-9]{64}'
+FILE_TYPES = {stat.S_IFREG: 'regular', stat.S_IFDIR: 'directory', stat.S_IFLNK: 'symlink',
+              stat.S_IFIFO: 'fifo', stat.S_IFSOCK: 'socket', stat.S_IFCHR: 'character',
+              stat.S_IFBLK: 'block'}
 FILE_CHECKS = frozenset(('path-syntax path-missing path-metadata path-type path-stat '
     'file-open file-metadata file-read file-size directory-read directory-count '
     'alias-target ini-syntax ini-defaults ini-sections section-name section-duplicate '
@@ -66,9 +69,13 @@ MAIN_OPTIONS = REPO_OPTIONS | set(('plugins reposdir varsdir pluginpath pluginco
 
 
 class FileRejection(ValueError):
-    def __init__(self, check, path, file_sha256=None):
+    def __init__(self, check, path, file_sha256=None, *, info=None):
         super().__init__('source-inspection-rejected')
         self.detail = dict(check=check, path_sha256=digest(str(path)), file_sha256=file_sha256)
+        if info is not None:
+            # Reuse the rejecting lstat snapshot; never follow or reopen the path.
+            self.detail['metadata'] = dict(type=FILE_TYPES.get(stat.S_IFMT(info.st_mode), 'other'),
+                uid=info.st_uid, gid=info.st_gid, mode=format(stat.S_IMODE(info.st_mode), '04o'))
 
 
 def require(value, check=None, path=None, file_sha256=None):
@@ -98,7 +105,8 @@ def protected(path, *, optional=False, directory=False):
             return None
         except OSError:
             raise FileRejection('path-stat', part) from None
-        require(info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022, 'path-metadata', part)
+        if not (info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022):
+            raise FileRejection('path-metadata', part, info=info)
         require(stat.S_ISDIR(info.st_mode) if part != path or directory
                 else stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'path-type', part)
     return path
@@ -347,11 +355,22 @@ def validate_output(result, policy):
         if 'diagnostic' in result:
             require(result['stage'] in {'configuration-files', 'plugin-layout', 'plugin-config', 'plugin-options'})
             detail = result['diagnostic']
-            require(type(detail) is dict and set(detail) == {'check', 'scan', 'path_sha256', 'file_sha256'})
+            fields = {'check', 'scan', 'path_sha256', 'file_sha256'}
+            require(type(detail) is dict and set(detail) in (fields, fields | {'metadata'}))
             require(type(detail['check']) is str and detail['check'] in FILE_CHECKS
                     and detail['scan'] in ('initial', 'final')
                     and matches(detail['path_sha256'], DIGEST)
                     and (detail['file_sha256'] is None or matches(detail['file_sha256'], DIGEST)))
+            if 'metadata' in detail:
+                require(detail['check'] == 'path-metadata' and detail['file_sha256'] is None)
+                metadata = detail['metadata']
+                require(type(metadata) is dict and set(metadata) == {'type', 'uid', 'gid', 'mode'})
+                require(type(metadata['type']) is str
+                        and metadata['type'] in set(FILE_TYPES.values()) | {'other'})
+                require(all(type(metadata[key]) is int and 0 <= metadata[key] <= 2**32 - 1
+                            for key in ('uid', 'gid')))
+                require(matches(metadata['mode'], r'[0-7]{4}'))
+                require(metadata['uid'] != 0 or metadata['gid'] != 0 or int(metadata['mode'], 8) & 0o022)
         return result
     require(set(result) == {'schema', 'inspection', 'stage', 'dnf_version', 'scope', 'releasever',
         'rpm_releasever', 'releasever_variables', 'varsdir', 'repositories', 'settings', 'plugins',

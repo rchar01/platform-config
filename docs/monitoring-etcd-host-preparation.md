@@ -190,6 +190,15 @@ and malformed digests; older stage-only failures remain accepted.
 Aggregate count limits retain stage-only failures rather than identify an
 unrelated file.
 
+`path-metadata` failures also include `metadata` from the rejecting `lstat`
+snapshot: numeric `uid`/`gid`, four-digit octal permission `mode` (including
+special bits), and `type` (`regular`, `directory`, `symlink`, `fifo`, `socket`,
+`character`, `block`, or `other`). This identifies ownership/write-bit failures
+and symlink status without another path lookup, opening the file or reading a
+link target. Both validators bound these fields and allow them only for a
+metadata rejection with a null content digest; older diagnostics remain accepted.
+The required ownership is UID/GID zero with no group/other write bits.
+
 For example, `ini-sections` with a file digest identifies an empty/comment-only
 INI input rejected by the current scanner. Compare the digest with the static
 inspection's repository-file hashes; a reason code alone does not establish the

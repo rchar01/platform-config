@@ -140,14 +140,17 @@ def test_sanitized_native_failure_remains_failure(source_play):
     run, calls, _, _ = source_play
     stages = ['configuration-files', 'plugin-options']
     result = run(override={host: {'fixture_source_scenario': 'failure', 'fixture_failure_stage': stage}
-        | ({'fixture_failure_diagnostic': dict(check='ini-sections', scan='initial',
-            path_sha256='a' * 64, file_sha256='b' * 64)} if host == HOSTS[0] else {})
+        | {'fixture_failure_diagnostic': dict(scan='initial', path_sha256='a' * 64,
+            **(dict(check='path-metadata', file_sha256=None,
+                    metadata=dict(type='symlink', uid=0, gid=0, mode='0777')) if host == HOSTS[0]
+               else dict(check='ini-sections', file_sha256='b' * 64)))}
         for host, stage in zip(HOSTS, stages)}).assert_failure()
     assert len(calls()) == 3
     for stage in stages:
         assert stage in result.stdout
     assert 'native_config_without_plugins' in result.stdout
     assert 'ini-sections' in result.stdout
+    assert 'path-metadata' in result.stdout and 'symlink' in result.stdout and '0777' in result.stdout
     assert 'no package preparation was authorized' in result.stdout
 
 
