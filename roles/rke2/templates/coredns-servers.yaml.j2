@@ -26,8 +26,10 @@
         ttl 30
     - name: prometheus
       parameters: 0.0.0.0:9153
+{% if rke2_coredns_forward %}
     - name: forward
       parameters: . /etc/resolv.conf
+{% endif %}
     - name: cache
       parameters: "30"
     - name: loop

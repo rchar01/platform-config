@@ -386,11 +386,26 @@ Do not run concurrent out-of-band CoreDNS or Helm configuration changes; the
 ownership label is a coordination convention, not an authorization mechanism.
 
 The complete qualified server list preserves Kubernetes service discovery and
-the packaged health, metrics, forwarding and caching settings. One `hosts`
+the packaged health, metrics and caching settings. One `hosts`
 plugin adds the static records. It uses `/dev/null` as its file input, so it
 does not import unrelated entries from the CoreDNS pod's own `/etc/hosts`.
-Known IPv4 names return A records and empty successful AAAA answers. Other
-queries fall through to normal Kubernetes DNS and upstream forwarding.
+Known IPv4 names return A records and empty successful AAAA answers.
+
+`rke2_coredns_forward_enabled` defaults to `true`, retaining
+`forward . /etc/resolv.conf`. This requires nameservers in each CoreDNS Pod's
+resolver file. For a cluster with no upstream DNS, declare the same strict
+boolean on every cluster member:
+
+```yaml
+rke2_coredns_forward_enabled: false
+```
+
+This omits forwarding, even with an empty static-host list. Kubernetes records
+and configured static names still resolve. Unlisted names outside Kubernetes
+return `SERVFAIL` and can log `no next plugin found`; no upstream is queried.
+It uses the same ownership guards, desired-spec hash and rollout verification.
+Manage this through inventory and the HelmChartConfig, rather than editing the
+Helm-generated ConfigMap.
 
 Publication happens after bootstrap API readiness. Verification waits until
 **all servers and agents have completed base convergence**, avoiding a first-node
@@ -404,7 +419,8 @@ configuration but do not provide this whole-playbook ordering guarantee.
 Check mode validates and previews changes without starting rollout or resolution
 checks. An unmanaged empty default preserves foreign customization. Once owned,
 changing the list removes obsolete entries; setting it to `[]` publishes the
-qualified baseline without `hosts`. It retains the owned HelmChartConfig:
+qualified baseline without `hosts`, retaining the selected forwarding mode.
+It retains the owned HelmChartConfig:
 deleting a server manifest alone would not delete the live resource.
 
 These gates verify configuration and rollout, not workload DNS or HTTPS. During

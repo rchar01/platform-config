@@ -589,8 +589,10 @@
   Test the complete standalone smoke paths with role-default inputs omitted.
 
 - `rke2_coredns_static_hosts` is an optional private IPv4/FQDN list, public default
-  empty. Preserve the qualified RKE2 `v1.35.5+rke2r2` / CoreDNS chart `1.45.212`
-  server/plugin contract and Rancher's cluster-domain prepend. Guard ownership
+  empty. `rke2_coredns_forward_enabled` is a strict cohort-equal boolean, default
+  true; false omits upstream forwarding and requests management even without
+  static records. Preserve the qualified RKE2 `v1.35.5+rke2r2` / CoreDNS chart
+  `1.45.212` server/plugin contract and Rancher's cluster-domain prepend. Guard ownership
   and fixed source paths on all servers before base-role mutation; only the
   bootstrap server publishes. Empty unmanaged configuration preserves foreign
   customization; owned empty configuration resets values without deleting the

@@ -16,6 +16,7 @@
   ansible.builtin.assert:
     that:
       - hostvars[item].rke2_coredns_static_hosts | default([]) == rke2_coredns_records
+      - hostvars[item].rke2_coredns_forward_enabled | default(true) == rke2_coredns_forward
       - hostvars[item].rke2_cluster_group | default('rke2_cluster') == rke2_coredns_cluster_group
       - hostvars[item].rke2_server_group | default('rke2_servers') == rke2_coredns_server_group
       - hostvars[item].rke2_agent_group | default('rke2_agents') == rke2_coredns_agent_group
@@ -35,7 +36,7 @@
          and hostvars[item].rke2_server_manifest_dir | default('/var/lib/rancher/rke2/server/manifests') == '/var/lib/rancher/rke2/server/manifests'
          and hostvars[item].rke2_service_enabled | default(true) is sameas true
          and hostvars[item].rke2_service_state | default('started') == 'started')
-    fail_msg: CoreDNS records, cluster domain and supported RKE2 version must agree across all inventory members.
+    fail_msg: CoreDNS records, forwarding, cluster domain and supported RKE2 version must agree across all inventory members.
   loop: "{{ groups[rke2_coredns_cluster_group] }}"
 
 - name: Record the CoreDNS cluster domain

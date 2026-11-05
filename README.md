@@ -152,7 +152,8 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   [aliases-only plan/apply routes](docs/rke2-host-aliases.md), with all-node guards,
   a zero-change post-check, and node NSS verification. Bootstrap does not repair
   aliases. [Pod DNS and Helm repository trust](docs/rke2-operations.md#static-dns-for-pods)
-  are separate private-inventory selections.
+  are separate private-inventory selections. Clusters without upstream DNS select
+  `rke2_coredns_forward_enabled: false` for Kubernetes and static records only.
 - **Convergence:** use the fixed [RKE2 operations](docs/rke2-operations.md) with
   core-health gates, serial control-plane apply, enabled add-on smoke, and zero-change
   post-checks. [Progress and phase timings](docs/rke2-operations.md#rke2-progress-and-timings)

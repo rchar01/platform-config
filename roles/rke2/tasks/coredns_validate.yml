@@ -3,6 +3,7 @@
 - name: Resolve CoreDNS task-only inputs
   ansible.builtin.set_fact:
     rke2_coredns_records: "{{ rke2_coredns_static_hosts | default([]) }}"
+    rke2_coredns_forward: "{{ rke2_coredns_forward_enabled | default(true) }}"
     rke2_coredns_server_group: "{{ rke2_server_group | default('rke2_servers') }}"
     rke2_coredns_agent_group: "{{ rke2_agent_group | default('rke2_agents') }}"
     rke2_coredns_cluster_group: "{{ rke2_cluster_group | default('rke2_cluster') }}"
@@ -22,13 +23,24 @@
     {{ (groups.get(rke2_coredns_cluster_group, []) + groups.get(rke2_coredns_server_group, [])
         + groups.get(rke2_coredns_agent_group, []) + [inventory_hostname]) | unique }}
 
-- name: Determine whether any cluster member requests static CoreDNS records
+- name: Validate the CoreDNS forwarding input type
+  ansible.builtin.assert:
+    that:
+      - rke2_coredns_forward is boolean
+      - hostvars[item].rke2_coredns_forward_enabled | default(true) is boolean
+    fail_msg: CoreDNS forwarding must be a boolean.
+  loop: >-
+    {{ (groups.get(rke2_coredns_cluster_group, []) + groups.get(rke2_coredns_server_group, [])
+        + groups.get(rke2_coredns_agent_group, []) + [inventory_hostname]) | unique }}
+
+- name: Determine whether any cluster member requests managed CoreDNS configuration
   ansible.builtin.set_fact:
     rke2_coredns_requested: >-
-      {%- set requested = namespace(value=rke2_coredns_records | length > 0) -%}
+      {%- set requested = namespace(value=rke2_coredns_records | length > 0 or not rke2_coredns_forward) -%}
       {%- for host in (groups.get(rke2_coredns_cluster_group, []) + groups.get(rke2_coredns_server_group, [])
                       + groups.get(rke2_coredns_agent_group, [])) | unique -%}
-      {%- if hostvars[host].rke2_coredns_static_hosts | default([]) | length > 0 -%}
+      {%- if hostvars[host].rke2_coredns_static_hosts | default([]) | length > 0
+             or hostvars[host].rke2_coredns_forward_enabled | default(true) is sameas false -%}
       {%- set requested.value = true -%}
       {%- endif -%}
       {%- endfor -%}

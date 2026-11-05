@@ -71,6 +71,8 @@ rke2_audit_enabled: false
 
 # Cluster-wide IPv4 records for bundled CoreDNS; no host-file inheritance.
 rke2_coredns_static_hosts: []
+# Disable when only Kubernetes and static records are used, with no upstream DNS.
+rke2_coredns_forward_enabled: true
 
 rke2_server_manifest_dir: /var/lib/rancher/rke2/server/manifests
 rke2_traefik_helmchartconfig_path: "{{ rke2_server_manifest_dir }}/rke2-traefik-config.yaml"

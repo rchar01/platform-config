@@ -67,7 +67,7 @@
       ansible.builtin.assert:
         that:
           - not rke2_coredns_kubeconfig.stat.exists | default(false) or rke2_coredns_hcc.rc | default(1) == 0
-        fail_msg: Cannot inspect CoreDNS API ownership while static hosts are requested or an owned source exists.
+        fail_msg: Cannot inspect CoreDNS API ownership while managed configuration is requested or an owned source exists.
 
     - name: Validate the complete managed CoreDNS inventory including empty resets
       ansible.builtin.import_tasks: coredns_validate_managed.yml
@@ -85,4 +85,4 @@
       ansible.builtin.assert:
         that:
           - rke2_coredns_hcc.stdout | default('') | length == 0 or rke2_coredns_hcc_owned
-        fail_msg: Refusing to adopt a foreign CoreDNS HelmChartConfig while managing static hosts or resetting owned configuration.
+        fail_msg: Refusing to adopt a foreign CoreDNS HelmChartConfig while managing or resetting owned configuration.

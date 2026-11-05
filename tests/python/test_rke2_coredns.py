@@ -13,6 +13,7 @@ import yaml
 
 RECORDS = [{"address": "192.0.2.20", "names": ["registry.example.test", "git.example.test"]}]
 TYPE_FAILURE = "Validate the CoreDNS records input type"
+FORWARD_TYPE_FAILURE = "Validate the CoreDNS forwarding input type"
 RECORD_FAILURE = "Validate CoreDNS static record structure and canonical IPv4 addresses"
 NAME_FAILURE = "Validate CoreDNS names and reserved namespaces"
 PEER_FAILURE = "Require identical CoreDNS inventory on every cluster member"
@@ -284,6 +285,8 @@ sys.exit(99)
                                              and all(isinstance(n, str) for n in r['names'])
                                              for r in records) else ""
         corefile = BASELINE.replace("HOSTS", f"hosts /dev/null {{\n{hosts}\nfallthrough\n}}" if hosts else "")
+        if variables.get("rke2_coredns_forward_enabled") is False:
+            corefile = corefile.replace("forward . /etc/resolv.conf\n", "")
         state.write_text(json.dumps({"corefile": corefile, **(state_overrides or {})}))
         if calls.exists():
             calls.unlink()
@@ -339,6 +342,53 @@ def test_invalid_structure(validate_cases):
         ([{"address": "192.0.2.1", "names": [["a.example"]]}], {}, NAME_FAILURE),
     ]
     validate_cases(cases)
+
+
+def test_forwarding_type_and_cluster_agreement(validate_cases):
+    cases = [(RECORDS, {"rke2_coredns_forward_enabled": value}, FORWARD_TYPE_FAILURE)
+             for value in [None, "false", "true", 0, 1, [], {}]]
+    cases += [(records, {"rke2_coredns_forward_enabled": False}, PEER_FAILURE)
+              for records in [RECORDS, []]]
+    validate_cases(cases)
+
+
+def test_forwarding_can_be_disabled_verified_and_restored(scenario):
+    run, manifest, calls, _ = scenario
+    run(stage_only=True).assert_success()
+    before = manifest.read_bytes()
+    original = yaml.safe_load(yaml.safe_load(before)["spec"]["valuesContent"])
+    disabled = {"rke2_coredns_forward_enabled": False}
+
+    run(stage_only=True, extra=disabled).assert_success()
+    values = yaml.safe_load(yaml.safe_load(manifest.read_text())["spec"]["valuesContent"])
+    assert values["servers"][0]["plugins"] == [
+        plugin for plugin in original["servers"][0]["plugins"] if plugin["name"] != "forward"
+    ]
+    assert values["podAnnotations"] != original["podAnnotations"]
+    assert "changed=0" in run(stage_only=True, extra=disabled).assert_success().stdout
+    run(smoke=True, extra=disabled).assert_success()
+    assert "rollout status" in calls.read_text()
+
+    stale = BASELINE.replace("HOSTS", "hosts /dev/null {\n192.0.2.20 git.example.test registry.example.test\nfallthrough\n}")
+    run(smoke=True, extra=disabled, state_overrides={"corefile": stale}).assert_failure()
+    assert "rollout status" not in calls.read_text()
+    run(stage_only=True).assert_success()
+    assert manifest.read_bytes() == before
+
+
+def test_no_upstream_mode_without_static_hosts(scenario):
+    run, manifest, calls, _ = scenario
+    disabled = {"rke2_coredns_forward_enabled": False}
+    result = run([], fresh=True, check=True, stage_only=True, extra=disabled).assert_success()
+    assert "Predict a new CoreDNS manifest" in result.stdout
+    assert not manifest.exists()
+    assert not calls.exists()
+    run([], stage_only=True, extra=disabled).assert_success()
+    values = yaml.safe_load(yaml.safe_load(manifest.read_text())["spec"]["valuesContent"])
+    names = [plugin["name"] for plugin in values["servers"][0]["plugins"]]
+    assert "forward" not in names and "hosts" not in names
+    assert "kubernetes" in names
+    run([], smoke=True, extra=disabled).assert_success()
 
 
 def test_custom_domain_excluded_and_rendered_once(scenario):
@@ -436,9 +486,11 @@ def test_empty_default_and_nonbootstrap_do_not_write(scenario):
     assert not calls.exists()
 
 
-def test_foreign_live_hcc_rejected_when_configured(scenario):
+@pytest.mark.parametrize("records,extra", [(RECORDS, {}), ([], {"rke2_coredns_forward_enabled": False})])
+def test_foreign_live_hcc_rejected_when_configured(scenario, records, extra):
     run, manifest, calls, _ = scenario
-    run(preflight_only=True, state_overrides={"hcc": {"metadata": {"labels": {}}}}).assert_failure()
+    run(records, extra=extra, preflight_only=True,
+        state_overrides={"hcc": {"metadata": {"labels": {}}}}).assert_failure()
     assert not manifest.exists()
     assert "rollout" not in calls.read_text()
 
@@ -624,7 +676,9 @@ def test_owned_empty_still_requires_supported_inventory(scenario):
 
 def test_smoke_playbook_imports_tasks_without_loading_role_defaults_or_dependencies(repo_root):
     smoke = yaml.safe_load((repo_root / "playbooks/rke2-smoke.yml").read_text())[1]
-    task = smoke["tasks"][0]
+    tasks = [task for task in smoke["tasks"] if task["name"] == "Verify managed bundled CoreDNS configuration"]
+    assert len(tasks) == 1
+    task = tasks[0]
     assert task["ansible.builtin.include_tasks"] == "../roles/rke2/tasks/coredns_smoke.yml"
     fixed = yaml.safe_load((repo_root / "playbooks/rke2.yml").read_text())
     assert [task["ansible.builtin.include_tasks"] for task in fixed[0]["tasks"]] == [
