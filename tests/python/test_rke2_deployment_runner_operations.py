@@ -11,9 +11,13 @@ from test_operation_summary import _append, _initialize, _phase, _recap, _render
 
 
 SMOKE = "rke2-deployment-runners-smoke"
+PLAN = "rke2-deployment-runners-plan"
+APPLY = "rke2-deployment-runners-apply"
+CI_ENV = {"CI": "true", "GITLAB_CI": "true", "CI_JOB_MANUAL": "true"}
 
 
-def test_standalone_smoke_real_ansible_empty_defaults(repo_root, isolated_test_dir, command_runner):
+@pytest.mark.parametrize("operation", [SMOKE, PLAN, APPLY])
+def test_standalone_real_ansible_empty_defaults(repo_root, isolated_test_dir, command_runner, operation):
     inventory = isolated_test_dir / "hosts.yml"
     inventory.write_text(yaml.safe_dump({"all": {
         "vars": {"ansible_connection": "local", "ansible_become": False},
@@ -26,12 +30,13 @@ def test_standalone_smoke_real_ansible_empty_defaults(repo_root, isolated_test_d
     controller.write_text("{}\n")
     controller.chmod(0o600)
     result = command_runner.run([
-        repo_root / "scripts/platform-config-operation", SMOKE,
+        repo_root / "scripts/platform-config-operation", operation,
         "--inventory", inventory, "--controller-vars", controller,
-    ]).assert_success()
+    ], environment=CI_ENV).assert_success()
     assert "Overall: PASS" in result.stdout
+    phase = PLAN if operation == PLAN else SMOKE
     for host in ("server-a", "server-b"):
-        assert any(line.split()[:7] == [host, "server", SMOKE, "PASS", "0", "0", "0"]
+        assert any(line.split()[:7] == [host, "server", phase, "PASS", "0", "0", "0"]
                    for line in result.stdout.splitlines())
 
 
@@ -56,6 +61,38 @@ def run_launcher(repo_root, root, command_runner, operation, *, environment=None
     return result, commands
 
 
+@pytest.mark.parametrize("operation", [PLAN, APPLY])
+def test_runner_only_sequence_and_transport_snapshot(repo_root, isolated_test_dir, command_runner, operation):
+    result, commands = run_launcher(repo_root, isolated_test_dir, command_runner, operation, environment=CI_ENV)
+    result.assert_success()
+    assert commands[1][3:6] == ["rke2_cluster", "-m", "ansible.builtin.ping"]
+    playbooks = commands[2:]
+    expected = [("rke2-gitlab-deployment-runners.yml", True)]
+    if operation == APPLY:
+        expected += [("rke2-gitlab-deployment-runners.yml", False),
+                     ("rke2-gitlab-deployment-runners-smoke.yml", False),
+                     ("rke2-gitlab-deployment-runners.yml", True)]
+    assert len(playbooks) == len(expected)
+    for command, (playbook, check) in zip(playbooks, expected):
+        assert command[3:6] == [str(repo_root / "playbooks" / playbook), "--limit", "rke2_servers"]
+        assert ("--check" in command) is check
+        assert ("--diff" in command) is check
+    assert len({command[-1] for command in commands}) == 1
+    assert commands[0][-1].endswith("/controller-vars.json")
+    assert commands[0][-1] != "@" + str(isolated_test_dir / "controller.json")
+    assert "Overall: PASS" in result.stdout
+
+
+@pytest.mark.parametrize("operation,environment", [
+    (PLAN, {"CI": "true"}),
+    (APPLY, {"CI": "true", "GITLAB_CI": "true"}),
+])
+def test_runner_only_requires_ci_and_manual_apply(repo_root, isolated_test_dir, command_runner, operation, environment):
+    result, commands = run_launcher(repo_root, isolated_test_dir, command_runner, operation, environment=environment)
+    result.assert_failure()
+    assert not commands
+
+
 def test_standalone_smoke_fixed_scope_and_snapshot(repo_root, isolated_test_dir, command_runner):
     result, commands = run_launcher(repo_root, isolated_test_dir, command_runner, SMOKE)
     result.assert_success()
@@ -71,8 +108,9 @@ def test_standalone_smoke_fixed_scope_and_snapshot(repo_root, isolated_test_dir,
     assert any(line.split()[:4] == ["agent-a", "agent", SMOKE, "N/A"] for line in result.stdout.splitlines())
 
 
+@pytest.mark.parametrize("operation", [SMOKE, APPLY])
 @pytest.mark.parametrize("case", ["role-vars", "missing-key", "partial-scope", "playbook", "limit", "extra-vars", "node"])
-def test_standalone_smoke_rejects_overrides_and_incomplete_transport(repo_root, isolated_test_dir, command_runner, case):
+def test_standalone_rejects_overrides_and_incomplete_transport(repo_root, isolated_test_dir, command_runner, case, operation):
     values, args, fake = {}, (), None
     if case == "role-vars":
         values = {"rke2_gitlab_deployment_runners": []}
@@ -82,7 +120,8 @@ def test_standalone_smoke_rejects_overrides_and_incomplete_transport(repo_root, 
         fake = _operation_fake_script().replace('"rke2_cluster": {"hosts": ["server-a", "agent-a"]}', '"rke2_cluster": {"hosts": ["server-a"]}')
     else:
         args = ("--" + case, "unreviewed")
-    result, commands = run_launcher(repo_root, isolated_test_dir, command_runner, SMOKE, values=values, args=args, fake=fake)
+    result, commands = run_launcher(repo_root, isolated_test_dir, command_runner, operation,
+                                   environment=CI_ENV, values=values, args=args, fake=fake)
     result.assert_failure()
     assert all(command[0] == "ansible-inventory" for command in commands)
 
@@ -94,11 +133,15 @@ def test_standalone_smoke_rejects_overrides_and_incomplete_transport(repo_root, 
     ("rke2-converge-plan", "rke2-deployment-runners-plan"),
     (SMOKE, "connectivity"),
     (SMOKE, SMOKE),
+    (PLAN, PLAN),
+    (APPLY, PLAN),
+    (APPLY, APPLY),
+    (APPLY, SMOKE),
 ])
 @pytest.mark.parametrize("fault", ["MISSING", "IGNORED", "RESCUED"])
 def test_new_phase_evidence_stops_next_command(repo_root, isolated_test_dir, command_runner, operation, phase, fault):
     result, commands = run_launcher(repo_root, isolated_test_dir, command_runner, operation,
-                                   environment={f"PLATFORM_CONFIG_{fault}_PHASE": phase})
+                                   environment={**CI_ENV, f"PLATFORM_CONFIG_{fault}_PHASE": phase})
     result.assert_failure()
     assert "Overall: FAIL" in result.stdout
     last = commands[-1]
@@ -107,6 +150,13 @@ def test_new_phase_evidence_stops_next_command(repo_root, isolated_test_dir, com
     else:
         expected = "rke2-gitlab-deployment-runners-smoke.yml" if phase == SMOKE else "rke2-gitlab-deployment-runners.yml"
         assert last[3].endswith("/" + expected)
+
+
+def test_runner_only_post_check_rejects_drift(repo_root, isolated_test_dir, command_runner):
+    result, _ = run_launcher(repo_root, isolated_test_dir, command_runner, APPLY,
+                            environment={**CI_ENV, "PLATFORM_CONFIG_CHANGED_PHASE": "rke2-deployment-runners-post-check"})
+    result.assert_failure()
+    assert "Overall: FAIL" in result.stdout
 
 
 @pytest.mark.parametrize("fault", [None, "missing", "ignored", "rescued", "unreachable", "failures", "changed", "agent", "foreign"])

@@ -22,6 +22,8 @@ activation routes additionally require an absolute `--plan` path.
 | `rke2-converge-plan` | Inventory validation, cluster ping, core-health and token-equivalence preflights, then fixed base RKE2, kube-vip, legacy Runner and optional deployment-runners check mode with diff. |
 | `rke2-bootstrap` | Inventory validation, cluster ping, pristine-node/source preflight, serial native-RPM installation, kube-vip and both Runner role entry points, followed by all four smoke and post-check phases. |
 | `rke2-deploy` | Inventory resolution, core-health/token-equivalence preflights, serial RKE2 convergence, kube-vip and both Runner role entry points, followed by all four smoke and post-check phases. |
+| `rke2-deployment-runners-plan` | CI-only transport snapshot, coherent full-cluster inventory and connectivity, then only the Apps/Platform deployment Runner playbook in check mode with diff. |
+| `rke2-deployment-runners-apply` | Manual CI: repeat the runner plan, apply only the deployment Runner role, run its smoke, then require a zero-change check-mode post-check. |
 | `rke2-deployment-runners-smoke` | Validate/snapshot transport-only controller JSON, resolve coherent full-cluster inventory, ping all cluster hosts, then run only the deployment-runner smoke against all servers. No apply or arbitrary selector. |
 | `openbao-status` | Inventory validation, `ansible.builtin.ping` for `openbao`, then the strict read-only OpenBao status playbook. |
 | `openbao-restart-plan` | Inventory validation, exact OpenBao cluster ping, strict status, then the active OpenBao playbook in check mode with diff. Predicted changes fail the plan. |
@@ -793,7 +795,16 @@ The summary requires complete successful per-server evidence and stops later
 commands after missing/failed/ignored/rescued new-phase results. The last phase
 is predictive `--check --diff`, not a second real apply.
 
-The standalone fixed route can be called from an approved external controller:
+For runner configuration/RBAC changes without base RKE2 convergence, the CI-only
+`rke2-deployment-runners-plan` and `rke2-deployment-runners-apply` routes reuse
+these playbooks. Both require `CI=true` and `GITLAB_CI=true`; apply additionally
+requires `CI_JOB_MANUAL=true`. Apply repeats the check, converges both profiles,
+runs smoke and requires a zero-change post-check. Complete phase evidence gates
+every subsequent command. These routes do not invoke base OS/RKE2, kube-vip or
+legacy Runner convergence; manager Pods can still roll. Inventory owns desired
+configuration, and the existing role's empty-list behavior remains unchanged.
+
+The standalone smoke route can be called from an approved external controller:
 
 ```bash
 ./scripts/platform-config-operation rke2-deployment-runners-smoke \
@@ -818,7 +829,9 @@ Its two optional protected File variables must be supplied as a distinct pair:
 paths under `PLATFORM_INFRASTRUCTURE_CONFIG_DIR`; tokens never enter controller
 JSON or static Helm values. The existing legacy token path is unchanged.
 The component does not enable the role or select private CA/image/egress values.
-No new root CI selector or standalone smoke UI job is added by this contract.
+The `rke2-deployment-runners` CI selection supplies only SSH/CA material and the
+paired deployment Runner tokens; no cluster token, legacy Runner token or registry
+validation CA is needed. Standalone smoke remains a config CLI route, not a UI job.
 
 ## Smoke Boundaries
 

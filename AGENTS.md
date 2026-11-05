@@ -542,6 +542,9 @@
   containment from direct manager RBAC alone. Apps has only the fixed ConfigMap
   exercise; platform has namespace/CRD CREATE and exact-name remaining canary
   rights. CREATE is not name-bound. Empty declarations do not revoke or uninstall.
+  Runner-only CI plan/manual-apply routes reuse the role and smoke without base
+  RKE2/kube-vip/legacy Runner convergence. Snapshot transport-only inputs, retain
+  complete phase evidence and require a fresh check, smoke and zero-change post-check.
   Keep check-mode and standalone smoke non-persisting, with role defaults resolved
   in a separate namespace. Use the fixed `rke2-deployment-runners-smoke` route and
   complete per-server phase evidence; post-check must report zero changes. See

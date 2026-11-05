@@ -220,6 +220,12 @@ OPERATIONS = {
         "rke2-gitlab-runner-post-check",
         "rke2-deployment-runners-post-check",
     ),
+    "rke2-deployment-runners-plan": ("inventory", "connectivity", "rke2-deployment-runners-plan"),
+    "rke2-deployment-runners-apply": (
+        "inventory", "connectivity", "rke2-deployment-runners-plan",
+        "rke2-deployment-runners-apply", "rke2-deployment-runners-smoke",
+        "rke2-deployment-runners-post-check",
+    ),
     "rke2-deployment-runners-smoke": ("inventory", "connectivity", "rke2-deployment-runners-smoke"),
     "openbao-status": ("inventory", "connectivity", "openbao-status"),
     "openbao-haproxy-plan": ("inventory", "edge-plan"),
@@ -287,6 +293,7 @@ MONITORING_HOST_OPERATIONS = frozenset({
 })
 KUBE_BENCH_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-kube-bench-"))
 KYVERNO_OPERATIONS = frozenset({"rke2-kyverno-plan", "rke2-kyverno-apply"})
+DEPLOYMENT_RUNNER_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-deployment-runners-"))
 INGRESS_NONE_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-ingress-none-"))
 CALICO_MTU_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("rke2-calico-mtu-canary-"))
 REGISTRY_OPERATIONS = frozenset(name for name in OPERATIONS if name.startswith("registry-"))
@@ -299,7 +306,7 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | KYVERNO_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | MONITORING_HOST_OPERATIONS | {"rke2-deployment-runners-smoke"}
+TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | KYVERNO_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | MONITORING_HOST_OPERATIONS | DEPLOYMENT_RUNNER_OPERATIONS
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
 UNCHANGED_PHASES = frozenset(

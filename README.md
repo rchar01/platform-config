@@ -178,7 +178,8 @@ including real second-apply idempotence and mounted-state verification.
 
 Optional [deployment Runners](roles/rke2_gitlab_deployment_runners/README.md)
 add isolated `apps` and `platform` acceptance profiles, externally owned RBAC,
-NetworkPolicies and native Pod admission. Their empty default preserves the
+NetworkPolicies and native Pod admission. [Runner-only CI routes](docs/rke2-operations.md#deployment-runner-acceptance-foundation)
+apply their configuration without base RKE2 convergence. Their empty default preserves the
 existing Runner. Real job/API acceptance is separate from read-only Ansible smoke;
 the initial permissions cover fixed canaries, not general application deployment.
 For a temporary registry-free job image, use the documented

@@ -9,6 +9,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added CI-only deployment Runner plan/manual-apply routes reusing the existing
+  role, authorization smoke and zero-change post-check, without base RKE2,
+  kube-vip or legacy Runner convergence.
 - Added fixed CI-only Calico MTU canary plan/apply and successful-apply-only
   rollback routes, with selected-server scope, source-bound private artifacts,
   native SELinux transaction guards and zero-change replay/post-check. Offline
