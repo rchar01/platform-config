@@ -113,8 +113,9 @@ review. Removing a watched source file alone does not uninstall its release.
 
 Smoke checks the exact HelmChart, absence of overriding HelmChartConfig, a
 successful chart-owned install Job bound to the selected version/repository and
-values, four image-pinned ready Deployments, all 22 established CRDs, the policy
-validation webhook's service/CA configuration, and ready admission endpoints.
+values, the latest Helm release marked `deployed`, four image-pinned Deployments
+with complete rollouts, all 22 established CRDs, the policy validation webhook's
+service/CA configuration, and ready admission endpoints.
 Smoke verifies controller readiness. It does not test API-server AdmissionReview
 requests or policy enforcement; test those separately when deploying policies.
 

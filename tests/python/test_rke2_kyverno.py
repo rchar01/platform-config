@@ -91,9 +91,19 @@ elif args[:2] == ["-n", "kyverno"]:
                          "annotations": {"meta.helm.sh/release-name": "kyverno", "meta.helm.sh/release-namespace": "kyverno"}},
             "spec": {"replicas": values["replicas"], "template": {"spec": pod}},
             "status": {"observedGeneration": 2, "updatedReplicas": values["replicas"],
+                       "replicas": values["replicas"] + (1 if mode == "retained-old-pod" else 0),
                        "readyReplicas": 0 if mode == "degraded" else values["replicas"],
                        "availableReplicas": values["replicas"]},
         }
+    elif args[1] == "secrets":
+        assert args == ["get", "secrets", "-l", "owner=helm,name=kyverno",
+                        "-o=jsonpath-as-json={.items[*].metadata.labels}"], args
+        result = [
+            {"owner": "helm", "name": "kyverno", "version": "10",
+             "status": "failed" if mode == "failed-release" else "deployed"},
+            {"owner": "helm", "name": "kyverno", "version": "9",
+             "status": "deployed" if mode == "failed-release" else "superseded"},
+        ]
     else:
         assert args == ["get", "endpointslices.discovery.k8s.io", "-l", "kubernetes.io/service-name=kyverno-svc", "-o=json"], args
         result = {"items": [{"endpoints": [{"conditions": {"ready": True}}]}]}
@@ -198,11 +208,13 @@ def test_kyverno_refuses_invalid_inputs_and_foreign_state(kyverno_fixture):
     assert other.read_text() == "foreign bytes\n"
 
 
-def test_kyverno_smoke_rejects_stale_job_unready_controller_and_missing_ca(kyverno_fixture):
+def test_kyverno_smoke_rejects_incomplete_readiness(kyverno_fixture):
     root, run = kyverno_fixture
     run().assert_success()
     before = (root / "manifests/kyverno.yaml").read_bytes()
-    for mode, task in (("stale-job", "matching Kyverno Helm installation Job"),
+    for mode, task in (("retained-old-pod", "Kyverno controller images and rollout"),
+                       ("failed-release", "latest Kyverno Helm release to be deployed"),
+                       ("stale-job", "matching Kyverno Helm installation Job"),
                        ("degraded", "Kyverno controller images and rollout"),
                        ("no-ca", "Kyverno policy validation webhook")):
         (root / "mode").write_text(mode)

@@ -51,6 +51,29 @@
     - _env.TARGET_NAMESPACE == 'kyverno'
     - _env.FAILURE_POLICY == 'abort'
 
+- name: Read Kyverno Helm release metadata
+  ansible.builtin.command:
+    argv: >-
+      {{ _rke2_kyverno_kubectl + ['-n', 'kyverno', 'get', 'secrets', '-l', 'owner=helm,name=kyverno',
+         '-o=jsonpath-as-json={.items[*].metadata.labels}'] }}
+  register: _rke2_kyverno_releases
+  changed_when: false
+  check_mode: false
+
+- name: Require the latest Kyverno Helm release to be deployed
+  vars:
+    _releases: "{{ _rke2_kyverno_releases.stdout | from_json }}"
+    _versions: "{{ _releases | map(attribute='version') | list }}"
+    _latest_version: "{{ _versions | map('int') | max | string }}"
+  ansible.builtin.assert:
+    that:
+      - _releases | length > 0
+      - _versions | select('match', '^[1-9][0-9]*$') | list | length == _versions | length
+      - >-
+        (_releases | selectattr('version', 'equalto', _latest_version)
+         | map(attribute='status') | list) == ['deployed']
+    fail_msg: "The latest Kyverno Helm release must be deployed before controller readiness can pass."
+
 - name: Wait for Kyverno controller images and rollout
   vars:
     _deployment: "{{ _rke2_kyverno_deployment.stdout | from_json }}"
@@ -71,6 +94,7 @@
     - _deployment.metadata.labels['helm.sh/chart'] == 'kyverno-' ~ rke2_kyverno_chart_version
     - _deployment.spec.replicas == item.replicas
     - _deployment.status.observedGeneration | default(0) >= _deployment.metadata.generation
+    - _deployment.status.replicas | default(0) == item.replicas
     - _deployment.status.updatedReplicas | default(0) == item.replicas
     - _deployment.status.readyReplicas | default(0) == item.replicas
     - _deployment.status.availableReplicas | default(0) == item.replicas

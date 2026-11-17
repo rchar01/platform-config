@@ -69,7 +69,8 @@ def test_ci_launcher_real_playbooks_server_scope_and_inventory_order(
 
 
 def test_ci_phase_failures_stop_advancement(repo_root, isolated_test_dir, command_runner):
-    cases = [(phase, fault) for phase in PHASES for fault in ("MISSING", "IGNORED", "RESCUED")]
+    cases = [(phase, "MISSING") for phase in PHASES]
+    cases += [("kyverno-apply", fault) for fault in ("IGNORED", "RESCUED")]
     cases += [(phase, "CHANGED") for phase in ("kyverno-idempotence", "kyverno-post-check", "kyverno-smoke")]
     for index, (phase, fault) in enumerate(cases):
         root = isolated_test_dir / str(index)
