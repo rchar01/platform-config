@@ -244,7 +244,7 @@ def test_configuration_failure_stages_through_real_worker(helper, inputs, native
         ('configuration-files', '/etc/yum.repos.d/empty.repo', '', {}, 'ini-sections'),
         ('configuration-files', '/etc/yum.repos.d/comment.repo', '# PRIVATE_NATIVE\n', {}, 'ini-sections'),
         ('configuration-files', '/etc/yum.repos.d/bad.repo', '[PRIVATE_NATIVE\n', {}, 'ini-syntax'),
-        ('plugin-layout', '/etc/dnf/plugins/copr.d', None, {}, 'plugin-name'),
+        ('plugin-layout', '/etc/dnf/plugins/unknown.d', None, {}, 'plugin-name'),
         ('plugin-config', '/etc/dnf/plugins/copr.conf', '[DEFAULT]\nenabled=1\n[fedora]\n', {}, 'plugin-sections'),
         ('plugin-config', '/etc/dnf/plugins/copr.conf', '[fedora]\n[fedora]\n', {}, 'ini-syntax'),
         ('plugin-config', '/etc/dnf/plugins/versionlock.conf', '[main]\n[extra]\n', {}, 'plugin-sections'),
@@ -535,13 +535,16 @@ def config_files(helper, monkeypatch):
         '/etc/dnf/plugins/versionlock.list': 'PRIVATE_PACKAGE_FILTER\n',
         '/usr/lib/python3.12/site-packages/dnf-plugins/versionlock.py': 'raise RuntimeError("NEVER_EXECUTE")\n'}
     def text(path, hashes=None, **kwargs):
+        assert not Path(path).is_relative_to('/etc/dnf/plugins/copr.d'), 'Copr drop-ins must not be read'
         value = files.get(str(path))
         if hashes is not None and value is not None:
             hashes[str(path)] = helper.digest(value)
         return value
     monkeypatch.setattr(helper, 'text', text)
-    monkeypatch.setattr(helper, 'entries', lambda directory:
-        sorted(Path(path) for path in files if str(Path(path).parent) == directory))
+    def entries(directory):
+        assert str(directory) != '/etc/dnf/plugins/copr.d', 'Copr drop-ins must not be enumerated'
+        return sorted(Path(path) for path in files if str(Path(path).parent) == str(directory))
+    monkeypatch.setattr(helper, 'entries', entries)
     monkeypatch.setattr(helper, 'standard_directory', lambda path: path)
     return files
 
@@ -554,12 +557,26 @@ def test_configuration_records_plugins_locks_and_vars_without_executing(helper, 
     assert 'PRIVATE_PACKAGE_FILTER' not in json.dumps(result) and 'NEVER_EXECUTE' not in json.dumps(result)
 
 
-def test_generic_plugin_configs_are_observed_without_plugin_specific_schemas(
-        helper, inputs, native, config_files, tmp_path, monkeypatch, capsys):
-    assert helper.digest(COPR_CONFIG) == '37e657939cf24783ab4ead7e58718173f4370d25af1e292413afe38c2536b669'
+@pytest.fixture
+def rocky_core_plugin_layout(config_files, monkeypatch):
+    # Complete /etc/dnf/plugins entries in python3-dnf-plugins-core-4.7.0-10.el10.
+    directory = Path('/etc/dnf/plugins/copr.d')
     config_files.update({
         '/etc/dnf/plugins/copr.conf': COPR_CONFIG,
+        str(directory): None,
         '/etc/dnf/plugins/debuginfo-install.conf': DEBUGINFO_CONFIG,
+    })
+    stats = {path: SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFDIR | 0o755)
+             for path in (*directory.parents, directory)}
+    original = Path.lstat
+    monkeypatch.setattr(Path, 'lstat', lambda path: stats[path] if path in stats else original(path))
+    return stats[directory]
+
+
+def test_generic_plugin_configs_are_observed_without_plugin_specific_schemas(
+        helper, inputs, native, config_files, rocky_core_plugin_layout, tmp_path, monkeypatch, capsys):
+    assert helper.digest(COPR_CONFIG) == '37e657939cf24783ab4ead7e58718173f4370d25af1e292413afe38c2536b669'
+    config_files.update({
         '/etc/dnf/plugins/custom.conf': '[main]\nenabled=0\nlocklist=/PRIVATE_NATIVE\n'
             'follow_obsoletes=PRIVATE_NATIVE\n[custom]\nvalue=PRIVATE_NATIVE\n',
         '/etc/dnf/plugins/comment.conf': '# No explicit enabled setting\n',
@@ -567,7 +584,7 @@ def test_generic_plugin_configs_are_observed_without_plugin_specific_schemas(
     })
     monkeypatch.setattr(helper, 'configuration_files', native.configuration_files)
     result = helper.bounded(inputs, tmp_path)
-    assert result['inspection'] == 'complete'
+    assert result['inspection'] == 'complete', result
     plugins = {item['name']: item for item in result['plugins']}
     assert plugins['copr']['configured_enabled'] is True  # Native default without [main].
     assert plugins['debuginfo-install']['configured_enabled'] is True
@@ -585,6 +602,50 @@ def test_generic_plugin_configs_are_observed_without_plugin_specific_schemas(
     disclosed = capsys.readouterr().out
     assert json.loads(disclosed) == result
     assert all(value not in disclosed for value in ('PRIVATE_NATIVE', 'NEVER_EXECUTE', 'copr.fedorainfracloud.org'))
+
+
+def test_copr_directory_requires_protected_metadata(helper, rocky_core_plugin_layout):
+    path = '/etc/dnf/plugins/copr.d'
+    info = rocky_core_plugin_layout
+    for mode, uid, gid, reason in (
+            (stat.S_IFLNK | 0o777, 0, 0, 'path-metadata'),
+            (stat.S_IFDIR | 0o775, 0, 0, 'path-metadata'),
+            (stat.S_IFDIR | 0o755, 1000, 0, 'path-metadata'),
+            (stat.S_IFDIR | 0o755, 0, 1000, 'path-metadata'),
+            (stat.S_IFREG | 0o644, 0, 0, 'path-type')):
+        info.st_mode, info.st_uid, info.st_gid = mode, uid, gid
+        with pytest.raises(helper.FileRejection) as error:
+            helper.configuration_files('/usr/lib/python3.12/site-packages/dnf-plugins')
+        assert helper.STAGE == 'plugin-layout'
+        assert error.value.detail['check'] == reason
+        assert error.value.detail['path_sha256'] == helper.digest(path)
+        assert error.value.detail['file_sha256'] is None
+
+
+@pytest.mark.parametrize('change', ['appears', 'disappears', 'becomes-writable'])
+def test_copr_directory_drift_between_scans_rejects(
+        helper, inputs, native, config_files, rocky_core_plugin_layout, tmp_path, monkeypatch, change):
+    path = '/etc/dnf/plugins/copr.d'
+    if change == 'appears':
+        del config_files[path]
+
+    def scan(pluginpath):
+        if helper.SCAN == 'final':
+            if change == 'appears':
+                config_files[path] = None
+            elif change == 'disappears':
+                del config_files[path]
+            else:
+                rocky_core_plugin_layout.st_mode |= stat.S_IWGRP
+        return native.configuration_files(pluginpath)
+    monkeypatch.setattr(helper, 'configuration_files', scan)
+    result = helper.bounded(inputs, tmp_path)
+    if change == 'becomes-writable':
+        assert result == helper.failure('plugin-layout') | {'diagnostic': dict(check='path-metadata',
+            scan='final', path_sha256=helper.digest(path), file_sha256=None,
+            metadata=dict(type='directory', uid=0, gid=0, mode='0775'))}
+    else:
+        assert result == helper.failure('observation')
 
 
 def test_unknown_config_include_credentials_and_plugin_paths_fail_closed(helper, config_files):

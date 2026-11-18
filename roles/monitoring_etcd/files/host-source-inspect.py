@@ -240,8 +240,14 @@ def configuration_files(pluginpath):
         for path in entries(standard_directory(directory)):
             read(path)
     STAGE = 'plugin-layout'
+    copr_dir_present = False
     for path in entries('/etc/dnf/plugins'):
         STAGE = 'plugin-layout'
+        if path.name == 'copr.d':
+            # The pre-plugin reader never opens Copr's drop-in files.
+            protected(path, directory=True)
+            copr_dir_present = True
+            continue
         if path.name == 'versionlock.list':
             continue
         check(path.suffix == '.conf' and matches(path.stem, r'[A-Za-z0-9_-]{1,64}'), 'plugin-name', path)
@@ -278,7 +284,7 @@ def configuration_files(pluginpath):
             code_sha256='', configured_enabled=True))
         record['code_sha256'] = digest(content)
     require(len(files) <= 512 and len(plugins) <= 64)
-    return dict(files=files, ids=sorted(ids), variables=variables,
+    return dict(files=files, ids=sorted(ids), variables=variables, copr_dir_present=copr_dir_present,
         plugins=sorted(plugins.values(), key=lambda item: item['name']),
         versionlock=dict(present=lock is not None, sha256=digest(lock) if lock is not None else '',
             nonempty=bool(lock and any(line.strip() and not line.lstrip().startswith('#')

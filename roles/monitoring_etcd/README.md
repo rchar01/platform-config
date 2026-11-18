@@ -17,7 +17,8 @@ for diagnosis; metadata rejections include bounded type, numeric ownership and
 octal permissions from the rejecting snapshot. Unsafe files are rejected before
 content hashing. Generic plugin sections/options are fingerprinted rather than
 restricted to a shared schema; only the generic enabled setting is interpreted,
-with native defaults. Protected-file, strict parsing and versionlock-specific
+with native defaults. The observer checks the packaged `copr.d` directory's
+metadata without entering it. Protected-file, strict parsing and versionlock
 checks remain; installed plugins are never loaded by this observer.
 
 The normal [Rocky base OS configuration](../common/README.md#dnf-variable-permissions)
