@@ -19,7 +19,7 @@ the release and workloads use the dedicated `kyverno` namespace.
   Nodes need access to `reg.kyverno.io/kyverno/*` and
   `ghcr.io/kyverno/readiness-checker`, directly or through existing containerd
   mirrors. Chart-repository trust and node image-registry trust are separate.
-  Repository overrides must be trusted by the installer's existing CA bundle.
+  Private chart repositories can use the reviewed CA inputs below.
 - API servers must be able to reach Kyverno's in-cluster webhook service.
   Kyverno manages its webhook certificates; external cert-manager/OpenBao setup
   is not required.
@@ -88,9 +88,25 @@ the selected component revision.
 | `rke2_kyverno_enabled` | `false` | Strict boolean opt-in. |
 | `rke2_kyverno_chart_repo` | `https://kyverno.github.io/kyverno/` | HTTPS indexed chart repository. |
 | `rke2_kyverno_chart_version` | `3.9.2` | Exact stable chart version. |
+| `rke2_kyverno_chart_repo_ca_src` | Empty | Controller-local public CA file, embedded as `spec.repoCA`. |
+| `rke2_kyverno_chart_repo_ca_sha256` | Empty | Paired SHA-256 of the exact CA file bytes. |
+| `rke2_kyverno_image_registry` | Empty | Optional registry host[:port] for the six `kyverno/*` images normally on `reg.kyverno.io`. |
 | `rke2_kyverno_admission_replicas` | `1` | Positive integer; other controllers use one replica each. |
 | `rke2_kyverno_image_tags` | Pinned 1.19.2 tag/digest map | All controller, init, migration, cleanup and test image pins. |
 | `rke2_kyverno_wait_seconds` | `600` | Readiness timeout per check; Helm's own timeout is ten minutes. |
+
+The CA source must be a canonical absolute path, a nonempty regular non-symlink
+file of at most 1 MiB, and match its checksum. Check, apply and smoke validate it
+before target commands and preserve its exact bytes, including final newlines.
+The install Job's readiness hash includes the CA. The CI component stages
+`PLATFORM_CI_ROOT_CA` at
+`{{ lookup('ansible.builtin.env', 'PLATFORM_INFRASTRUCTURE_CONFIG_DIR') | dirname }}/root-ca.crt`;
+inventory can select that path and pin when the same CA serves Git and Helm.
+
+The registry override uses the chart's `global.image.registry`; image paths and
+digest pins remain unchanged. The chart explicitly keeps cleanup/test
+`kyverno/readiness-checker` on `ghcr.io`, which can use a node mirror independently.
+Verify the proxy serves all pinned image digests and that nodes trust its TLS.
 
 Dev defaults are single-replica, not an HA deployment. Resource settings,
 scheduling and webhook namespace exclusions retain the pinned chart defaults.

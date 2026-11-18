@@ -11,6 +11,9 @@ metadata:
 spec:
   chart: kyverno
   repo: {{ rke2_kyverno_chart_repo | to_json }}
+{% if rke2_kyverno_chart_repo_ca_src | length > 0 %}
+  repoCA: {{ _rke2_kyverno_ca_content.content | b64decode | to_json }}
+{% endif %}
   version: {{ rke2_kyverno_chart_version | to_json }}
   targetNamespace: kyverno
   createNamespace: true
@@ -20,6 +23,11 @@ spec:
   timeout: 10m0s
   valuesContent: |-
     fullnameOverride: kyverno
+{% if rke2_kyverno_image_registry | length > 0 %}
+    global:
+      image:
+        registry: {{ rke2_kyverno_image_registry | to_json }}
+{% endif %}
     admissionController:
       replicas: {{ rke2_kyverno_admission_replicas }}
       container:

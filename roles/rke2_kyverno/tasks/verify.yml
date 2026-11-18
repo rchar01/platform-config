@@ -21,7 +21,7 @@
   failed_when: _rke2_kyverno_live_config.rc != 0 or _rke2_kyverno_live_config.stdout != ''
 
 # helm-controller 0.17.1 hashes each Secret data key followed by its base64 value.
-# Binding the Job to the desired values avoids accepting an earlier completed Job.
+# Bind both values and optional RepoCA bytes to reject an earlier completed Job.
 - name: Wait for the matching Kyverno Helm installation Job
   vars:
     _job: "{{ _rke2_kyverno_job.stdout | from_json }}"
@@ -45,7 +45,9 @@
        | map(attribute='uid') | list) == [(_rke2_kyverno_live_chart.stdout | from_json).metadata.uid]
     - >-
       _job.spec.template.metadata.annotations['helmcharts.helm.cattle.io/configHash']
-      == 'SHA256=' ~ (('HelmChartValuesContent' ~ (_rke2_kyverno_chart.spec.valuesContent | b64encode)) | hash('sha256') | upper)
+      == 'SHA256=' ~ (('HelmChartValuesContent' ~ (_rke2_kyverno_chart.spec.valuesContent | b64encode)
+          ~ (('RepoCA' ~ (_rke2_kyverno_chart.spec.repoCA | b64encode)) if 'repoCA' in _rke2_kyverno_chart.spec else ''))
+          | hash('sha256') | upper)
     - _env.VERSION == rke2_kyverno_chart_version
     - _env.REPO == rke2_kyverno_chart_repo
     - _env.TARGET_NAMESPACE == 'kyverno'
@@ -100,11 +102,11 @@
     - _deployment.status.availableReplicas | default(0) == item.replicas
     - >-
       (_deployment.spec.template.spec.containers | map(attribute='image') | list)
-      == ['reg.kyverno.io/kyverno/' ~ item.image ~ ':' ~ rke2_kyverno_image_tags[item.name]]
+      == [(rke2_kyverno_image_registry or 'reg.kyverno.io') ~ '/kyverno/' ~ item.image ~ ':' ~ rke2_kyverno_image_tags[item.name]]
     - >-
       item.name != 'admission' or
       (_deployment.spec.template.spec.initContainers | map(attribute='image') | list)
-      == ['reg.kyverno.io/kyverno/kyvernopre:' ~ rke2_kyverno_image_tags.init]
+      == [(rke2_kyverno_image_registry or 'reg.kyverno.io') ~ '/kyverno/kyvernopre:' ~ rke2_kyverno_image_tags.init]
 
 - name: Require all Kyverno CRDs established
   ansible.builtin.command:

@@ -12,6 +12,10 @@
       - rke2_kyverno_chart_repo is match('^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~/-]*)?\Z')
       - rke2_kyverno_chart_version is string
       - rke2_kyverno_chart_version is match('^3\.9\.[0-9]+\Z')
+      - rke2_kyverno_image_registry is string
+      - >-
+        rke2_kyverno_image_registry == '' or
+        rke2_kyverno_image_registry is match('^[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?\Z')
       - rke2_kyverno_image_tags is mapping
       - rke2_kyverno_image_tags.keys() | sort == ['admission', 'background', 'cleanup', 'cli', 'init', 'readiness', 'reports']
       - rke2_kyverno_admission_replicas is integer
@@ -24,8 +28,9 @@
       - rke2_kyverno_kubeconfig is string and rke2_kyverno_kubeconfig.startswith('/')
     fail_msg: >-
       Kyverno requires the first inventory rke2_servers host in the play selection,
-      an HTTPS chart repository, a stable 3.9.x chart, complete image pins, positive integer replicas
-      and a wait of 1–3600 seconds. Paths must be absolute.
+      an HTTPS chart repository, a stable 3.9.x chart, complete image pins, an optional
+      registry host[:port], positive integer replicas and a wait of 1–3600 seconds.
+      Paths must be absolute.
   when: rke2_kyverno_enabled
 
 - name: Validate Kyverno image pins
@@ -38,6 +43,67 @@
   loop_control:
     label: "{{ item.key }}"
   when: rke2_kyverno_enabled
+
+- name: Validate Kyverno Helm repository CA inputs
+  ansible.builtin.assert:
+    that:
+      - rke2_kyverno_chart_repo_ca_src is string
+      - rke2_kyverno_chart_repo_ca_sha256 is string
+      - (rke2_kyverno_chart_repo_ca_src == '') == (rke2_kyverno_chart_repo_ca_sha256 == '')
+      - >-
+        rke2_kyverno_chart_repo_ca_src == '' or
+        rke2_kyverno_chart_repo_ca_src is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+      - rke2_kyverno_chart_repo_ca_src.split('/') | intersect(['.', '..']) | length == 0
+      - >-
+        rke2_kyverno_chart_repo_ca_sha256 == '' or
+        rke2_kyverno_chart_repo_ca_sha256 is match('^[0-9a-fA-F]{64}\Z')
+    fail_msg: "Kyverno Helm repository CA requires paired canonical absolute source and SHA-256 strings, or both empty."
+  when: rke2_kyverno_enabled
+
+- name: Validate Kyverno Helm repository CA on the controller
+  when:
+    - rke2_kyverno_enabled
+    - rke2_kyverno_chart_repo_ca_src | length > 0
+  block:
+    - name: Inspect the Kyverno Helm repository CA source
+      ansible.builtin.stat:
+        path: "{{ rke2_kyverno_chart_repo_ca_src }}"
+        follow: false
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_become: false
+      register: _rke2_kyverno_ca_stat
+
+    - name: Require a reviewed Kyverno Helm repository CA
+      ansible.builtin.assert:
+        that:
+          - _rke2_kyverno_ca_stat.stat.exists
+          - _rke2_kyverno_ca_stat.stat.isreg
+          - not _rke2_kyverno_ca_stat.stat.islnk
+          - _rke2_kyverno_ca_stat.stat.size > 0
+          - _rke2_kyverno_ca_stat.stat.size <= 1048576
+          - _rke2_kyverno_ca_stat.stat.checksum == (rke2_kyverno_chart_repo_ca_sha256 | lower)
+        fail_msg: "Kyverno Helm repository CA must be a nonempty regular non-symlink file of at most 1 MiB with the reviewed SHA-256."
+
+    - name: Read the Kyverno Helm repository CA
+      ansible.builtin.slurp:
+        src: "{{ rke2_kyverno_chart_repo_ca_src }}"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_become: false
+      register: _rke2_kyverno_ca_content
+      no_log: true
+
+    - name: Require exact reviewed Kyverno Helm repository CA bytes
+      ansible.builtin.assert:
+        that:
+          - >-
+            (_rke2_kyverno_ca_content.content | b64decode | hash('sha256'))
+            == (rke2_kyverno_chart_repo_ca_sha256 | lower)
+      no_log: true
 
 - name: Resolve Kyverno target commands and desired chart
   ansible.builtin.set_fact:
