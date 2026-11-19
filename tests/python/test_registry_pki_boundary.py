@@ -210,8 +210,6 @@ def test_only_target_local_registry_pki_entry_points_remain(repo_root: Path) -> 
         "registry_defaults.yml",
         "registry_dormant.yml",
         "registry_pki_preflight.yml",
-        "registry_stopped_repair.yml",
-        "registry_stopped_repair_probe.yml",
         "registry_storage.yml",
         "request_helper.yml",
         "request_exchange.yml",

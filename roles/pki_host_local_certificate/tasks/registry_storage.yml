@@ -80,12 +80,12 @@
       - registry_data_storage_initialize is boolean
     fail_msg: Registry storage initialize must resolve to a boolean.
 
-- name: Require disabled storage initialization before registry staging or stopped repair
+- name: Require disabled storage initialization before registry staging
   ansible.builtin.assert:
     that:
       - not registry_data_storage_initialize
-    fail_msg: Registry staging and stopped repair require effective storage initialize intent to be false.
-  when: registry_operation_action | default('storage') in ['stage', 'stopped-repair']
+    fail_msg: Registry staging requires effective storage initialize intent to be false.
+  when: registry_operation_action | default('storage') == 'stage'
 
 - name: Require mounted intent covering the complete registry data tree
   ansible.builtin.assert:

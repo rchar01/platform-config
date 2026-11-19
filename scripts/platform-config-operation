@@ -9,7 +9,7 @@ usage() {
     'CI-only initial monitoring host preparation: monitoring-etcd-host-prepare-plan, monitoring-etcd-host-prepare' \
     'CI-only Kyverno controller: rke2-kyverno-plan, rke2-kyverno-apply' \
     'CI-only deployment Runners: rke2-deployment-runners-plan, rke2-deployment-runners-apply' \
-    'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-stopped-repair-plan, registry-stopped-repair, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
+    'Registry operations (no additional arguments): registry-host-plan, registry-host-apply, registry-storage-plan, registry-storage-apply, registry-stage-plan, registry-stage-apply, registry-clients-plan, registry-clients-apply, registry-pki-request-plan, registry-pki-request, registry-pki-activate-plan, registry-pki-activate, registry-smoke-plan, registry-smoke' \
     'CI-only inactive OpenBao preparation: openbao-host-plan, openbao-host-apply, openbao-stage-plan, openbao-stage-apply' \
     'CI-only OpenBao worker probe CA: openbao-probe-ca-plan, openbao-probe-ca-apply' \
     'CI-only OpenBao Kubernetes onboarding: openbao-kubernetes-configure-plan, openbao-kubernetes-configure' \
@@ -101,7 +101,7 @@ case "$operation" in
   openbao-probe-ca-plan | openbao-probe-ca-apply) ;;
   openbao-kubernetes-configure-plan | openbao-kubernetes-configure) ;;
   openbao-haproxy-local-prepare-plan | openbao-haproxy-local-prepare) ;;
-  registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-stopped-repair-plan | registry-stopped-repair | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
+  registry-host-plan | registry-host-apply | registry-storage-plan | registry-storage-apply | registry-stage-plan | registry-stage-apply | registry-clients-plan | registry-clients-apply | registry-pki-request-plan | registry-pki-request | registry-pki-activate-plan | registry-pki-activate | registry-smoke-plan | registry-smoke) ;;
   storage-check | storage-apply | openbao-storage-check | openbao-storage-apply) ;;
   rke2-host-aliases-plan | rke2-host-aliases-apply | monitoring-etcd-host-inspect) ;;
   monitoring-etcd-host-prepare-plan | monitoring-etcd-host-prepare) ;;
@@ -922,18 +922,6 @@ case "$operation" in
           run_playbook storage-verify playbooks/maintenance/storage-volumes-verify.yml "$registry_limit" \
             --extra-vars storage_verify_scope=registry
           require_phase_evidence storage-verify
-        fi
-        ;;
-      stopped-repair)
-        run_playbook registry-stopped-repair-check playbooks/registry-stopped-repair.yml "$registry_limit" --check --diff
-        require_phase_evidence registry-stopped-repair-check
-        if [[ $operation == registry-stopped-repair ]]; then
-          run_playbook registry-stopped-repair playbooks/registry-stopped-repair.yml "$registry_limit"
-          require_phase_evidence registry-stopped-repair
-          run_playbook registry-stopped-repair-idempotence playbooks/registry-stopped-repair.yml "$registry_limit"
-          require_phase_evidence registry-stopped-repair-idempotence
-          run_playbook registry-stopped-repair-post-check playbooks/registry-stopped-repair.yml "$registry_limit" --check --diff
-          require_phase_evidence registry-stopped-repair-post-check
         fi
         ;;
       stage | clients)

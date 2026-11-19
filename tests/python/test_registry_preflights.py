@@ -325,7 +325,7 @@ def test_general_preflight_rejects_active_before_mutation(preflight, action):
     assert "requires inactive Zot" in result.stdout
 
 
-@pytest.mark.parametrize("action", ["storage", "stage", "stopped-repair"])
+@pytest.mark.parametrize("action", ["storage", "stage"])
 def test_general_preflight_rejects_storage_unrelated_to_default_zot_data(preflight, action):
     run, _, _, root = preflight
     result = run(action, overrides={
@@ -618,26 +618,6 @@ def test_direct_activation_readiness_precedes_response_consumption(preflight, ca
         assert all('/usr/bin/podman' not in call for call in calls)
 
 
-def test_stopped_repair_common_preflight_defers_lifecycle_to_repair_guard(preflight):
-    run, target, _, root = preflight
-    play = root / "project/playbooks/registry-operation-preflight.yml"
-    plays = yaml.safe_load(play.read_text())
-    plays.append({
-        "name": "Verify storage bindings persist into the repair play",
-        "hosts": "registry", "gather_facts": False,
-        "tasks": [{"ansible.builtin.assert": {"that": [
-            "registry_data_storage_volumes == storage_volumes",
-            "registry_data_storage_initialize is boolean",
-            "not registry_data_storage_initialize",
-            "zot_registry_data_dir == '/var/lib/zot/data'",
-        ]}}],
-    })
-    play.write_text(yaml.safe_dump(plays, sort_keys=False))
-    (target / "var/lib/registry-pki").mkdir(mode=0o700)
-    run("stopped-repair", service="failed", check=True).assert_success()
-    assert not (root / "calls").exists()
-
-
 @pytest.mark.parametrize("transport,operation", [("gitlab", "issue"), (None, "issue"), ("gitlab", "renew")])
 def test_direct_activation_preserves_existing_gitlab_route(preflight, transport, operation):
     run, _, _, root = preflight
@@ -744,9 +724,8 @@ def test_activation_preflight_does_not_consume_request_ttl(preflight):
     ).assert_success()
 
 
-@pytest.mark.parametrize("operation", ["registry-stage-apply", "registry-stopped-repair-plan", "registry-stopped-repair"])
 def test_real_stage_launcher_stops_before_zot_writes_on_unmounted_bound_volume(
-    preflight, repo_root, namespace_root_runner, operation,
+    preflight, repo_root, namespace_root_runner,
 ):
     run, target, _, root = preflight
     mount = target / "registry-volume"
@@ -784,7 +763,7 @@ def test_real_stage_launcher_stops_before_zot_writes_on_unmounted_bound_volume(
     controller.write_text("{}")
     controller.chmod(0o600)
     result = namespace_root_runner.run([
-        scripts / "platform-config-operation", operation,
+        scripts / "platform-config-operation", "registry-stage-apply",
         "--inventory", root / "inventory.yml", "--controller-vars", controller,
     ], timeout=60, environment={"ANSIBLE_ROLES_PATH": str(project / "roles")})
     result.assert_failure()

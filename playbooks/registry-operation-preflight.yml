@@ -16,7 +16,7 @@
     - name: Validate fixed registry operation and complete selected scope
       ansible.builtin.assert:
         that:
-          - registry_operation_action | default('') in ['host', 'storage', 'stage', 'stopped-repair', 'clients', 'pki-request', 'pki-activate', 'smoke']
+          - registry_operation_action | default('') in ['host', 'storage', 'stage', 'clients', 'pki-request', 'pki-activate', 'smoke']
           - registry_operation_registry | length == 1
           - registry_operation_registry | difference(groups.get('rocky', [])) | length == 0
           - registry_operation_registry | difference(groups.get('container_hosts', [])) | length == 0
@@ -44,7 +44,7 @@
 
     - name: Bind registry data persistence to declared storage
       ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/registry_storage.yml
-      when: registry_operation_action in ['storage', 'stage', 'stopped-repair']
+      when: registry_operation_action in ['storage', 'stage']
 
     - name: Require fresh registry before host storage or stage changes
       ansible.builtin.include_tasks: ../roles/pki_host_local_certificate/tasks/registry_dormant.yml
@@ -107,8 +107,8 @@
         - registry_operation_action == 'smoke'
         - inventory_hostname in registry_operation_clients
 
-- name: Verify mounted registry storage before staging or stopped repair
+- name: Verify mounted registry storage before staging
   ansible.builtin.import_playbook: maintenance/storage-volumes-verify.yml
   vars:
     storage_verify_scope: registry
-  when: registry_operation_action | default('') in ['stage', 'stopped-repair']
+  when: registry_operation_action | default('') == 'stage'
