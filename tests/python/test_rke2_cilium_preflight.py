@@ -639,7 +639,9 @@ def test_bgp_configuration_shapes_preserve_review_and_redaction(validation, evid
         ([empty], {"shape": "default-empty-spec"}),
         ([omitted], {"shape": "default-spec-omitted"}),
         ([named], {"shape": "non-default-name"}),
+        ([dict(named, spec=BGP_DEFAULT_SPEC)], {"shape": "non-default-name"}),
         ([empty, named], {"shape": "multiple"}),
+        ([dict(empty, spec=BGP_DEFAULT_SPEC), dict(named, spec=BGP_DEFAULT_SPEC)], {"shape": "multiple"}),
         ([dict(empty, spec={"nodeToNodeMeshEnabled": False, "serviceClusterIPs": []})],
          {"shape": "default-with-settings", "review_fields": ["nodeToNodeMeshEnabled", "serviceClusterIPs"],
           "other_fields_present": False}),
@@ -696,10 +698,39 @@ def test_bgp_packaged_defaults_compare_entire_spec_and_served_schema(validation,
         if not differences:
             assert bgp["review_fields"] == ["logSeverityScreen", "serviceLoadBalancerAggregation"]
             assert bgp["other_fields_present"] is False
-        assert report["blockers"] == ["calico-bgpconfiguration-requires-review"]
-        assert report["status"] == "blocked" and report["observations_complete"] is True and report["migration_authorized"] is False
+        assert report["addressing"]["resource_counts"]["BGPConfiguration"] == 1
+        assert report["blockers"] == (["calico-bgpconfiguration-requires-review"] if differences else [])
+        assert report["status"] == ("blocked" if differences else "observed")
+        assert report["observations_complete"] is True and report["migration_authorized"] is False
         assert_sanitized(report)
         assert_sanitized(observe(validation, sample))
+
+
+def test_exact_bgp_default_preserves_profile_and_other_blockers(validation, evidence):
+    for host in SERVERS:
+        custom_list(evidence[1][host], "BGPConfiguration").append(custom("BGPConfiguration", "default", BGP_DEFAULT_SPEC))
+    for kind, blockers in (
+        ("BGPPeer", ["calico-bgpconfiguration-requires-review", "calico-bgppeer-requires-review"]),
+        ("BGPFilter", ["calico-bgpconfiguration-requires-review", "calico-bgpfilter-requires-review"]),
+        ("HostEndpoint", ["calico-hostendpoint-requires-review"]),
+    ):
+        sample = copy.deepcopy(evidence)
+        for host in SERVERS:
+            custom_list(sample[1][host], kind).append(custom(kind, "private-policy-name", {}))
+        report = assess(validation, sample)
+        assert report["addressing"]["bgp_configuration"]["packaged_defaults"]["exact_match"] is True
+        assert report["status"] == "blocked" and report["blockers"] == blockers
+        assert report["observations_complete"] is True and report["migration_authorized"] is False
+        assert_sanitized(report)
+    for change, reason in (
+        (lambda obs: custom_list(obs, "Installation")[0]["status"]["computed"]["calicoNetwork"].update(bgp="Enabled"),
+         "unsupported-calico-network-profile"),
+        (lambda obs: custom_list(obs, "IPPool")[0]["spec"].update(vxlanMode="CrossSubnet"), "unsupported-calico-pool"),
+    ):
+        sample = copy.deepcopy(evidence)
+        change(sample[1][SERVERS[-1]])
+        with pytest.raises(validation.Invalid, match="^" + reason + "$"):
+            observe(validation, sample)
 
 
 def test_bgp_packaged_defaults_require_valid_agreeing_schema(validation, evidence):
@@ -1265,22 +1296,32 @@ def test_gitlab_route_shipped_play_and_callback(shipped, blocked):
                        for row in result.stdout.splitlines())
 
 
-@pytest.mark.parametrize(("spec", "shape"), [({}, "default-empty-spec"), (BGP_DEFAULT_SPEC, "default-with-settings")])
-def test_gitlab_route_reports_default_bgp_without_passing(shipped, spec, shape):
+@pytest.mark.parametrize(("spec", "shape", "exact"), [
+    ({}, "default-empty-spec", None),
+    (BGP_DEFAULT_SPEC, "default-with-settings", True),
+    (dict(BGP_DEFAULT_SPEC, listenPort=1180), "default-with-settings", False),
+], ids=["empty", "packaged-defaults", "extra-field"])
+def test_gitlab_route_accepts_only_exact_packaged_bgp_default(shipped, spec, shape, exact):
     run, evidence = shipped
     for host in SERVERS:
         custom_list(evidence[1][host], "BGPConfiguration").append(custom("BGPConfiguration", "default", spec))
     result, events = run(via_launcher=True)
-    result.assert_failure()
     assert_all_host_barrier(events)
-    assert "shape: " + shape in result.stdout and "Overall: FAIL" in result.stdout
-    if spec:
+    assert "shape: " + shape in result.stdout
+    if exact:
+        result.assert_success()
+        assert "Overall: PASS" in result.stdout and "Predecessor status: observed; migration_authorized: false" in result.stdout
         assert "exact_match: true" in result.stdout and "differences: []" in result.stdout
+    else:
+        result.assert_failure()
+        assert "Overall: FAIL" in result.stdout
     for event in phase_events(events, "report"):
         report = event["result"]["report"]
-        assert report["blockers"] == ["calico-bgpconfiguration-requires-review"]
+        bgp = report["addressing"]["bgp_configuration"]
+        assert bgp.get("packaged_defaults", {}).get("exact_match") is exact
+        assert report["blockers"] == ([] if exact else ["calico-bgpconfiguration-requires-review"])
         assert report["observations_complete"] is True and report["migration_authorized"] is False
-        assert report["status"] == "blocked"
+        assert report["status"] == ("observed" if exact else "blocked")
 
 
 def phase_events(events, phase):

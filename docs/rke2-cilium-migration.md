@@ -84,7 +84,9 @@ The preflight checks:
   the report counts blocks outside their owner's Kubernetes PodCIDR for review.
 - **Review blockers:** competing fixed CNI artifacts, HelmChartConfig
   customization, and Calico-specific policy, BGP, host-endpoint, network-set,
-  reservation, staged-policy and optional operator-feature resources.
+  reservation, staged-policy and optional operator-feature resources. The
+  [BGP defaults rule](#review-a-bgp-configuration-blocker) admits one specific
+  configuration on the pinned network profile.
 
 Kubernetes NetworkPolicies are counted separately, including policies with
 `ipBlock` peers. Their existence is not automatically a blocker, and successful
@@ -178,11 +180,14 @@ a separately implemented and rehearsed transition and recovery procedure.
 
 ### Review a BGP Configuration Blocker
 
-When `calico-bgpconfiguration-requires-review` appears, read
-`addressing.bgp_configuration` in **Report sanitized observations and remaining
-migration review**, immediately before the final assertion. The report is
-available after all nodes were observed and the servers agreed. Every observed
-BGP configuration still blocks, including a single empty `default`.
+Read `addressing.bgp_configuration` in **Report sanitized observations and
+remaining migration review**, immediately before the final assertion. The
+report is available after all nodes were observed and the servers agreed.
+On the pinned profile (computed BGP `Disabled`, pool VXLAN `Always`), one
+cluster-scoped `default` passes the BGP check only if `packaged_defaults.exact_match`
+is `true` and both the `BGPPeer` and `BGPFilter` lists are empty. Any other
+present configuration retains `calico-bgpconfiguration-requires-review`,
+including an empty or omitted spec. An absent configuration remains acceptable.
 
 | `shape` | What the servers observed |
 | --- | --- |
@@ -214,8 +219,10 @@ On a mismatch, `packaged_defaults.differences` contains only fixed labels:
 - `served-schema-defaults`: the served schema's object types or top-level
   defaults differ. Nested defaults are not top-level defaults.
 
-Missing or malformed schema evidence cannot produce a match. A matching
-spec still blocks the preflight; it describes the settings the API returned.
+Missing or malformed schema evidence cannot produce a match. The comparison
+describes the returned spec and served schema; a peer, filter or independent
+review blocker still prevents `status: observed`. The report retains the
+actual resource counts even when the defaults are accepted.
 [Calico v3.32.0 node startup](https://github.com/projectcalico/calico/blob/v3.32.0/node/pkg/lifecycle/startup/startup.go#L1364-L1391)
 can create the empty `default`, and the API can supply the defaults. The
 comparison does not establish who created the object or whether any routes

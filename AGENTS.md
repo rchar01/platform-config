@@ -439,11 +439,12 @@
   Calico install Jobs require one exact HelmChart UID-bound owner reference with
   native boolean `controller: false` and `blockOwnerDeletion: false`; reject
   missing, extra or malformed references without changing workload-owner checks.
-  BGP configuration is diagnostic only. Keep the presence blocker for empty
-  and configured `default` objects. A defaults match requires the exact
-  two-field spec and the served v1 top-level string defaults from the pinned
-  CRD. Disclose only fixed labels and comparison results after cohort
-  agreement, never raw names, unknown keys or values.
+  On the pinned BGP-disabled, VXLAN-Always profile, admit one cluster-scoped
+  BGP `default` only with the exact two-field spec, matching served v1 CRD
+  defaults and no BGP peers or filters. All other present configurations,
+  including empty/omitted specs, retain their blocker. Preserve actual counts,
+  separate review blockers and cohort agreement; never disclose raw names,
+  unknown keys or values.
   Keep raw configuration/policy/workload inputs protected and report only bounded
   summaries/reason codes. Inspect the pinned Calico `/etc/cni/net.d` layout without
   fallback discovery; allowlist collector failure stages/reasons at both transport
