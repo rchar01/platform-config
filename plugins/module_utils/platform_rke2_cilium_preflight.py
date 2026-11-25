@@ -52,6 +52,11 @@ REVIEW_KINDS = {
     "StagedKubernetesNetworkPolicy", "StagedNetworkPolicy", "ClusterNetworkPolicy",
     "APIServer", "GatewayAPI", "Goldmane", "ImageSet", "Istio", "ManagementClusterConnection", "Whisker",
 }
+# Fixed disclosure vocabulary, not a schema or a list of permitted settings.
+BGP_REVIEW_FIELDS = (
+    "asNumber", "communities", "logSeverityScreen", "nodeToNodeMeshEnabled", "prefixAdvertisements",
+    "programClusterRoutes", "serviceClusterIPs", "serviceExternalIPs", "serviceLoadBalancerIPs",
+)
 
 
 def network(config):
@@ -262,6 +267,28 @@ def one(resources, group, kind, name):
     return matches[0]
 
 
+def bgp_configuration_review(configs):
+    """Describe the validated list; even an empty default retains its presence blocker."""
+    if not configs:
+        return {"shape": "absent"}
+    for obj in configs:
+        meta = obj["metadata"]
+        need(isinstance(meta["name"], str) and meta["name"] and isinstance(meta["uid"], str)
+             and meta.get("namespace", "") == "", "invalid-calico-resource")
+    if len(configs) > 1:
+        return {"shape": "multiple"}
+    obj = configs[0]
+    if obj["metadata"]["name"] != "default":
+        return {"shape": "non-default-name"}
+    if "spec" not in obj:
+        return {"shape": "default-spec-omitted"}
+    spec = obj["spec"]  # custom_resources already requires a mapping when present.
+    if not spec:
+        return {"shape": "default-empty-spec"}
+    fields = [field for field in BGP_REVIEW_FIELDS if field in spec]
+    return {"shape": "default-with-settings", "review_fields": fields, "other_fields_present": len(spec) != len(fields)}
+
+
 def conditions(obj, expected, *, generation=False):
     actual = obj.get("status", {}).get("conditions", [])
     for name, value in expected.items():
@@ -404,7 +431,8 @@ def observation(obs, member, cohort, expected):
     need(isinstance(policies, list), "incomplete-kubernetes-policies")
     policy_ipblocks = sum(any("ipBlock" in peer for direction, peers in (("ingress", "from"), ("egress", "to"))
                              for rule in obj.get("spec", {}).get(direction, []) for peer in rule.get(peers, [])) for obj in policies)
-    summary.update(resource_counts=counts, kubernetes_network_policies=len(policies), ipblock_network_policies=policy_ipblocks)
+    summary.update(resource_counts=counts, kubernetes_network_policies=len(policies), ipblock_network_policies=policy_ipblocks,
+                   bgp_configuration=bgp_configuration_review(resources["bgpconfigurations." + CALICO]))
     # Retain only health inputs and hashes. Raw configs, policy specs, workload
     # environment and chart payloads never become host facts or report fields.
     nodes = [{"kind": "Node", "metadata": {"name": obj["metadata"]["name"]}, "status": {

@@ -176,6 +176,31 @@ RKE2 documents changing the primary CNI on a running cluster as unsupported and
 untested. The intended in-place, planned-outage conversion therefore still needs
 a separately implemented and rehearsed transition and recovery procedure.
 
+### Review a BGP Configuration Blocker
+
+When `calico-bgpconfiguration-requires-review` appears, read
+`addressing.bgp_configuration` in **Report sanitized observations and remaining
+migration review**, immediately before the final assertion. The report is
+available after all nodes were observed and the servers agreed. Every observed
+BGP configuration still blocks, including a single empty `default`.
+
+| `shape` | What the servers observed |
+| --- | --- |
+| `absent` | The complete list was empty. |
+| `default-empty-spec` | One cluster-scoped object named `default` with an explicit `spec: {}`. |
+| `default-spec-omitted` | One `default`, but the API omitted `spec`. |
+| `default-with-settings` | One `default` with at least one spec field, even if its value is false, null or an empty list. |
+| `non-default-name` | One object with another name, including node-specific names. |
+| `multiple` | More than one object. |
+
+For `default-with-settings`, `review_fields` lists only fixed, recognized
+field names present (for example `programClusterRoutes` or `serviceClusterIPs`).
+`other_fields_present: true` means at least one key is outside that list.
+Neither values nor unrecognized keys are disclosed.
+[Calico v3.32.0 node startup](https://github.com/projectcalico/calico/blob/v3.32.0/node/pkg/lifecycle/startup/startup.go#L1364-L1391)
+can create the empty `default`. A matching shape does not establish who
+created it or whether any routes are advertised.
+
 ## Offline Verification
 
 ```bash
