@@ -315,6 +315,8 @@ The [preparation CI pair](docs/monitoring-etcd-host-preparation.md#approved-host
 qualifies package sources before the existing preparation check/apply, real
 zero-change replay and post-check. Private readiness and live action remain
 separate approvals.
+For [Podman 6.1.4](docs/monitoring-etcd-host-preparation.md#podman-6-single-image-store)
+apply verifies the etcd image in the dedicated XFS store.
 
 The initial [etcd certificate workflow](docs/monitoring-etcd-pki.md) provides
 fixed single-host preparation, target-local request, authenticated file-only

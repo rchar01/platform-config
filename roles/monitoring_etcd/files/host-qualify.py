@@ -81,6 +81,24 @@ def text(path, *, optional=False):
     return content
 
 
+def configuration_directory(directory):
+    path = Path(directory)
+    if directory in ('/etc/yum/vars', '/etc/yum/protected.d'):
+        if protected(path.parent, optional=True, directory=True) is None:
+            return None
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(info.st_mode):
+            # Rocky's legacy aliases. Inspect the canonical tree, but leave
+            # DNF's configured varsdir order and protected-package globs intact.
+            require(info.st_uid == info.st_gid == 0 and info.st_nlink == 1
+                    and os.readlink(path) == '../dnf/' + path.name)
+            return protected(Path('/etc/dnf') / path.name, directory=True)
+    return protected(path, optional=True, directory=True)
+
+
 def configuration_files():
     """Admit native policy files before DNF parses them (no include discovery)."""
     main = text('/etc/dnf/dnf.conf')
@@ -88,9 +106,10 @@ def configuration_files():
     for directory in ('/etc/yum.repos.d', '/etc/yum/repos.d', '/etc/distro.repos.d',
                       '/etc/dnf/plugins', '/etc/dnf/vars', '/etc/yum/vars',
                       '/etc/dnf/protected.d', '/etc/yum/protected.d'):
-        if protected(directory, optional=True, directory=True) is None:
+        root = configuration_directory(directory)
+        if root is None:
             continue
-        entries = list(Path(directory).iterdir())
+        entries = list(root.iterdir())
         require(len(entries) <= 128)
         for path in entries:
             if directory.endswith(('/vars', '/protected.d')):
@@ -131,8 +150,9 @@ def validate(values):
     require(values['operation'] in ('admit', 'qualify'))
     require(type(values['releasever']) is str
             and re.fullmatch(r'10(?:\.[0-9]{1,3})?', values['releasever']))
-    require(type(values['podman_nevra']) is str and re.fullmatch(
-        r'podman-[0-9]+:5\.8\.2-[A-Za-z0-9._+~]+\.x86_64', values['podman_nevra']))
+    pin = values['podman_nevra']
+    require(type(pin) is str and (pin == 'podman-7:6.1.4-1.el10_3.x86_64'
+            or re.fullmatch(r'podman-[0-9]+:5\.8\.2-[A-Za-z0-9._+~]+\.x86_64', pin)))
     packages = values['kernel_packages']
     require(type(packages) is list and len(packages) <= 32
             and all(type(p) is str and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_+.-]*', p) for p in packages)

@@ -31,9 +31,14 @@ It admits the full cohort before Podman's dependencies, including its OverlayFS
 support service and possible daemon reload. Firewalld stays disabled; later
 runtime preparation's active-firewall requirement remains a separate blocker.
 The separate CI plan/action pair qualifies package sources before invoking this
-entry, then requires a real zero-change second apply and post-check. The plan
-permits false readiness and does not run role dependencies; private readiness is
-required for the action. See [preparation CI](../../docs/monitoring-etcd-host-preparation.md#approved-host-preparation).
+entry. The qualifier validates Rocky's two stock YUM directory aliases before
+loading plugins and checking the reviewed policy. The plan permits false
+readiness and does not run role dependencies. The action requires private
+readiness, a real zero-change second apply and a zero-change post-check.
+For [Podman 6.1.4](../../docs/monitoring-etcd-host-preparation.md#podman-6-single-image-store)
+the action clears Rocky's additional image store before runtime use and binds
+the inspected etcd image ID to the dedicated XFS store.
+See [preparation CI](../../docs/monitoring-etcd-host-preparation.md#approved-host-preparation).
 
 The separate [initial target-local PKI workflow](../../docs/monitoring-etcd-pki.md)
 uses fixed preparation/request/install/status playbooks, one literal member of

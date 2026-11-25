@@ -14,7 +14,8 @@ PKI, lifecycle, storage and out-of-band changes throughout the invocation.
 
 The entry reuses the full `podman_host` role, including registry-remap handling,
 inventory-selected repository-policy validation, versionlocking and storage checks. The
-installed Podman must be absent or match the private exact **5.8.2** NEVRA before convergence.
+installed Podman must be absent or match the exact inventory pin before convergence:
+the existing 5.8.2 contract, or `podman-7:6.1.4-1.el10_3.x86_64`.
 It installs required tooling and preloads the fixed etcd image, checking its
 index digest, platform and metadata without executing an etcd container.
 
@@ -37,6 +38,31 @@ After admission, ordinary file tasks create only the admitted root-owned `0755`
 parents for PKI/staging, including `/etc/monitoring`, `/etc/platform-config`,
 `/usr/local/libexec` and the selected PKI roots' parents. Existing parents must
 already match; the PKI state/pending/version roots themselves stay absent.
+
+### Podman 6 Single Image Store
+
+The 6.1.4 preparation entry expects the stock engine and storage files from
+Rocky's `containers-common-6:6.1-2.el10_3.noarch`. Its rootful vendor drop-in
+adds `/usr/lib/containers/storage` as an image source. On a fresh host,
+preparation creates `/etc/containers/storage.rootful.conf.d/99-platform-single-store.conf`
+with `[storage.options]` and `additionalimagestores = []` before the Podman
+role runs. This is Podman configuration; it does not change DNF sources.
+
+Admission checks vendor, admin and root-user configuration paths before any
+write. Known vendor files may be absent before installation; present files
+must match the reviewed bytes. Foreign overrides and conflicting files are
+refused. After RPM installation the complete vendor set and exact admin file
+must be present before the first Podman command. An already-installed runtime
+must already satisfy this policy; preparation does not switch stores on it.
+
+Normal apply requires local rootful OverlayFS on the dedicated XFS mount with
+no submounts. `podman info` must report the expected run root, the vendor's
+`overlay.mountopt: nodev,metacopy=on` as its only graph option, and an image
+count matching the primary store. That store may be empty or contain just the
+pinned etcd image. After preload, the inspected repository digest must match and
+the native image ID must equal the sole record in `overlay-images/images.json`.
+The real second apply repeats these checks. Check mode never invokes Podman.
+A successful package plan alone does not verify the Rocky runtime or image store.
 
 ## Firewall Policy
 
@@ -230,12 +256,13 @@ Content hashes use original bytes while parsing retains universal-newline
 handling. These diagnostics do not admit previously rejected inputs or authorize
 preparation.
 
-The observer admits only the protected stock `/etc/yum/vars -> ../dnf/vars` and
-`/etc/yum/protected.d -> ../dnf/protected.d` aliases, retaining native directory
-ordering. It rejects arbitrary aliases. This narrow observation support does not
-change the qualifier's stricter path admission: that entry still rejects these
-aliases and needs a separately reviewed compatibility correction before use on
-hosts retaining them. Do not remove stock aliases to bypass admission.
+The observer and package qualifier admit the two stock Rocky aliases:
+`/etc/yum/vars -> ../dnf/vars` and `/etc/yum/protected.d -> ../dnf/protected.d`.
+For a link, they require protected parents, root ownership, one link, that exact
+relative spelling and a real protected destination directory. The scan reads
+the canonical tree; DNF still uses its configured directory order and globs.
+Real directories and absent optional entries are also supported. Older qualifier
+revisions reject these links; update the preparation pin rather than the hosts.
 
 Review every host's bounded observations in protected job logs before choosing
 private policy. A Rocky OS release does not establish effective DNF releasever;
@@ -253,8 +280,11 @@ private environment setup and live target qualification remain separate steps.
 
 ### Package-Source Qualification
 
-`playbooks/monitoring-etcd-host-qualify.yml` reuses the static inspection and
-requires `custody: observed` plus every observation tool before proceeding.
+`playbooks/monitoring-etcd-host-qualify.yml` requires full static custody and
+every observation tool before proceeding. The 5.8.2 branch uses the standalone
+inspector's `custody: observed`; 6.1.4 uses the same read-only admission as its
+preparation action, including the single-store guard. The standalone prerequisite
+and native source-inspection routes retain their original 5.8.2 contract.
 The full cohort must declare the same enabled, nonempty
 `rocky_repository_policy` and exact `rocky_repository_policy_releasever`, with
 `rocky_repository_policy_allow_http: false`. It validates existing effective
@@ -263,12 +293,15 @@ files. Missing policy remains a review prerequisite, even when the OS release is
 known. Repository signing-key metadata must be protected; key-content provenance
 remains the source owner's responsibility.
 
-The native helper targets **DNF 4.20.0**, Python 3.11+ and the existing x86_64
-Podman 5.8.2 package contract. It reuses the source-pinned repository-policy
+The native helper targets **DNF 4.20.0**, Python 3.11+ and the admitted exact
+x86_64 Podman pin. It reuses the source-pinned repository-policy
 decoder/validator. An all-host native configuration barrier precedes every
 metadata fetch. Require exact repository agreement, strict TLS, package signature
 checking, fail-closed availability and standard protected DNF/plugin/lock paths.
 Unknown overrides and disabled or missing installed versionlock plugins fail.
+An HTTPS mirrorlist URL does not guarantee HTTPS package or metadata downloads.
+Establish HTTPS-only transport for the baseline sources before selecting a plan
+that fetches metadata.
 
 Each invocation creates only its own root-only
 `/var/tmp/monitoring-etcd-qualify.*` workspace. Cache, persist/log paths and proposed
