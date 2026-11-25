@@ -433,6 +433,9 @@
   Calico install Jobs require one exact HelmChart UID-bound owner reference with
   native boolean `controller: false` and `blockOwnerDeletion: false`; reject
   missing, extra or malformed references without changing workload-owner checks.
+  BGP configuration shape is diagnostic only. Keep the presence blocker even
+  for a single empty `default`; disclose only fixed labels and field presence
+  after cohort agreement, never raw names, unknown keys or values.
   Keep raw configuration/policy/workload inputs protected and report only bounded
   summaries/reason codes. Inspect the pinned Calico `/etc/cni/net.d` layout without
   fallback discovery; allowlist collector failure stages/reasons at both transport

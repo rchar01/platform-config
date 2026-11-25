@@ -336,6 +336,7 @@ def test_complete_observation_is_readonly_sanitized_and_never_authorization(vali
     assert summary["calico_blocks"] == 4 and summary["blocks_outside_node_podcidrs"] == 0
     assert summary["kubernetes_network_policies"] == 2 and summary["ipblock_network_policies"] == 1
     assert summary["resource_counts"]["IPAMBlock"] == 4 and len(summary["resource_counts"]) == 32
+    assert summary["bgp_configuration"] == {"shape": "absent"}
     assert "kubernetes-network-policy-traffic-tests" in report["review_required"]
     for host in HOSTS:
         result = observe(validation, evidence, host)
@@ -619,6 +620,57 @@ def test_policy_inventory_counts_and_review_blockers_are_sanitized(validation, e
     assert report["addressing"]["kubernetes_network_policies"] == 2
     assert report["addressing"]["ipblock_network_policies"] == 1
     assert_sanitized(report)
+
+
+def test_bgp_configuration_shapes_preserve_review_and_redaction(validation, evidence):
+    empty = custom("BGPConfiguration", "default", {})
+    omitted = {k: v for k, v in empty.items() if k != "spec"}
+    named = custom("BGPConfiguration", "node.private-policy-name", {"prefixAdvertisements": [{"cidr": POLICY}]})
+    for objects, diagnostic in (
+        ([empty], {"shape": "default-empty-spec"}),
+        ([omitted], {"shape": "default-spec-omitted"}),
+        ([named], {"shape": "non-default-name"}),
+        ([empty, named], {"shape": "multiple"}),
+        ([dict(empty, spec={"nodeToNodeMeshEnabled": False, "serviceClusterIPs": []})],
+         {"shape": "default-with-settings", "review_fields": ["nodeToNodeMeshEnabled", "serviceClusterIPs"],
+          "other_fields_present": False}),
+        ([dict(empty, spec={"programClusterRoutes": "Disabled", "private.example.test/policy": POLICY})],
+         {"shape": "default-with-settings", "review_fields": ["programClusterRoutes"], "other_fields_present": True}),
+        ([dict(empty, spec={"private.example.test/policy": None})],
+         {"shape": "default-with-settings", "review_fields": [], "other_fields_present": True}),
+    ):
+        for host in SERVERS:
+            custom_list(evidence[1][host], "BGPConfiguration")[:] = copy.deepcopy(objects)
+        report = assess(validation, evidence)
+        assert report["addressing"]["bgp_configuration"] == diagnostic
+        assert report["addressing"]["resource_counts"]["BGPConfiguration"] == len(objects)
+        assert report["blockers"] == ["calico-bgpconfiguration-requires-review"]
+        assert report["observations_complete"] is True and report["status"] == "blocked"
+        assert report["migration_authorized"] is False
+        assert_sanitized(report)
+        assert_sanitized(observe(validation, evidence))
+
+
+def test_bgp_diagnostic_requires_valid_resources_and_full_spec_agreement(validation, evidence):
+    for host in SERVERS:
+        custom_list(evidence[1][host], "BGPConfiguration").append(custom("BGPConfiguration", "default", {"asNumber": 64512}))
+    obj = custom_list(evidence[1][SERVERS[-1]], "BGPConfiguration")[0]
+    # Same public field name on every server; its undisclosed value still has to agree.
+    obj["spec"]["asNumber"] = 64513
+    report = assess(validation, evidence)
+    assert report["blockers"] == ["network-observation-disagreement"] and report["status"] == "blocked"
+    assert report["observations_complete"] is False and report["migration_authorized"] is False
+    assert "addressing" not in report
+    for invalid in (None, [], False, ""):
+        obj["spec"] = invalid
+        with pytest.raises(validation.Invalid, match="^invalid-calico-resource$"):
+            observe(validation, evidence)
+    obj["spec"] = {}
+    original = obj["metadata"]
+    for bad_meta in ({"namespace": None}, {"namespace": "default"}, {"uid": True}, {"uid": ""}, {"name": ""}):
+        obj["metadata"] = dict(original, **bad_meta)
+        with pytest.raises(validation.Invalid, match="^invalid-calico-resource$"):
+            observe(validation, evidence)
 
 
 @pytest.mark.parametrize("host", [SERVERS[-1], HOSTS[-1]])
@@ -1146,6 +1198,21 @@ def test_gitlab_route_shipped_play_and_callback(shipped, blocked):
             assert any(row.split()[0:1] == [host] and row.split()[2:] ==
                        ["cilium-migration-preflight", "PASS", "0", "0", "0", "PASS"]
                        for row in result.stdout.splitlines())
+
+
+def test_gitlab_route_reports_empty_default_bgp_without_passing(shipped):
+    run, evidence = shipped
+    for host in SERVERS:
+        custom_list(evidence[1][host], "BGPConfiguration").append(custom("BGPConfiguration", "default", {}))
+    result, events = run(via_launcher=True)
+    result.assert_failure()
+    assert_all_host_barrier(events)
+    assert "shape: default-empty-spec" in result.stdout and "Overall: FAIL" in result.stdout
+    for event in phase_events(events, "report"):
+        report = event["result"]["report"]
+        assert report["blockers"] == ["calico-bgpconfiguration-requires-review"]
+        assert report["observations_complete"] is True and report["migration_authorized"] is False
+        assert report["status"] == "blocked"
 
 
 def phase_events(events, phase):
