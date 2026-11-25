@@ -106,7 +106,9 @@
   Generic plugin configs are protected, bounded, strictly parsed and hash-bound
   observations, not a shared plugin schema: allow extra sections/options and an
   absent main section, reject defaults/ambiguous syntax and invalid main enabled
-  booleans, and use enabled's native true fallback. Keep versionlock's fixed
+  booleans, and use enabled's native true fallback. Under `/etc/dnf/plugins`,
+  check the optional `copr.d` as a protected directory on both scans and bind
+  its presence without descending into it. Keep versionlock's fixed
   schema/path checks, rescan equality and all metadata/disclosure guards.
   Never infer policy from OS release, select it automatically or authorize
   preparation. Keep the original no-DNF
@@ -430,6 +432,10 @@
   to migrate; `migration_authorized` remains false. Keep teardown, sandbox,
   outage/recovery, Helm-release freshness and live Cilium qualification separate.
   No installs, mutations, lifecycle records, selectors or automatic role inclusion.
+  Its fixed GitLab launcher snapshots transport-only JSON before inventory,
+  validates the full SSH destination/port key map, then gates connectivity and
+  the literal cluster check-mode play on per-host zero-change evidence. Require
+  a successful final assessment assertion from every host, not just a recap.
   See [Cilium Preparation](docs/rke2-cilium-migration.md).
 
 - The four CI-only `rke2-calico-mtu-canary-plan/apply/rollback-plan/rollback`

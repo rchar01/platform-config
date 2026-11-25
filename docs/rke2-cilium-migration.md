@@ -8,35 +8,45 @@ continues to reject an installed selector change.
 
 ## Run the Preflight
 
-Use the existing controller tooling with the reviewed private inventory:
+Run the dev inspection through the **`rke2-cilium-migration-preflight` GitLab
+selection**, once the private consumer has bound reviewed, published component
+and config commits and a digest-pinned operations image. In the protected
+default-branch web pipeline, confirm the dev inventory, leave `rke2_cni: calico`
+(or its public default) and `platform_ingress_controller: none`, and run Runner
+observation before the preflight. The job needs strict SSH access and source
+trust; it reads the Kubernetes API through the installed credentials on each
+server. It does not need a Runner-side kubeconfig or cluster token.
 
-```bash
-make check ENV=dev \
-  PLAYBOOK=playbooks/rke2-cilium-migration-preflight.yml \
-  LIMIT=rke2_cluster
-```
+The fixed launcher takes only the inventory and transport JSON. It snapshots
+the validated JSON before resolving inventory, verifies the complete cluster and
+the SSH key for every `ansible_host`/`ansible_port` pair, including delegated
+server reads, then pings the cohort. Only a complete, unchanged connectivity phase advances
+to the shipped playbook with `--limit rke2_cluster --check`. The playbook
+validates the predecessor profile before collecting native evidence. There is
+no per-host limit, arbitrary playbook, extra argument or ordinary convergence
+step in this job.
 
-The playbook requires the literal `rke2_cluster` limit and its complete,
-disjoint server/agent cohort. A host list or partial limit is rejected before
-target access. Keep `rke2_cni: calico` (or its public default) and
-`platform_ingress_controller: none` during inspection. This public playbook
-does not encode private hostnames or an environment identity; select the
-approved dev inventory deliberately. There is no launcher or CI selector for
-this preflight yet, and it is not included in ordinary convergence or `site.yml`.
+Keep the protected job link, revision pins, bounded assessment and per-host
+summary. Success requires `status: observed`, `observations_complete: true`,
+`migration_authorized: false`, the final assertion on **every** selected host,
+and zero changes, failures, unreachable, ignored or rescued tasks. On a blocker,
+use the reported reason for the next review; a green Runner check, ping or
+partial recap is insufficient.
 
 An observed SELinux MTU-read blocker has a separate
 [single-server Calico MTU canary](rke2-calico-mtu-canary.md) with fixed GitLab
 plan/manual-action integration. Its successful-apply-only rollback does not
 authorize CNI migration or replace this full-cohort predecessor assessment.
 
-Both normal and check-mode invocation perform the same read-only observations.
+The GitLab route always uses check mode. The underlying playbook performs
+the same read-only observations in either Ansible mode.
 No role dependencies run. Python's standard library and the installed RKE2 tools
 are used on targets; YAML validation remains on the controller. Native calls
 are time/output bounded and use the local API with the installed kubeconfig.
 Collection rejects incomplete pagination rather than treating a partial list as
 the complete cluster. The supported bound is 500 items per resource list and
-32 MiB of total native evidence per node. No helper, journal or report file is
-installed or written. Exclude concurrent lifecycle work and out-of-band changes.
+32 MiB of total native evidence per node. It leaves no helper, journal or report
+file on the nodes. Exclude concurrent lifecycle work and out-of-band changes.
 
 ## What Is Observed
 
@@ -171,6 +181,7 @@ a separately implemented and rehearsed transition and recovery procedure.
 ```bash
 PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
   timeout 600s python -m pytest -n 0 -x --durations=10 \
+  tests/python/test_rke2_cilium_preflight_operation.py \
   tests/python/test_rke2_cilium_preflight.py \
   tests/python/test_rke2_cilium_preflight_target.py
 ```

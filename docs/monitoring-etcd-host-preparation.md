@@ -184,7 +184,7 @@ Extra sections such as Copr's `[fedora]` and options such as debuginfo's
 Defaults, ambiguous INI syntax and invalid enabled booleans still fail.
 Versionlock retains its exact `[main]` schema, allowed options, fixed locklist path
 and boolean checks because its fixed lock state is reported separately. Protected
-metadata, bounded reads and before/after hash agreement apply to every file.
+metadata, bounded reads and before/after hash agreement apply to the files read.
 Release provenance includes RPM-detected
 releasever and ordered configured releasever-variable paths/values.
 
@@ -194,11 +194,13 @@ Before native source reads, stages distinguish `environment`, `dnf` (import/vers
 (protected reads, parsing and sections), `plugin-options` (keys and values), and
 `native-configuration` (DNF configuration initialization/admission). Older observer
 revisions report these collectively as `configuration`. These stages identify a
-rejected check group, not permission to remove files or relax policy. The scanner
-still rejects plugin subdirectories and unsafe paths. Older revisions also
-rejected generic plugin sections/options outside `[main].enabled`, including
-distribution-shipped configuration; update the observer rather than rewrite
-valid host plugin configuration to satisfy that obsolete restriction.
+rejected check group, not permission to remove files or relax policy. In
+`/etc/dnf/plugins`, the scanner admits the packaged `copr.d` only as a real
+root-owned directory without group or other write access. Its presence must
+match across both scans. The observer does not enter it: those settings are
+used by Copr, which is not loaded. Other unexpected entries still fail.
+If an older observer rejects the packaged directory or generic INI options,
+update the observer rather than changing the host configuration.
 
 Individual file/directory scan rejections additionally report a bounded `diagnostic` object:
 `check` is a fixed rejection code, `scan` is `initial` or `final`, `path_sha256`

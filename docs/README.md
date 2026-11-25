@@ -112,6 +112,8 @@ and other secrets belong outside Git.
   image, and chart sources; dynamic fetch boundaries; and mirror requirements.
 - [RKE2 Host Aliases](rke2-host-aliases.md): Whole-cluster aliases-only preparation,
   all-node guards, zero-change post-check, and node NSS verification.
+- [Calico-to-Cilium Preflight](rke2-cilium-migration.md): Read-only GitLab
+  inspection of the complete Calico predecessor before migration design.
 - [RKE2 Calico MTU Canary](rke2-calico-mtu-canary.md): Single-server SELinux
   plan/manual repair, protected CI evidence and successful-apply-only rollback.
 - [RKE2 Kube-Bench](rke2-kube-bench.md): Pinned node-native preparation and manual
