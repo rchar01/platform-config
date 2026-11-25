@@ -197,9 +197,29 @@ For `default-with-settings`, `review_fields` lists only fixed, recognized
 field names present (for example `programClusterRoutes` or `serviceClusterIPs`).
 `other_fields_present: true` means at least one key is outside that list.
 Neither values nor unrecognized keys are disclosed.
+
+For this shape, read `packaged_defaults.exact_match`. It is `true` only
+when the **entire** spec contains just `logSeverityScreen: Info` and
+`serviceLoadBalancerAggregation: Enabled`, and the served v1 CRD has the
+same two top-level string defaults as the [packaged schema](https://github.com/rancher/rke2-charts/blob/bc30727a56141bd1bdc16607655136129382635a/charts/rke2-calico-crd/rke2-calico-crd/v3.32.003/templates/calico/crd.projectcalico.org_bgpconfigurations.yaml#L70-L138).
+Both the spec and CRD are compared across servers. Other shapes do not
+report a match.
+
+On a mismatch, `packaged_defaults.differences` contains only fixed labels:
+
+- `logSeverityScreen` or `serviceLoadBalancerAggregation`: the field is
+  missing or its value differs in type, case or content.
+- `extra-spec-fields`: at least one other spec key exists, even if its value
+  is false, empty or null.
+- `served-schema-defaults`: the served schema's object types or top-level
+  defaults differ. Nested defaults are not top-level defaults.
+
+Missing or malformed schema evidence cannot produce a match. A matching
+spec still blocks the preflight; it describes the settings the API returned.
 [Calico v3.32.0 node startup](https://github.com/projectcalico/calico/blob/v3.32.0/node/pkg/lifecycle/startup/startup.go#L1364-L1391)
-can create the empty `default`. A matching shape does not establish who
-created it or whether any routes are advertised.
+can create the empty `default`, and the API can supply the defaults. The
+comparison does not establish who created the object or whether any routes
+are advertised.
 
 ## Offline Verification
 

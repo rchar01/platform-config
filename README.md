@@ -121,8 +121,8 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   The [Calico-to-Cilium GitLab preflight](docs/rke2-cilium-migration.md)
   checks every predecessor node, including native Helm Job ownership on the
   servers. Its [BGP diagnostic](docs/rke2-cilium-migration.md#review-a-bgp-configuration-blocker)
-  distinguishes an empty `default` from configured objects. Both remain
-  blockers; even a successful observation does not authorize migration.
+  checks whether the entire configured `default` matches the packaged API
+  defaults. Even an exact match still blocks migration pending review.
 - **Calico MTU canary:** fixed [plan/manual apply and success-only rollback](docs/rke2-calico-mtu-canary.md)
   qualify an exact-file SELinux repair on one selected server. GitLab owns the
   same-pipeline artifact handoff; failed or uncertain apply requires separate
