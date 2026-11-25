@@ -58,4 +58,5 @@
           - rke2_cilium_observation.observed is sameas true
           - rke2_cilium_assessment.report.observations_complete is sameas true
           - rke2_cilium_assessment.report.status == 'observed'
+          - rke2_cilium_assessment.report.migration_authorized is sameas false
         fail_msg: Cilium preflight has blockers or incomplete evidence; review the sanitized report.

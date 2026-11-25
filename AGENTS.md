@@ -441,6 +441,10 @@
   to migrate; `migration_authorized` remains false. Keep teardown, sandbox,
   outage/recovery, Helm-release freshness and live Cilium qualification separate.
   No installs, mutations, lifecycle records, selectors or automatic role inclusion.
+  Its fixed GitLab launcher snapshots transport-only JSON before inventory,
+  validates the full SSH destination/port key map, then gates connectivity and
+  the literal cluster check-mode play on per-host zero-change evidence. Require
+  a successful final assessment assertion from every host, not just a recap.
   See [Cilium Preparation](docs/rke2-cilium-migration.md).
 
 - The four CI-only `rke2-calico-mtu-canary-plan/apply/rollback-plan/rollback`

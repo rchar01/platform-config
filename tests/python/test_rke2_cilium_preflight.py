@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 import test_rke2_ingress_none as ingress
+from test_rke2_cilium_preflight_operation import CI, ROUTE, ci_transport
 from test_rke2_cilium_preflight_target import snapshot, target  # noqa: F401 -- pytest fixture
 
 
@@ -1040,17 +1041,25 @@ def shipped(evidence, isolated_test_dir, namespace_root_runner):
     (root / "callbacks/cilium_audit.py").write_text(AUDIT_CALLBACK)
 
     def run(*, check=False, limit="rke2_cluster", fail_observation=None, malformed_observation=None,
-            diagnostic_observation=None, variables=None):
-        inventory = {"all": {"vars": {"ansible_connection": "local", "ansible_become": False}, "children": {"rke2_cluster": {"children": {
+            diagnostic_observation=None, variables=None, via_launcher=False):
+        inventory = {"all": {"vars": {"ansible_connection": "ssh" if via_launcher else "local", "ansible_become": False}, "children": {"rke2_cluster": {"children": {
             "rke2_servers": {"hosts": {}}, "rke2_agents": {"hosts": {}},
         }}}}}
+        hostvars = {h: {**evidence[0][h], **(variables or {}).get(h, {})} for h in HOSTS}
+        if via_launcher:
+            # Shared management address, distinct ports and unchanged Kubernetes node IPs.
+            for i, host in enumerate(SERVERS):
+                hostvars[host].update(rke2_node_ip=hostvars[host]["ansible_host"], ansible_host="198.51.100.7",
+                                      ansible_port=2201 + i)
         for host in HOSTS:
             interpreter = root / "bin" / host
-            interpreter.write_text("#!/bin/sh\nexport CILIUM_TEST_HOST=" + shlex.quote(host) + "\nexec " + shlex.quote(sys.executable) + ' "$@"\n')
+            verify_target = f'test "${{CILIUM_SSH_TARGET:-}}" = {shlex.quote(host)} || exit 1\n' if via_launcher else ""
+            interpreter.write_text("#!/bin/sh\n" + verify_target + "export CILIUM_TEST_HOST=" + shlex.quote(host)
+                                   + "\nexec " + shlex.quote(sys.executable) + ' "$@"\n')
             interpreter.chmod(0o700)
             group = "rke2_servers" if host in SERVERS else "rke2_agents"
             inventory["all"]["children"]["rke2_cluster"]["children"][group]["hosts"][host] = {
-                **evidence[0][host], "ansible_python_interpreter": str(interpreter), **(variables or {}).get(host, {}),
+                "ansible_python_interpreter": str(interpreter), **hostvars[host],
             }
             observation = evidence[1][host]
             files = {"etc/rancher/rke2/config.yaml": observation["config"], "etc/rancher/rke2/rke2.yaml": "synthetic kubeconfig\n",
@@ -1069,14 +1078,43 @@ def shipped(evidence, isolated_test_dir, namespace_root_runner):
                                                      "diagnostic_observation": diagnostic_observation}))
         (root / "events").write_text("")
         before = tree_snapshot(root / "targets")
-        result = namespace_root_runner.run([
+        command = [
             "ansible-playbook", "-i", root / "inventory.yml", PLAYBOOK, "--forks", "1", "-vvv", "--diff",
             *(["--limit", limit] if limit is not None else []), *(["--check"] if check else []),
-        ], environment={
+        ]
+        if via_launcher:
+            home = Path(namespace_root_runner.command_runner.environment["HOME"])
+            ssh_dir = home / ".ssh"
+            ssh_dir.mkdir(mode=0o700)
+            # Native Ansible SSH plugin; substitute only the final remote process.
+            # All target commands/modules operate on the existing synthetic fixture.
+            transport = ci_transport(home, hostvars)
+            destinations = {(hostvars[h]["ansible_host"], str(hostvars[h].get("ansible_port", 22))):
+                            (h, str(ssh_dir / f"identity-{i}")) for i, h in enumerate(sorted(HOSTS))}
+            facade = ssh_dir / "job-ssh"
+            facade.write_text(f'''#!/usr/bin/env python3
+import os, subprocess, sys
+options = {{}}
+for line in subprocess.check_output(["ssh", "-G", *sys.argv[1:]], text=True, timeout=5).splitlines():
+    name, _, value = line.partition(" ")
+    options.setdefault(name, []).append(value)
+host, key = {destinations!r}[(options["hostname"][0], options["port"][0])]
+assert options["identityfile"] == [key]
+os.environ["CILIUM_SSH_TARGET"] = host
+os.execl("/bin/sh", "sh", "-c", sys.argv[-1])
+''')
+            facade.chmod(0o700)
+            controller = root / "controller.json"
+            controller.write_text(json.dumps(transport))
+            controller.chmod(0o600)
+            command = [ROOT / "scripts/platform-config-operation", ROUTE, "--inventory", root / "inventory.yml",
+                       "--controller-vars", controller]
+        result = namespace_root_runner.run(command, environment={
             "ANSIBLE_ACTION_PLUGINS": str(root / "plugins/action") + ":" + str(ROOT / "plugins/action"),
             "ANSIBLE_MODULE_UTILS": str(ROOT / "plugins/module_utils"), "ANSIBLE_LIBRARY": str(root / "library"),
             "ANSIBLE_ROLES_PATH": str(ROOT / "roles"), "ANSIBLE_CALLBACK_PLUGINS": str(root / "callbacks"),
             "ANSIBLE_CALLBACKS_ENABLED": "cilium_audit", "CILIUM_TEST_EVENTS": str(root / "events"),
+            **(CI | {"ANSIBLE_FORKS": "1", "ANSIBLE_SSH_PIPELINING": "true"} if via_launcher else {}),
         }, timeout=120)
         events = [json.loads(line) for line in (root / "events").read_text().splitlines()]
         assert tree_snapshot(root / "targets") == before, "read-only preflight changed target bytes or metadata"
@@ -1091,6 +1129,23 @@ def shipped(evidence, isolated_test_dir, namespace_root_runner):
         return result, events
 
     return run, evidence
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_gitlab_route_shipped_play_and_callback(shipped, blocked):
+    run, _ = shipped
+    result, events = run(via_launcher=True, diagnostic_observation=HOSTS[-1] if blocked else None)
+    assert_all_host_barrier(events)
+    if blocked:
+        result.assert_failure()
+        assert "node-observation-cni-missing-cni-directory" in result.stdout and "Overall: FAIL" in result.stdout
+    else:
+        result.assert_success()
+        assert "Predecessor status: observed; migration_authorized: false" in result.stdout
+        for host in HOSTS:
+            assert any(row.split()[0:1] == [host] and row.split()[2:] ==
+                       ["cilium-migration-preflight", "PASS", "0", "0", "0", "PASS"]
+                       for row in result.stdout.splitlines())
 
 
 def phase_events(events, phase):

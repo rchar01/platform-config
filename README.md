@@ -118,10 +118,10 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
 - **CNI convergence guard:** [read-only all-server inspection](docs/rke2-operations.md#cni-convergence-guard)
   rejects installed CNI changes before RKE2 base roles, including in check mode.
   The default remains Calico; a CNI migration requires a separate qualified workflow.
-  The [Calico-to-Cilium preparation preflight](docs/rke2-cilium-migration.md)
-  observes the complete predecessor cohort, checks pinned native Helm Job
-  ownership, and reports blockers with allowlisted collection diagnostics without
-  changing networking or authorizing migration.
+  The [Calico-to-Cilium GitLab preflight](docs/rke2-cilium-migration.md)
+  checks every predecessor node, including native Helm Job ownership on the
+  servers. It reports blockers or a complete zero-change observation; neither
+  result authorizes a migration.
 - **Calico MTU canary:** fixed [plan/manual apply and success-only rollback](docs/rke2-calico-mtu-canary.md)
   qualify an exact-file SELinux repair on one selected server. GitLab owns the
   same-pipeline artifact handoff; failed or uncertain apply requires separate

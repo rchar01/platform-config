@@ -160,6 +160,19 @@ class CallbackModule(CallbackBase):
 
     def v2_runner_on_ok(self, result: Any) -> None:
         context = self._context()
+        # Record only that the shipped final assertion ran successfully on this host.
+        # A zero-change recap alone cannot distinguish this from a skipped assessment.
+        if (context is not None and context[1] == "cilium-migration-preflight"
+                and result._task.action in {"assert", "ansible.builtin.assert"}
+                and result._task.get_name() == "Require complete unblocked observations without authorizing migration"):
+            host = _safe_host(result._host.get_name())
+            if host is None:
+                self._write_error()
+            else:
+                try:
+                    _append_record(context[0], {"schema": 1, "kind": "cilium-observed", "phase": context[1], "host": host})
+                except OSError:
+                    self._write_failed = True
         if (context is not None and context[1] in {"failover-plan", "failover-test", "failover-recover"}
                 and result._task.action in {"debug", "ansible.builtin.debug"}
                 and result._task.get_name() == "Publish sanitized failover phase results on every selected host"):
