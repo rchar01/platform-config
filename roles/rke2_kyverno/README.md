@@ -92,6 +92,7 @@ the selected component revision.
 | `rke2_kyverno_chart_repo_ca_sha256` | Empty | Paired SHA-256 of the exact CA file bytes. |
 | `rke2_kyverno_image_registry` | Empty | Optional registry host[:port] for the six `kyverno/*` images normally on `reg.kyverno.io`. |
 | `rke2_kyverno_admission_replicas` | `1` | Positive integer; other controllers use one replica each. |
+| `rke2_kyverno_reports_read_ephemeralcontainers` | `false` | Set to `true` for policies matching `pods/ephemeralcontainers`. Grants the reports controller `get`, `list`, and `watch` on that subresource across all namespaces. |
 | `rke2_kyverno_image_tags` | Pinned 1.19.2 tag/digest map | All controller, init, migration, cleanup and test image pins. |
 | `rke2_kyverno_wait_seconds` | `600` | Readiness timeout per check; Helm's own timeout is ten minutes. |
 
@@ -134,6 +135,17 @@ with complete rollouts, all 22 established CRDs, the policy validation webhook's
 service/CA configuration, and ready admission endpoints.
 Smoke verifies controller readiness. It does not test API-server AdmissionReview
 requests or policy enforcement; test those separately when deploying policies.
+
+After enabling the ephemeral-container grant and reconciling the controller,
+verify all three verbs on the target cluster from an account allowed to
+impersonate the reports controller. Each command should print `yes`:
+
+```bash
+for verb in get list watch; do
+  kubectl auth can-i "$verb" pods --subresource=ephemeralcontainers --all-namespaces \
+    --as=system:serviceaccount:kyverno:kyverno-reports-controller
+done
+```
 
 Focused offline tests use local files and synthetic Kubernetes responses:
 

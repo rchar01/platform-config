@@ -48,6 +48,13 @@ spec:
       replicas: 1
       image:
         tag: {{ rke2_kyverno_image_tags.reports | to_json }}
+{% if rke2_kyverno_reports_read_ephemeralcontainers %}
+      rbac:
+        clusterRole:
+          extraResources:
+            - apiGroups: [""]
+              resources: ["pods/ephemeralcontainers"]
+{% endif %}
     crds:
       install: true
       migration:

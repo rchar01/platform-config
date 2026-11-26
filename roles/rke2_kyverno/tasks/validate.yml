@@ -20,6 +20,7 @@
       - rke2_kyverno_image_tags.keys() | sort == ['admission', 'background', 'cleanup', 'cli', 'init', 'readiness', 'reports']
       - rke2_kyverno_admission_replicas is integer
       - rke2_kyverno_admission_replicas >= 1
+      - rke2_kyverno_reports_read_ephemeralcontainers is boolean
       - rke2_kyverno_wait_seconds is integer
       - rke2_kyverno_wait_seconds >= 1
       - rke2_kyverno_wait_seconds <= 3600
@@ -30,7 +31,7 @@
       Kyverno requires the first inventory rke2_servers host in the play selection,
       an HTTPS chart repository, a stable 3.9.x chart, complete image pins, an optional
       registry host[:port], positive integer replicas and a wait of 1–3600 seconds.
-      Paths must be absolute.
+      Paths must be absolute. rke2_kyverno_reports_read_ephemeralcontainers must be a boolean.
   when: rke2_kyverno_enabled
 
 - name: Validate Kyverno image pins

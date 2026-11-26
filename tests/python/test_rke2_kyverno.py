@@ -176,7 +176,9 @@ def test_kyverno_check_apply_replay_and_standalone_smoke(kyverno_fixture):
     assert chart["spec"]["failurePolicy"] == "abort"
     assert chart["spec"]["version"] == "3.9.2"
     assert "repoCA" not in chart["spec"]
-    assert "global" not in yaml.safe_load(chart["spec"]["valuesContent"])
+    values = yaml.safe_load(chart["spec"]["valuesContent"])
+    assert "global" not in values
+    assert "rbac" not in values["reportsController"]
     before = manifest.read_bytes()
     for args in ({}, {"check": True}, {"smoke": True}, {"smoke": True, "check": True}):
         result = run(**args).assert_success()
@@ -192,6 +194,7 @@ def test_kyverno_check_apply_replay_and_standalone_smoke(kyverno_fixture):
     ca.write_text("synthetic reviewed public CA bytes\n")
     overrides = {
         "rke2_kyverno_admission_replicas": 3,
+        "rke2_kyverno_reports_read_ephemeralcontainers": True,
         "rke2_kyverno_chart_repo": "https://charts.example.test/kyverno/",
         "rke2_kyverno_image_registry": "registry.example.test:5443",
         "rke2_kyverno_chart_repo_ca_src": str(ca),
@@ -209,6 +212,9 @@ def test_kyverno_check_apply_replay_and_standalone_smoke(kyverno_fixture):
     values = yaml.safe_load(chart["spec"]["valuesContent"])
     assert values["admissionController"]["replicas"] == 3
     assert values["global"]["image"]["registry"] == "registry.example.test:5443"
+    assert values["reportsController"]["rbac"] == {
+        "clusterRole": {"extraResources": [{"apiGroups": [""], "resources": ["pods/ephemeralcontainers"]}]}
+    }
     for mode, task in (("wrong-registry", "Kyverno controller images and rollout"),
                        ("stale-ca", "matching Kyverno Helm installation Job")):
         (root / "mode").write_text(mode)
@@ -218,7 +224,8 @@ def test_kyverno_check_apply_replay_and_standalone_smoke(kyverno_fixture):
 
 def test_kyverno_refuses_invalid_inputs_and_foreign_state(kyverno_fixture):
     root, run = kyverno_fixture
-    for overrides in ({"rke2_kyverno_enabled": "true"}, {"rke2_kyverno_admission_replicas": 0},
+    for overrides in ({"rke2_kyverno_reports_read_ephemeralcontainers": "true"},
+                      {"rke2_kyverno_enabled": "true"}, {"rke2_kyverno_admission_replicas": 0},
                       {"rke2_kyverno_chart_repo": "http://charts.example.test/"}, {"rke2_kyverno_image_tags": {}},
                       {"rke2_kyverno_image_registry": "https://registry.example.test/"},
                       {"rke2_kyverno_chart_repo_ca_src": "/missing/ca.pem"}):

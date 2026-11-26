@@ -6,6 +6,7 @@ rke2_kyverno_chart_repo_ca_src: ""
 rke2_kyverno_chart_repo_ca_sha256: ""
 # Empty retains the chart registries. Overrides keep the readiness image on GHCR.
 rke2_kyverno_image_registry: ""
+rke2_kyverno_reports_read_ephemeralcontainers: false
 
 # Dev sizing. The other three controllers use one replica each.
 rke2_kyverno_admission_replicas: 1

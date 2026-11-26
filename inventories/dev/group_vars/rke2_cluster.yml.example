@@ -48,6 +48,7 @@ rke2_kube_vip_env:
 rke2_kyverno_enabled: false
 rke2_kyverno_chart_version: "3.9.2"
 rke2_kyverno_admission_replicas: 1
+rke2_kyverno_reports_read_ephemeralcontainers: false
 
 # Optional in-cluster Runner. Enabling it requires a pre-created project Runner
 # token and reviewed GitLab CA in the outside-Git configuration tree.
