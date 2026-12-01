@@ -1,0 +1,42 @@
+---
+- name: Exercise disposable RKE2 workload traffic
+  hosts: rke2_servers
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require the manual GitLab route and one canonical API server
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.env', 'CI') == 'true'
+          - lookup('ansible.builtin.env', 'GITLAB_CI') == 'true'
+          - lookup('ansible.builtin.env', 'CI_JOB_MANUAL') == 'true'
+          - not ansible_check_mode
+          - ansible_limit | default('') == 'rke2_servers[0]'
+          - ansible_play_hosts_all == [groups['rke2_servers'][0]]
+          - groups.get('rke2_agents', []) | length >= 2
+          - groups['rke2_servers'] | intersect(groups['rke2_agents']) | length == 0
+          - groups['rke2_cluster'] | sort == (groups['rke2_servers'] + groups['rke2_agents']) | sort
+
+    - name: Run the traffic checks and verify owned namespace removal
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rke2/files/network_smoke.py') }}"
+          - "{{ hostvars[groups['rke2_agents'][0]].rke2_node_name | default(groups['rke2_agents'][0]) }}"
+          - "{{ hostvars[groups['rke2_agents'][1]].rke2_node_name | default(groups['rke2_agents'][1]) }}"
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rke2/files/network_smoke.yml') | from_yaml | to_json }}"
+        expand_argument_vars: false
+      register: rke2_network_smoke
+      changed_when: rke2_network_smoke.rc == 0 and rke2_network_smoke.stdout_lines[-1:] == ['PASS traffic and cleanup']
+      failed_when: false
+      no_log: true
+
+    - name: Report workload traffic and cleanup
+      ansible.builtin.assert:
+        that: rke2_network_smoke is changed
+        success_msg: "{{ rke2_network_smoke.stdout_lines }}"
+        fail_msg: "Traffic check failed (rc={{ rke2_network_smoke.rc | default('unknown') }}): {{ rke2_network_smoke.stdout_lines | default([]) }}"

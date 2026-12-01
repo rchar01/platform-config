@@ -124,6 +124,8 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   accepts a single `default` matching the packaged spec and served schema
   defaults only when there are no BGP peers or filters. A pass records the
   Calico baseline; it does not authorize migration.
+- **Workload traffic:** the manual [RKE2 network smoke](docs/rke2-operations.md#workload-network-smoke)
+  tests DNS, Pod and Service traffic, and policy allow/deny using a disposable fixture.
 - **Calico MTU canary:** fixed [plan/manual apply and success-only rollback](docs/rke2-calico-mtu-canary.md)
   qualify an exact-file SELinux repair on one selected server. GitLab owns the
   same-pipeline artifact handoff; failed or uncertain apply requires separate

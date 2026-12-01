@@ -389,6 +389,13 @@
   entries and requires matching live labels, allowing unrelated labels. Keep this
   check read-only and active in check mode; do not repair labels or restart nodes.
 
+- `rke2-network-smoke` is a separate manual GitLab writer. Validate the cohort,
+  run only on the canonical bootstrap server, and create a fresh dedicated
+  namespace. Require healthy controls, actual two-worker placement, fresh Pod
+  addresses, UID-bound deletion and verified absence. A connect timeout on a
+  literal address is the only admissible denial. Keep the Calico preflight
+  read-only. See [Workload Network Smoke](docs/rke2-operations.md#workload-network-smoke).
+
 - Shared `rke2.yml` checks run server then worker plays with within-play host
   parallelism bounded by Ansible forks; keep linear strategy and fatal errors.
   Apply keeps control-plane nodes serial and workers at inventory-owned

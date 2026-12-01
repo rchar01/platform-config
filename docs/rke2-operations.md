@@ -25,6 +25,7 @@ activation routes additionally require an absolute `--plan` path.
 | `rke2-deployment-runners-plan` | CI-only transport snapshot, coherent full-cluster inventory and connectivity, then only the Apps/Platform deployment Runner playbook in check mode with diff. |
 | `rke2-deployment-runners-apply` | Manual CI: repeat the runner plan, apply only the deployment Runner role, run its smoke, then require a zero-change check-mode post-check. |
 | `rke2-deployment-runners-smoke` | Validate/snapshot transport-only controller JSON, resolve coherent full-cluster inventory, ping all cluster hosts, then run only the deployment-runner smoke against all servers. No apply or arbitrary selector. |
+| `rke2-network-smoke` | Manual GitLab job: validate the cluster inventory, ping its first server, then run [disposable workload and policy checks](#workload-network-smoke) from its local API. |
 | `openbao-status` | Inventory validation, `ansible.builtin.ping` for `openbao`, then the strict read-only OpenBao status playbook. |
 | `openbao-restart-plan` | Inventory validation, exact OpenBao cluster ping, strict status, then the active OpenBao playbook in check mode with diff. Predicted changes fail the plan. |
 | `openbao-converge-plan` | Inventory validation, exact OpenBao cluster ping, strict status, then the active OpenBao playbook in check mode with diff. Reviewed same-version configuration changes are valid plan output. |
@@ -221,6 +222,43 @@ Review the [RKE2 artifact and egress matrix](rke2-egress.md) before installation
 It records the exact qualified package, chart, and release-bundle inputs, where
 each fetch originates, and which dynamic upstream services require internal
 mirroring for a finite firewall policy.
+
+## Workload Network Smoke
+
+Select `rke2-network-smoke` in a protected GitLab web pipeline. This manual
+job uses the first inventory server’s local RKE2 API and the first two
+inventory agents’ `rke2_node_name` values (default: inventory hostname).
+Both workers must be schedulable Linux/amd64 nodes able to run the pinned
+Docker Official Python image. Reserve the `platform-network-smoke` namespace
+for this job. Exclude concurrent cluster changes.
+
+The [fixture](../roles/rke2/files/network_smoke.yml) contains one HTTP
+Deployment, one ClusterIP Service and two unprivileged clients without API
+tokens. The protected job log records actual node placement and newly
+allocated Pod addresses. Every successful HTTP probe checks the UID of the
+Pod expected to answer, including the second listener used for egress testing.
+
+| Phase | Required result |
+| --- | --- |
+| Baseline | Both clients resolve the fixture Service to its ClusterIP. The same-node and cross-node clients reach the same responder by Pod IP and ClusterIP. |
+| Selector ingress | The cross-node client still reaches both addresses. The same-node client times out opening a new TCP connection to each. |
+| Excluded `ipBlock` | With ingress restored, isolate cross-node client egress. Allow the same-node client by selector and the responder’s `/31` **except its observed `/32`** on TCP 8080. The isolated client must reach the same-node client’s HTTP listener but cannot reach the responder on that same worker. The witness must still reach the responder. |
+| Restoration and cleanup | Removing each policy restores both clients’ direct and Service paths. The original Pod UIDs, addresses and placement must remain stable. Delete the newly created namespace and verify absence. |
+
+Only a **connect timeout to a literal IP** counts as denied. Refusal, an exec
+error, bad DNS, a wrong HTTP body or an unhealthy witness cannot pass. The
+`ipBlock` result is a negative observation: CNIs can exclude managed Pod
+identities from CIDR rules altogether. It does not prove a positive CIDR
+allow or equivalence of existing application policies.
+
+The job uses create-only resources and UID/resource-version preconditions on
+deletion. A pre-existing namespace stops the run. Failed probes still attempt
+owned cleanup; observed foreign policies or replaced identities stop cascading
+deletion. Cancellation, loss of the API, or an unconfirmed create/delete can
+also leave a namespace for review. Keep the failed job link rather than
+retrying to clean it up. Run the same pinned fixture on the predecessor, after
+recovery, and on the successor. Each pass covers those two workers and the
+recorded paths; migration, recovery and external traffic require separate evidence.
 
 ## CNI Convergence Guard
 
