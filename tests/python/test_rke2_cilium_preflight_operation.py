@@ -40,6 +40,10 @@ snapshot = Path(sys.argv[-1][1:])
 assert snapshot != original and snapshot.stat().st_mode & 0o777 == 0o600
 assert json.loads(snapshot.read_bytes()) == json.loads(os.environ["TRANSPORT"])
 data = json.loads(os.environ["INVENTORY"])
+if os.environ.get("PRIVATE_DIAGNOSTICS"):
+    print("synthetic-private-diagnostic 192.0.2.219", file=sys.stderr)
+    if name == "ansible":
+        print("synthetic-private-diagnostic 192.0.2.219")
 if name == "ansible-inventory":
     original.write_text('{"rke2_cni":"cilium"}')
     print(json.dumps(data))
@@ -53,7 +57,7 @@ with open(os.environ["PLATFORM_CONFIG_OPERATION_SUMMARY_PATH"], "a") as out:
         out.write(json.dumps(dict(schema=1, kind=kind, phase=phase, host=host, **values)) + "\n")
     for host in hosts:
         issue = fault if host == hosts[-1] else ""
-        if phase == "cilium-migration-preflight" and issue != "no-assessment":
+        if phase in ("cilium-migration-preflight", "calico-policy-check") and issue != "no-assessment":
             emit("cilium-observed", host)
         if issue == "duplicate":
             emit("cilium-observed", host)
@@ -71,25 +75,29 @@ sys.exit(7 if fault == "exit" else 0)
 def test_launcher_contract_and_evidence(repo_root, isolated_test_dir, command_runner):
     inventory = cohort()
     transport = ci_transport(command_runner.environment["HOME"], inventory["_meta"]["hostvars"])
-    cases = [(PHASE, fault) for fault in ("", "no-assessment", "no-recap", "ok", "changed", "unreachable", "ignored",
-                                          "rescued", "failures", "duplicate", "extra", "exit")]
-    cases += [("connectivity", fault) for fault in ("no-recap", "ok", "changed", "unreachable", "exit")]
-    for index, (phase, fault) in enumerate(cases):
+    cases = [(ROUTE, PHASE, fault) for fault in ("", "no-assessment", "no-recap", "ok", "changed", "unreachable",
+                                                  "ignored", "rescued", "failures", "duplicate", "extra", "exit")]
+    cases += [(ROUTE, "connectivity", fault) for fault in ("no-recap", "ok", "changed", "unreachable", "exit")]
+    policy_check = "rke2-calico-policy-check"
+    cases += [(policy_check, "calico-policy-check", "no-assessment"), (policy_check, "connectivity", "unreachable")]
+    for index, (route, phase, fault) in enumerate(cases):
         root = isolated_test_dir / str(index)
         root.mkdir()
-        result, calls = run_launcher(repo_root, root, command_runner, ROUTE, fake=STUB, values=transport,
+        result, calls = run_launcher(repo_root, root, command_runner, route, fake=STUB, values=transport,
             environment=CI | {"INVENTORY": json.dumps(inventory), "TRANSPORT": json.dumps(transport),
-                              "FAULT": fault, "FAULT_PHASE": phase})
+                              "FAULT": fault, "FAULT_PHASE": phase, "PRIVATE_DIAGNOSTICS": "1" if route == policy_check else ""})
         inv = str(root / "hosts.yml")
         common = ["--extra-vars", calls[0][-1]]
         expected = [
             ["ansible-inventory", "-i", inv, "--list", *common],
             ["ansible", "-i", inv, "rke2_cluster", "-m", "ansible.builtin.ping", *common],
-            ["ansible-playbook", "-i", inv, str(repo_root / f"playbooks/{ROUTE}.yml"),
+            ["ansible-playbook", "-i", inv, str(repo_root / f"playbooks/{route}.yml"),
              "--limit", "rke2_cluster", "--check", *common],
         ]
         assert calls == (expected[:2] if phase == "connectivity" else expected)
         assert not Path(common[-1][1:]).exists()
+        if route == policy_check:
+            assert "192.0.2.219" not in result.stdout + result.stderr
         if fault:
             result.assert_failure()
             assert "Overall: FAIL" in result.stdout and "Predecessor status: observed" not in result.stdout

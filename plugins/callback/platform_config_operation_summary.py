@@ -21,6 +21,10 @@ requirements:
 """
 
 COUNTERS = ("ok", "changed", "failures", "unreachable", "skipped", "rescued", "ignored")
+CALICO_ASSERTIONS = {
+    "cilium-migration-preflight": "Require complete unblocked observations without authorizing migration",
+    "calico-policy-check": "Require matching policies and complete issuer address evidence",
+}
 FAILOVER_RESULTS = {
     "failover_test_result": {"passed", "failed", "not_run"},
     "recovery_result": {"passed", "failed", "not_required"},
@@ -162,9 +166,9 @@ class CallbackModule(CallbackBase):
         context = self._context()
         # Record only that the shipped final assertion ran successfully on this host.
         # A zero-change recap alone cannot distinguish this from a skipped assessment.
-        if (context is not None and context[1] == "cilium-migration-preflight"
+        if (context is not None and context[1] in CALICO_ASSERTIONS
                 and result._task.action in {"assert", "ansible.builtin.assert"}
-                and result._task.get_name() == "Require complete unblocked observations without authorizing migration"):
+                and result._task.get_name() == CALICO_ASSERTIONS[context[1]]):
             host = _safe_host(result._host.get_name())
             if host is None:
                 self._write_error()

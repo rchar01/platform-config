@@ -466,6 +466,13 @@
   a successful final assessment assertion from every host, not just a recap.
   See [Cilium Preparation](docs/rke2-cilium-migration.md).
 
+- `rke2-calico-policy-check` is a separate GitLab read-only observation. Use
+  the reviewed Runner and bastion templates, chart/values-bound private specs,
+  the full cohort and four typed GETs on the canonical server. Preserve exact
+  policy identities/specs, ordered issuer candidates, Pod/Node/IPAM agreement
+  and fail-closed unknowns. Expose only counts/classes and require the final
+  assertion on every host. See [Calico Policy Check](docs/rke2-cilium-migration.md#calico-policy-check).
+
 - The four CI-only `rke2-calico-mtu-canary-plan/apply/rollback-plan/rollback`
   routes admit the complete coherent Calico cohort and exactly one canonical
   server. Require cohort-equal selection/artifact paths, task-only linear guards,

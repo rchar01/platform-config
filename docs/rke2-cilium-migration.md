@@ -48,6 +48,47 @@ the complete cluster. The supported bound is 500 items per resource list and
 32 MiB of total native evidence per node. It leaves no helper, journal or report
 file on the nodes. Exclude concurrent lifecycle work and out-of-band changes.
 
+## Calico Policy Check
+
+Select `rke2-calico-policy-check` in a separately bound protected web pipeline.
+It uses the same inventory, connectivity and zero-change gates as the preflight.
+After cohort admission, only the canonical bootstrap server reads the API:
+four bounded, strict-TLS GETs for Kubernetes NetworkPolicies, Nodes, Pods and
+Calico IPAMBlocks. It uses no service credentials on the Runner.
+
+The controller renders the four Deployment Runner policies from their existing
+template and effective inventory. The bastion template supplies the API-endpoint
+policy and applies its ordinary namespace and empty-ingress normalization to the
+two chart policies. The private checkout supplies those two reviewed chart
+specs in `calico-policy-charts.json` beside `hosts.yml`, bound to the inventory
+archive SHA-256 and exact native values bytes. Regenerate and review them from
+the corresponding pinned archives when either input changes. The CI job needs
+neither Helm nor the archives.
+
+`policies` reports **matched, changed, missing and unexpected** counts by
+namespace/name and complete `networking.k8s.io/v1` spec. Mapping key order
+doesn't affect comparison; list order and scalar types do. Unreadable policy
+evidence reports `null`. `issuer_sources` lists three classes in the order of
+the Pod-range `/32`s in the issuer's `networkPolicy.apiServerProxyCIDRs`.
+The other three entries must match the three control-plane addresses.
+
+| Class | Required evidence on the IPv4 VXLAN-Always predecessor |
+| --- | --- |
+| `pod` | One current non-host-network Pod with that address and matching IPAM slot namespace, Pod name and node. |
+| `tunnel` | Node `projectcalico.org/IPv4VXLANTunnelAddr` and matching allocated slot with VXLAN type, node and handle. |
+| `neither` | No Pod or tunnel claim and an unallocated slot or no containing block in the complete list. |
+| `unknown` | Evidence is incomplete, stale, malformed or conflicting, including failed or paginated reads. |
+
+Drift or an unknown fails the check. A transport failure appears in the phase
+summary; native inventory and SSH diagnostics are suppressed. Raw policies,
+names of unexpected objects and addresses are never part of the assessment.
+The lists are separate API reads: this is a point-in-time ownership check, not
+packet-source attribution, proof of issuer isolation, positive API proxy access
+or migration authorization.
+The [Calico 3.32 Node conversion](https://github.com/projectcalico/calico/blob/v3.32.0/libcalico-go/lib/backend/k8s/resources/node.go)
+and [IPAM allocation model](https://github.com/projectcalico/calico/blob/v3.32.0/libcalico-go/lib/backend/model/block.go)
+define the fields used here.
+
 ## What Is Observed
 
 The initial profile is deliberately narrow: Rocky 10, x86_64, native RPM

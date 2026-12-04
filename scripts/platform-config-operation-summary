@@ -15,10 +15,13 @@ from typing import Any
 
 
 CILIUM_PREFLIGHT = "rke2-cilium-migration-preflight"
+CALICO_POLICY_CHECK = "rke2-calico-policy-check"
+CALICO_READ_CHECKS = {CILIUM_PREFLIGHT, CALICO_POLICY_CHECK}
 NETWORK_SMOKE = "rke2-network-smoke"
 NETWORK_SMOKE_TASK = "Run the traffic checks and verify owned namespace removal"
 OPERATIONS = {
     CILIUM_PREFLIGHT: ("inventory", "connectivity", "cilium-migration-preflight"),
+    CALICO_POLICY_CHECK: ("inventory", "connectivity", "calico-policy-check"),
     NETWORK_SMOKE: ("inventory", "connectivity", "network-smoke"),
     "rke2-kyverno-plan": ("inventory", "connectivity", "kyverno-check"),
     "rke2-kyverno-apply": (
@@ -311,7 +314,7 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-STRICT_SSH_OPERATIONS = {CILIUM_PREFLIGHT, NETWORK_SMOKE}
+STRICT_SSH_OPERATIONS = CALICO_READ_CHECKS | {NETWORK_SMOKE}
 TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | KYVERNO_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | MONITORING_HOST_OPERATIONS | DEPLOYMENT_RUNNER_OPERATIONS | STRICT_SSH_OPERATIONS
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
@@ -1077,7 +1080,7 @@ def command_hosts(args: argparse.Namespace) -> None:
                 raise SummaryError
             validate_target_keys(values, hostvars, selected)
             if operation in STRICT_SSH_OPERATIONS and (
-                (operation == CILIUM_PREFLIGHT and len(servers) not in (3, 5, 7, 9))
+                (operation in CALICO_READ_CHECKS and len(servers) not in (3, 5, 7, 9))
                 or set(values["platform_ci_ssh_private_key_files"]) != selected
                 or any(host in {"all", "ungrouped"} or re.fullmatch(r"[0-9.]+", host)
                        or hostvars[host].get("ansible_connection", "ssh") not in ("ssh", "ansible.builtin.ssh")
@@ -1176,7 +1179,7 @@ def parse_records(path: Path) -> tuple[str, tuple[str, ...], dict[str, str], lis
             allowed_roles = {"registry", "registry-client"}
         if operation in OPENBAO_PROBE_CA_OPERATIONS:
             allowed_roles = {"openbao-probe"}
-        if operation in KUBE_BENCH_OPERATIONS | CALICO_MTU_OPERATIONS | {CILIUM_PREFLIGHT}:
+        if operation in KUBE_BENCH_OPERATIONS | CALICO_MTU_OPERATIONS | CALICO_READ_CHECKS:
             allowed_roles = {"server", "agent"}
         if operation == NETWORK_SMOKE:
             allowed_roles = {"server"}
@@ -1279,7 +1282,7 @@ def command_render(args: argparse.Namespace) -> int:
         elif kind == "cilium-observed":
             exact_keys(record, {"schema", "kind", "phase", "host"})
             host = safe_host(record["host"])
-            if (operation != CILIUM_PREFLIGHT or record["phase"] != "cilium-migration-preflight"
+            if (operation not in CALICO_READ_CHECKS or record["phase"] != OPERATIONS[operation][-1]
                     or host not in hosts or host in cilium_observed or phase_status.get(record["phase"], -1) is not None):
                 raise SummaryError
             cilium_observed.add(host)
@@ -1404,9 +1407,9 @@ def command_render(args: argparse.Namespace) -> int:
                             recap["ok"] == 0 or recap["changed"] != int(phase == "network-smoke")
                             or (phase == "network-smoke" and host not in tasks["changed"].get(NETWORK_SMOKE_TASK, ()))
                         ))
-                        or (operation == CILIUM_PREFLIGHT and (
+                        or (operation in CALICO_READ_CHECKS and (
                             recap["ok"] == 0 or recap["changed"] > 0
-                            or (phase == "cilium-migration-preflight" and host not in cilium_observed)
+                            or (phase == OPERATIONS[operation][-1] and host not in cilium_observed)
                         ))
                         or (operation in ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS and recap["ok"] == 0)
                         or ((operation in EVIDENCE_GATED_OPERATIONS or phase.startswith("rke2-deployment-runners-"))

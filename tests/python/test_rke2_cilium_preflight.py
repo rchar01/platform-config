@@ -1189,7 +1189,7 @@ def shipped(evidence, isolated_test_dir, namespace_root_runner):
     (root / "callbacks/cilium_audit.py").write_text(AUDIT_CALLBACK)
 
     def run(*, check=False, limit="rke2_cluster", fail_observation=None, malformed_observation=None,
-            diagnostic_observation=None, variables=None, via_launcher=False):
+            diagnostic_observation=None, variables=None, via_launcher=False, route=ROUTE, inventory_setup=None):
         inventory = {"all": {"vars": {"ansible_connection": "ssh" if via_launcher else "local", "ansible_become": False}, "children": {"rke2_cluster": {"children": {
             "rke2_servers": {"hosts": {}}, "rke2_agents": {"hosts": {}},
         }}}}}
@@ -1220,14 +1220,15 @@ def shipped(evidence, isolated_test_dir, namespace_root_runner):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
                 path.chmod(0o600)
-        (root / "inventory.yml").write_text(yaml.safe_dump(inventory, sort_keys=False))
+        inventory_file = inventory_setup(root, inventory, hostvars) if inventory_setup else root / "inventory.yml"
+        inventory_file.write_text(yaml.safe_dump(inventory, sort_keys=False))
         (root / "evidence.json").write_text(json.dumps({"observations": evidence[1], "fail_observation": fail_observation,
                                                      "malformed_observation": malformed_observation,
                                                      "diagnostic_observation": diagnostic_observation}))
         (root / "events").write_text("")
         before = tree_snapshot(root / "targets")
         command = [
-            "ansible-playbook", "-i", root / "inventory.yml", PLAYBOOK, "--forks", "1", "-vvv", "--diff",
+            "ansible-playbook", "-i", inventory_file, PLAYBOOK, "--forks", "1", "-vvv", "--diff",
             *(["--limit", limit] if limit is not None else []), *(["--check"] if check else []),
         ]
         if via_launcher:
@@ -1255,7 +1256,7 @@ os.execl("/bin/sh", "sh", "-c", sys.argv[-1])
             controller = root / "controller.json"
             controller.write_text(json.dumps(transport))
             controller.chmod(0o600)
-            command = [ROOT / "scripts/platform-config-operation", ROUTE, "--inventory", root / "inventory.yml",
+            command = [ROOT / "scripts/platform-config-operation", route, "--inventory", inventory_file,
                        "--controller-vars", controller]
         result = namespace_root_runner.run(command, environment={
             "ANSIBLE_ACTION_PLUGINS": str(root / "plugins/action") + ":" + str(ROOT / "plugins/action"),
@@ -1268,7 +1269,7 @@ os.execl("/bin/sh", "sh", "-c", sys.argv[-1])
         assert tree_snapshot(root / "targets") == before, "read-only preflight changed target bytes or metadata"
         allowed = {"ansible.builtin.include_vars", "ansible.builtin.include_tasks", "ansible.builtin.set_fact",
                    "ansible.builtin.assert", "ansible.builtin.command", "ansible.builtin.debug",
-                   "platform_rke2_cni", "platform_rke2_cilium_preflight"}
+                   "platform_rke2_cni", "platform_rke2_cilium_preflight", "platform_rke2_calico_policy_check"}
         assert all(not event["changed"] and event["role"] is None and event["action"] in allowed
                    for event in events if event["type"] == "task"), events
         assert all(event["result"]["changed"] is False for event in events if event["type"] == "action-result"), events
