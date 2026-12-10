@@ -9,6 +9,8 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added `rke2-cilium-migration-status` to observe each of three servers and three
+  agents independently, including during partial SSH or local API outages.
 - Added CI-only deployment Runner plan/manual-apply routes reusing the existing
   role, authorization smoke and zero-change post-check, without base RKE2,
   kube-vip or legacy Runner convergence.

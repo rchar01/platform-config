@@ -1,0 +1,113 @@
+---
+# The driver places these three Pods on two inventory workers. Pod addresses
+# are read back from the API; no CNI, PodCIDR or Service IP is assumed.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata: {name: responder}
+    spec:
+      replicas: 1
+      selector: {matchLabels: {role: responder}}
+      template:
+        metadata: {labels: {role: responder}}
+        spec:
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          terminationGracePeriodSeconds: 2
+          nodeSelector: &platform {kubernetes.io/os: linux, kubernetes.io/arch: amd64}
+          securityContext: &pod_security
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile: {type: RuntimeDefault}
+          containers: &http_containers
+            - name: fixture
+              image: &image docker.io/library/python@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
+              securityContext: &container_security
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: ["ALL"]}
+              resources: &resources
+                requests: {cpu: 10m, memory: 16Mi}
+                limits: {cpu: 100m, memory: 48Mi}
+              env:
+                - name: POD_UID
+                  valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+              command:
+                - python3
+                - -IBu
+                - -c
+                - |
+                  import os
+                  from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+                  class Handler(BaseHTTPRequestHandler):
+                      def do_GET(self):
+                          body = os.environ["POD_UID"].encode("ascii")
+                          self.send_response(200)
+                          self.send_header("Content-Length", str(len(body)))
+                          self.end_headers()
+                          self.wfile.write(body)
+
+                  ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+              readinessProbe:
+                httpGet: {port: 8080, path: /}
+                periodSeconds: 2
+  - apiVersion: v1
+    kind: Service
+    metadata: {name: responder}
+    spec:
+      type: ClusterIP
+      selector: {role: responder}
+      ports: [{port: 8080, targetPort: 8080, protocol: TCP}]
+  - apiVersion: v1
+    kind: Pod
+    metadata: {name: same, labels: {role: same}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 2
+      nodeSelector: *platform
+      securityContext: *pod_security
+      # This client also answers HTTP as the independent egress allow control.
+      containers: *http_containers
+  - apiVersion: v1
+    kind: Pod
+    metadata: {name: cross, labels: {role: cross}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 2
+      nodeSelector: *platform
+      securityContext: *pod_security
+      containers:
+        - name: fixture
+          image: *image
+          securityContext: *container_security
+          resources: *resources
+          command: ["sleep", "1800"]
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata: {name: selector}
+    spec:
+      podSelector: {matchLabels: {role: responder}}
+      policyTypes: [Ingress]
+      ingress:
+        - from: [{podSelector: {matchLabels: {role: cross}}}]
+          ports: [{protocol: TCP, port: 8080}]
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata: {name: excluded-endpoint}
+    spec:
+      podSelector: {matchLabels: {role: cross}}
+      policyTypes: [Egress]
+      egress:
+        - to: [{podSelector: {matchLabels: {role: same}}}]
+          ports: [{protocol: TCP, port: 8080}]
+        # Filled before create: the responder's /31 except its actual /32.
+        - to: [{ipBlock: {}}]
+          ports: [{protocol: TCP, port: 8080}]

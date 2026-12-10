@@ -374,6 +374,13 @@
   entries and requires matching live labels, allowing unrelated labels. Keep this
   check read-only and active in check mode; do not repair labels or restart nodes.
 
+- `rke2-network-smoke` is a separate manual GitLab writer. Validate the cohort,
+  run only on the canonical bootstrap server, and create a fresh dedicated
+  namespace. Require healthy controls, actual two-worker placement, fresh Pod
+  addresses, UID-bound deletion and verified absence. A connect timeout on a
+  literal address is the only admissible denial. Keep the Calico preflight
+  read-only. See [Workload Network Smoke](docs/rke2-operations.md#workload-network-smoke).
+
 - Shared `rke2.yml` checks run server then worker plays with within-play host
   parallelism bounded by Ansible forks; keep linear strategy and fatal errors.
   Apply keeps control-plane nodes serial and workers at inventory-owned
@@ -440,6 +447,22 @@
   the literal cluster check-mode play on per-host zero-change evidence. Require
   a successful final assessment assertion from every host, not just a recap.
   See [Cilium Preparation](docs/rke2-cilium-migration.md).
+
+- `rke2-calico-policy-check` is a separate GitLab read-only observation. Use
+  the reviewed Runner and bastion templates, chart/values-bound private specs,
+  the full cohort and four typed GETs on the canonical server. Preserve exact
+  policy identities/specs, ordered issuer candidates, Pod/Node/IPAM agreement
+  and fail-closed unknowns. Expose only counts/classes and require the final
+  assertion on every host. See [Calico Policy Check](docs/rke2-cilium-migration.md#calico-policy-check).
+
+- `rke2-cilium-migration-status` is a separate read-only observation of exactly
+  three pinned servers and three agents with coherent Calico or Cilium intent.
+  Preserve strict SSH custody, no up-front ping, independent per-node service,
+  selector/CNI-file and direct strict-TLS local server API reads. Report partial
+  evidence before the all-host zero-change/final assertion gate. SSH failure
+  leaves power state unknown; selectors and filenames do not verify the pinned
+  HelmChartConfig or live Cilium. No artifact input, raw diagnostics or migration
+  acceptance/authorization. See [Migration Status](docs/rke2-cilium-migration-status.md).
 
 - The four CI-only `rke2-calico-mtu-canary-plan/apply/rollback-plan/rollback`
   routes admit the complete coherent Calico cohort and exactly one canonical

@@ -48,6 +48,47 @@ the complete cluster. The supported bound is 500 items per resource list and
 32 MiB of total native evidence per node. It leaves no helper, journal or report
 file on the nodes. Exclude concurrent lifecycle work and out-of-band changes.
 
+## Calico Policy Check
+
+Select `rke2-calico-policy-check` in a separately bound protected web pipeline.
+It uses the same inventory, connectivity and zero-change gates as the preflight.
+After cohort admission, only the canonical bootstrap server reads the API:
+four bounded, strict-TLS GETs for Kubernetes NetworkPolicies, Nodes, Pods and
+Calico IPAMBlocks. It uses no service credentials on the Runner.
+
+The controller renders the four Deployment Runner policies from their existing
+template and effective inventory. The bastion template supplies the API-endpoint
+policy and applies its ordinary namespace and empty-ingress normalization to the
+two chart policies. The private checkout supplies those two reviewed chart
+specs in `calico-policy-charts.json` beside `hosts.yml`, bound to the inventory
+archive SHA-256 and exact native values bytes. Regenerate and review them from
+the corresponding pinned archives when either input changes. The CI job needs
+neither Helm nor the archives.
+
+`policies` reports **matched, changed, missing and unexpected** counts by
+namespace/name and complete `networking.k8s.io/v1` spec. Mapping key order
+doesn't affect comparison; list order and scalar types do. Unreadable policy
+evidence reports `null`. `issuer_sources` lists three classes in the order of
+the Pod-range `/32`s in the issuer's `networkPolicy.apiServerProxyCIDRs`.
+The other three entries must match the three control-plane addresses.
+
+| Class | Required evidence on the IPv4 VXLAN-Always predecessor |
+| --- | --- |
+| `pod` | One current non-host-network Pod with that address and matching IPAM slot namespace, Pod name and node. |
+| `tunnel` | Node `projectcalico.org/IPv4VXLANTunnelAddr` and matching allocated slot with VXLAN type, node and handle. |
+| `neither` | No Pod or tunnel claim and an unallocated slot or no containing block in the complete list. |
+| `unknown` | Evidence is incomplete, stale, malformed or conflicting, including failed or paginated reads. |
+
+Drift or an unknown fails the check. A transport failure appears in the phase
+summary; native inventory and SSH diagnostics are suppressed. Raw policies,
+names of unexpected objects and addresses are never part of the assessment.
+The lists are separate API reads: this is a point-in-time ownership check, not
+packet-source attribution, proof of issuer isolation, positive API proxy access
+or migration authorization.
+The [Calico 3.32 Node conversion](https://github.com/projectcalico/calico/blob/v3.32.0/libcalico-go/lib/backend/k8s/resources/node.go)
+and [IPAM allocation model](https://github.com/projectcalico/calico/blob/v3.32.0/libcalico-go/lib/backend/model/block.go)
+define the fields used here.
+
 ## What Is Observed
 
 The initial profile is deliberately narrow: Rocky 10, x86_64, native RPM
@@ -175,6 +216,49 @@ release Secrets or assert full stored-release equivalence.
 RKE2 documents changing the primary CNI on a running cluster as unsupported and
 untested. The intended in-place, planned-outage conversion therefore still needs
 a separately implemented and rehearsed transition and recovery procedure.
+
+### Pinned Cilium Configuration
+
+The [migration HelmChartConfig](../migrations/files/rke2-cilium-config.yaml) is
+an offline candidate for `v1.35.5+rke2r2`, Linux/amd64. No playbook installs it.
+It targets `kube-system/rke2-cilium`, chart `1.19.303`, Cilium `1.19.3`. It
+retains kube-proxy and uses the existing IPv4 Node PodCIDRs with Kubernetes
+IPAM and VXLAN on UDP 8472. The chart writes `05-cilium.conflist` when ready;
+it cannot retire Calico sandboxes. The three workload images are pinned by
+digest. RKE2 supplies the network globals; this profile assumes an empty system
+default registry. `failurePolicy: abort` prevents Klipper from uninstalling and
+reinstalling a failed Cilium release. A future transition must verify the live
+HelmChartConfig before the first chart install and keep the API VIP, DNS,
+Service CIDR and ingress `none` intact.
+
+This is a **single-cluster** policy profile. For `1.19.3` it sets
+`clustermesh.policyDefaultLocalCluster: false` to avoid the affected
+Kubernetes NetworkPolicy translation in [GHSA-fm8w-2m5w-9j7r](https://github.com/cilium/cilium/security/advisories/GHSA-fm8w-2m5w-9j7r).
+The [policy watcher](https://github.com/cilium/cilium/blob/v1.19.3/pkg/policy/k8s/watcher.go#L170-L175)
+passes an [unqualified cluster selector](https://github.com/cilium/cilium/blob/v1.19.3/pkg/clustermesh/types/option.go)
+in this mode. Require no ClusterMesh peers or configuration, including the
+agent's optional `cilium-clustermesh` Secret.
+[`policyCIDRMatchMode: [nodes]`](https://github.com/cilium/cilium/blob/v1.19.3/Documentation/security/policy/layer3.rst#L453-L470)
+lets CIDR rules match nodes across **all** policies. Neither option identifies the process making
+a connection. Keep the existing [issuer trust boundary](../roles/k8s_bastion_access/README.md#native-proxy-trust-boundary);
+do not carry Calico tunnel `/32`s into successor policy. Qualify narrowly
+reviewed API-server sources, authorized proxy health, blocked direct Pod
+access and API egress on the Cilium datapath before ending the write freeze.
+
+[The offline render test](../tests/python/test_rke2_cilium_profile.py) takes
+`PLATFORM_CONFIG_TEST_HELM` (the Klipper image's Helm `v3.20.2`) and
+`PLATFORM_CONFIG_TEST_RKE2_CILIUM_CHART` (the decoded **embedded** chart
+archive). It checks both digests before rendering. It verifies the two
+host-network workloads, complete image set and effective CNI and policy
+settings. It does not install a chart or establish issuer reachability.
+
+With the two artifacts available inside the config test container:
+
+```bash
+PLATFORM_CONFIG_TEST_HELM=/proof/helm \
+PLATFORM_CONFIG_TEST_RKE2_CILIUM_CHART=/proof/cilium.tgz \
+  python -m pytest -n 0 -x -q tests/python/test_rke2_cilium_profile.py
+```
 
 ### Review a BGP Configuration Blocker
 
