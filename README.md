@@ -126,6 +126,8 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   Calico baseline; it does not authorize migration. The separate
   [Calico policy check](docs/rke2-cilium-migration.md#calico-policy-check) compares
   seven live NetworkPolicies with Git and classifies three issuer source addresses.
+  [Migration status](docs/rke2-cilium-migration-status.md) reports all six nodes
+  under Calico or Cilium intent, including stopped services and unavailable APIs.
 - **Workload traffic:** the manual [RKE2 network smoke](docs/rke2-operations.md#workload-network-smoke)
   tests DNS, Pod and Service traffic, and policy allow/deny using a disposable fixture.
 - **Calico MTU canary:** fixed [plan/manual apply and success-only rollback](docs/rke2-calico-mtu-canary.md)

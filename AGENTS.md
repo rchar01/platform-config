@@ -473,6 +473,15 @@
   and fail-closed unknowns. Expose only counts/classes and require the final
   assertion on every host. See [Calico Policy Check](docs/rke2-cilium-migration.md#calico-policy-check).
 
+- `rke2-cilium-migration-status` is a separate read-only observation of exactly
+  three pinned servers and three agents with coherent Calico or Cilium intent.
+  Preserve strict SSH custody, no up-front ping, independent per-node service,
+  selector/CNI-file and direct strict-TLS local server API reads. Report partial
+  evidence before the all-host zero-change/final assertion gate. SSH failure
+  leaves power state unknown; selectors and filenames do not verify the pinned
+  HelmChartConfig or live Cilium. No artifact input, raw diagnostics or migration
+  acceptance/authorization. See [Migration Status](docs/rke2-cilium-migration-status.md).
+
 - The four CI-only `rke2-calico-mtu-canary-plan/apply/rollback-plan/rollback`
   routes admit the complete coherent Calico cohort and exactly one canonical
   server. Require cohort-equal selection/artifact paths, task-only linear guards,

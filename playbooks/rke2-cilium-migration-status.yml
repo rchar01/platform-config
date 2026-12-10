@@ -1,0 +1,48 @@
+---
+- name: Observe RKE2 migration status independently on each node
+  hosts: rke2_cluster
+  gather_facts: false
+  become: true
+  strategy: linear
+  tasks:
+    - name: Require the GitLab check-mode status route
+      ansible.builtin.assert:
+        that:
+          - ansible_check_mode
+          - lookup('ansible.builtin.env', 'CI') == 'true'
+          - lookup('ansible.builtin.env', 'GITLAB_CI') == 'true'
+        fail_msg: Select rke2-cilium-migration-status through the GitLab component.
+
+    - name: Load the RKE2 defaults separately from inventory
+      ansible.builtin.include_vars:
+        file: ../roles/rke2/defaults/main.yml
+        name: rke2_status_defaults
+      no_log: true
+
+    - name: Admit the full cohort and inspect local native state
+      platform_rke2_cilium_status: {}
+      register: rke2_status
+      no_log: true
+      # A stalled session must not hold back the other five rows. All errors
+      # still fail the final evidence gate after the report.
+      timeout: 45
+      ignore_unreachable: true
+      ignore_errors: true
+
+    - name: Report only the bounded observations for this node
+      ansible.builtin.debug:
+        msg:
+          desired_selector: "{{ rke2_status.desired_selector | default('unknown') }}"
+          ssh: "{{ 'unreachable' if rke2_status is unreachable else rke2_status.ssh | default('unknown') }}"
+          service: "{{ rke2_status.service | default('unknown') }}"
+          disk_selector: "{{ rke2_status.disk_selector | default('unknown') }}"
+          cni_files: "{{ rke2_status.cni_files | default('unknown') }}"
+          local_api: "{{ rke2_status.local_api | default('unknown' if inventory_hostname in groups.rke2_servers else 'not-applicable') }}"
+          observations_complete: "{{ rke2_status.complete | default(false) is sameas true }}"
+          migration_authorized: false
+          migration_accepted: false
+
+    - name: Require complete node status observations without accepting migration
+      ansible.builtin.assert:
+        that: rke2_status.complete | default(false) is sameas true
+        fail_msg: Node status is incomplete; see the observations above.

@@ -219,6 +219,49 @@ RKE2 documents changing the primary CNI on a running cluster as unsupported and
 untested. The intended in-place, planned-outage conversion therefore still needs
 a separately implemented and rehearsed transition and recovery procedure.
 
+### Pinned Cilium Configuration
+
+The [migration HelmChartConfig](../migrations/files/rke2-cilium-config.yaml) is
+an offline candidate for `v1.35.5+rke2r2`, Linux/amd64. No playbook installs it.
+It targets `kube-system/rke2-cilium`, chart `1.19.303`, Cilium `1.19.3`. It
+retains kube-proxy and uses the existing IPv4 Node PodCIDRs with Kubernetes
+IPAM and VXLAN on UDP 8472. The chart writes `05-cilium.conflist` when ready;
+it cannot retire Calico sandboxes. The three workload images are pinned by
+digest. RKE2 supplies the network globals; this profile assumes an empty system
+default registry. `failurePolicy: abort` prevents Klipper from uninstalling and
+reinstalling a failed Cilium release. A future transition must verify the live
+HelmChartConfig before the first chart install and keep the API VIP, DNS,
+Service CIDR and ingress `none` intact.
+
+This is a **single-cluster** policy profile. For `1.19.3` it sets
+`clustermesh.policyDefaultLocalCluster: false` to avoid the affected
+Kubernetes NetworkPolicy translation in [GHSA-fm8w-2m5w-9j7r](https://github.com/cilium/cilium/security/advisories/GHSA-fm8w-2m5w-9j7r).
+The [policy watcher](https://github.com/cilium/cilium/blob/v1.19.3/pkg/policy/k8s/watcher.go#L170-L175)
+passes an [unqualified cluster selector](https://github.com/cilium/cilium/blob/v1.19.3/pkg/clustermesh/types/option.go)
+in this mode. Require no ClusterMesh peers or configuration, including the
+agent's optional `cilium-clustermesh` Secret.
+[`policyCIDRMatchMode: [nodes]`](https://github.com/cilium/cilium/blob/v1.19.3/Documentation/security/policy/layer3.rst#L453-L470)
+lets CIDR rules match nodes across **all** policies. Neither option identifies the process making
+a connection. Keep the existing [issuer trust boundary](../roles/k8s_bastion_access/README.md#native-proxy-trust-boundary);
+do not carry Calico tunnel `/32`s into successor policy. Qualify narrowly
+reviewed API-server sources, authorized proxy health, blocked direct Pod
+access and API egress on the Cilium datapath before ending the write freeze.
+
+[The offline render test](../tests/python/test_rke2_cilium_profile.py) takes
+`PLATFORM_CONFIG_TEST_HELM` (the Klipper image's Helm `v3.20.2`) and
+`PLATFORM_CONFIG_TEST_RKE2_CILIUM_CHART` (the decoded **embedded** chart
+archive). It checks both digests before rendering. It verifies the two
+host-network workloads, complete image set and effective CNI and policy
+settings. It does not install a chart or establish issuer reachability.
+
+With the two artifacts available inside the config test container:
+
+```bash
+PLATFORM_CONFIG_TEST_HELM=/proof/helm \
+PLATFORM_CONFIG_TEST_RKE2_CILIUM_CHART=/proof/cilium.tgz \
+  python -m pytest -n 0 -x -q tests/python/test_rke2_cilium_profile.py
+```
+
 ### Review a BGP Configuration Blocker
 
 Read `addressing.bgp_configuration` in **Report sanitized observations and

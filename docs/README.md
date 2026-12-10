@@ -114,6 +114,8 @@ and other secrets belong outside Git.
   all-node guards, zero-change post-check, and node NSS verification.
 - [Calico-to-Cilium Preflight](rke2-cilium-migration.md): Read-only GitLab
   inspection of the complete Calico predecessor before migration design.
+- [RKE2 Cilium Migration Status](rke2-cilium-migration-status.md): Independent
+  six-node SSH, systemd, on-disk CNI and server-local API observations.
 - [RKE2 Calico MTU Canary](rke2-calico-mtu-canary.md): Single-server SELinux
   plan/manual repair, protected CI evidence and successful-apply-only rollback.
 - [RKE2 Kube-Bench](rke2-kube-bench.md): Pinned node-native preparation and manual
