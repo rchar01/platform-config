@@ -82,6 +82,20 @@ def reject_environment_override(content):
             require(not re.search(r"\bRKE2_(?:CNI|CONFIG_FILE|DATA_DIR)\b", line), "cni-environment-override")
 
 
+def config_fragments(directory):
+    if protected(directory, directory=True) is None:
+        return []
+    # Match RKE2's dotDFiles without letting a glob suppress scan errors.
+    sources = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not entry.name.lower().endswith((".yaml", ".yml")) or entry.is_dir(follow_symlinks=False):
+                continue
+            require(len(sources) < 64, "too-many-cni-config-fragments")
+            sources.append(directory / entry.name)
+    return sorted(sources, key=os.fsencode)
+
+
 def inspect_local():
     config = ROOT / "etc/rancher/rke2/config.yaml"
     present = [
@@ -96,9 +110,7 @@ def inspect_local():
         protected(ROOT / "usr/local/bin/rke2") is not None,
         protected(ROOT / "opt/rke2", directory=True) is not None,
     ])
-    fragments = ROOT / "etc/rancher/rke2/config.yaml.d"
-    sources = sorted(fragments.glob("*.yaml")) if protected(fragments, directory=True) is not None else []
-    require(len(sources) <= 64, "too-many-cni-config-fragments")
+    sources = config_fragments(config.with_name("config.yaml.d"))
 
     unit = subprocess.run(
         ["systemctl", "show", "rke2-server.service", "--property=LoadState", "--property=ExecStart",
