@@ -39,6 +39,20 @@ def test_cni_switch_on_unselected_server_fails_before_dependencies(scenario, che
     assert_no_mutation(root)
 
 
+@pytest.mark.parametrize("check,suffix", [(False, "yml"), (True, "YaML")])
+def test_conflicting_fragment_on_unselected_server_blocks_dependencies(scenario, check, suffix):
+    run, write, installed, root, _ = scenario
+    installed("server1")
+    installed("server2")
+    write("server2", CONFIG + ".d/20-cni." + suffix, f"token: {SECRET}\ncni: cilium\n")
+    # Even a later matching selector must not mask the conflict.
+    write("server2", CONFIG + ".d/90-cni.yaml", "cni: calico\n")
+    result = run(play="rke2.yml", limit="agent", check=check, verbose=True).assert_failure()
+    assert "conflicting-cni-fragment" in result.stdout, result.diagnostics()
+    assert SECRET not in result.stdout + result.stderr
+    assert_no_mutation(root)
+
+
 @pytest.mark.parametrize("check", [False, True])
 def test_matching_inspection_is_readonly_and_sanitized(scenario, check):
     run, write, installed, root, targets = scenario
@@ -116,18 +130,66 @@ def test_parser_failure_cannot_disclose_tokens_in_verbose_check(scenario, conten
     assert_no_mutation(root)
 
 
-def test_native_probe_rejects_partial_unsafe_and_overridden_state(scenario, command_runner):
-    _, write, installed, root, targets = scenario
+@pytest.fixture
+def probe(scenario, command_runner):
+    _, _, installed, root, targets = scenario
     installed("server1")
     (root / "state.json").write_text("{}")
     helper = root / "plugins/module_utils/platform_rke2_cni.py"
 
-    def probe():
-        return command_runner.run([sys.executable, "-S", helper], environment={
+    def run(*python_args):
+        return command_runner.run([sys.executable, "-S", *python_args, helper], environment={
             "FIXTURE_ROOT": str(targets["server1"]), "FIXTURE_STATE": str(root / "state.json"),
             "PATH": str(root / "bin") + ":" + os.environ["PATH"],
         })
 
+    return run
+
+
+def test_native_fragment_discovery_preserves_filename_byte_order(scenario, probe):
+    _, write, _, _, targets = scenario
+    config = targets["server1"] / CONFIG
+    # The undecodable byte sorts before UTF-8 é on disk, but after it as a Python surrogate.
+    names = (".yml", "Z.YAML", "a.YmL", "b.yaml", os.fsdecode(b"\x80.yml"), "é.yaml")
+    contents = [f"node-name: node-{i}\n" for i in range(len(names))]
+    for name, content in zip(reversed(names), reversed(contents)):
+        write("server1", CONFIG + ".d/" + name, content)
+    write("server1", CONFIG + ".d/99-cni.yaml.bak", "cni: none\n")
+    (config.parent / "config.yaml.d/subdir.YML").mkdir()
+    assert json.loads(probe().assert_success().stdout)["configs"] == [config.read_text(), *contents]
+
+
+def test_native_fragment_protections_and_combined_limit(scenario, probe):
+    _, write, _, _, _ = scenario
+    for index in range(64):
+        suffix = "yaml" if index % 2 else "YmL"
+        write("server1", CONFIG + f".d/{index}.{suffix}", "cni: calico\n")
+    assert len(json.loads(probe().assert_success().stdout)["configs"]) == 65
+    extra = write("server1", CONFIG + ".d/extra.YML", "cni: calico\n")
+    assert probe().assert_failure().stderr.strip() == "too-many-cni-config-fragments"
+    extra.unlink()
+    link = extra.with_name("0.YmL")
+    link.unlink()
+    link.symlink_to(link.parent)
+    assert probe().assert_failure().stderr.strip() == "unsafe-cni-observation-path"
+
+
+def test_failed_fragment_scan_is_not_an_empty_directory(scenario, probe):
+    _, write, _, _, _ = scenario
+    write("server1", CONFIG + ".d/override.yaml", "cni: cilium\n")
+    # Deny the scan even when the test process can override file permissions.
+    result = probe("-c", f"""import runpy, sys
+def deny_scan(event, args):
+    if event in ("os.scandir", "os.listdir") and str(args[0]).rstrip("/").endswith("/config.yaml.d"):
+        raise PermissionError("{SECRET}")
+sys.addaudithook(deny_scan)
+runpy.run_path(sys.argv[1], run_name="__main__")
+""").assert_failure()
+    assert not result.stdout and result.stderr.strip() == "cni-observation-unavailable"
+
+
+def test_native_probe_rejects_partial_unsafe_and_overridden_state(scenario, probe):
+    _, write, installed, root, targets = scenario
     assert json.loads(probe().assert_success().stdout)["fresh"] is False
     unit = ("LoadState=loaded\nExecStart={ path=/usr/bin/rke2 ; argv[]=/usr/bin/rke2 server ; }\n"
             "Environment=\nEnvironmentFiles=/etc/sysconfig/rke2-server (ignore_errors=yes)")

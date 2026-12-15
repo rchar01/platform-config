@@ -279,11 +279,17 @@ are permitted; partial installations require review.
 
 Inspection requires the standard native RPM binary, configuration, kubeconfig,
 and data paths. It checks protected, bounded files, the fixed systemd launch
-command, its environment sources (including `PassEnvironment`), and sorted
-`config.yaml.d/*.yaml` fragments.
-Duplicate YAML keys, aliases, conflicting fragment selectors, append/path
-overrides, CNI/config/data-directory environment overrides, unsafe metadata and
-pending systemd reloads fail before RKE2 mutation. Raw configuration remains
+command and its environment sources (including `PassEnvironment`).
+
+The guard reads `config.yaml` first, then up to 64 `.yaml` or `.yml` fragments
+in `config.yaml.d` in [RKE2's filename order](https://github.com/k3s-io/k3s/blob/7632c79a8a3913d18bb73d030ad707b04c026388/pkg/configfilearg/parser.go#L227-L241).
+Suffix matching is case-insensitive. The guard skips directories and rejects
+matching symlinks, failed scans and any conflicting `cni` value, even if a
+later fragment restores the original selector.
+
+Duplicate YAML keys, aliases, append/path overrides, CNI/config/data-directory
+environment overrides, unsafe metadata and pending systemd reloads also fail
+before RKE2 mutation. Raw configuration remains
 inside the protected inspection action; only sanitized state and reason codes
 are exposed. No helper is installed and no configuration or service is changed.
 
