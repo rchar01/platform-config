@@ -116,6 +116,20 @@ def setup_case(root, inventory, hostvars, case):
            "ports": [{"protocol": p, "port": 53} for p in ("UDP", "TCP")]}
     policies = [obj(r[ns], "rke2-gitlab-" + r["profile"], {"podSelector": {}, "policyTypes": ["Ingress", "Egress"], "egress": [dns]})
                 for r in instances for ns in ("manager_namespace", "job_namespace")]
+    if case == "apps-job-egress":
+        labels = {"app.kubernetes.io/name": "example-gateway"}
+        inventory["all"]["vars"]["rke2_gitlab_deployment_runner_apps_job_ip_egress"] = [
+            {"address": "192.0.2.42", "ports": [8082]}]
+        inventory["all"]["vars"]["rke2_gitlab_deployment_runner_apps_job_pod_egress"] = [
+            {"namespace": "example-apps", "pod_labels": labels, "port": 8443}]
+        apps_job, = [p for p in policies if p["metadata"]["namespace"] == "apps-job"]
+        apps_job["spec"]["egress"].append({
+            "to": [{"ipBlock": {"cidr": "192.0.2.42/32"}}],
+            "ports": [{"protocol": "TCP", "port": 8082}]})
+        apps_job["spec"]["egress"].append({
+            "to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "example-apps"}},
+                    "podSelector": {"matchLabels": labels}}],
+            "ports": [{"protocol": "TCP", "port": 8443}]})
     policies += [obj("bastion-system", "bastion-token-issuer", issuer_spec),
                  obj("bastion-system", "bastion-csr-approver", {"policyTypes": ["Ingress"], "podSelector": {}}),
                  obj("bastion-system", "bastion-token-issuer-api-endpoints", {
@@ -158,7 +172,7 @@ class ActionModule(owner.ActionModule):
     return directory / "hosts.yml"
 
 
-@pytest.mark.parametrize("case", ["matches", "drift-and-unknown", "changed-chart-input"])
+@pytest.mark.parametrize("case", ["matches", "apps-job-egress", "drift-and-unknown", "changed-chart-input"])
 def test_fixed_route(shipped, case):
     run, _ = shipped
     result, events = run(via_launcher=True, route=ROUTE, inventory_setup=lambda *args: setup_case(*args, case))

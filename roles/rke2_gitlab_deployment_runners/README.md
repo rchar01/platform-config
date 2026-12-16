@@ -96,7 +96,9 @@ All common settings below use the prefix **`rke2_gitlab_deployment_runner_`**:
 | `platform_policy` | `{rules: [], checks: []}`; private resource PolicyRules and effective-authorization assertions for the fixed platform job identity |
 | `apps_policy` | `{objects: [], checks: []}`; optional private RBAC objects and assertions for the fixed Apps job identity |
 | `apps_default_secret_create` | `false`; permit an explicit create-only Secret rule in `default` alongside named reads |
-| `egress` | Empty and required: list of exact `{address: IPv4literal, ports: [TCP integers]}` mappings |
+| `egress` | Required for all four namespaces: nonempty list of `{address: IPv4literal, ports: [TCP integers]}` mappings |
+| `apps_job_ip_egress` | `[]`; additional [IPv4 destinations for Apps jobs](#apps-job-egress) using the `egress` format |
+| `apps_job_pod_egress` | `[]`; optional [Pod destinations for Apps jobs](#apps-job-egress) |
 
 The four manager/job namespaces and both acceptance names must all be distinct,
 valid namespace names, excluding `default`, `gitlab-runner` and every `kube-*`
@@ -254,6 +256,36 @@ The default grants do not permit NetworkPolicy mutation. A custom platform polic
 can permit it, including in executor namespaces; the manager can also exercise
 its job identity. NetworkPolicy ownership and container admission do not bound
 the effective authority of a trusted bootstrap job.
+
+### Apps Job Egress
+
+Use either list or both to extend only the Apps job namespace's existing
+NetworkPolicy. For an external endpoint, specify one IPv4 address without a
+CIDR suffix and a nonempty list of distinct TCP ports (`1`–`65535`). For an
+in-cluster Service, use its Pod selector and numeric backend port. This
+example assumes a Service mapping port `443` to port `8443`:
+
+```yaml
+rke2_gitlab_deployment_runner_apps_job_ip_egress:
+  - address: 192.0.2.42
+    ports: [8082]
+rke2_gitlab_deployment_runner_apps_job_pod_egress:
+  - namespace: example-workloads
+    pod_labels:
+      app.kubernetes.io/name: example-gateway
+      app.kubernetes.io/component: proxy
+    port: 8443
+```
+
+Every Apps job Pod can reach the specified IP ports and the selected port on
+Pods matching **all** labels in the named namespace. These rules also permit
+direct Pod connections and do not restrict HTTP paths or distinguish projects.
+
+Each Pod entry must be distinct and contain exactly `namespace`, `pod_labels`
+(nonempty string labels) and `port` (integer `1`–`65535`). The namespace must
+be Active and outside `default`, `kube-*`, `gitlab-runner`, the executor and
+acceptance namespaces. Remove an entry and reconcile to withdraw it. Verify
+the Service mapping and connectivity from an actual Apps job after rollout.
 
 ### Private Apps Policy
 

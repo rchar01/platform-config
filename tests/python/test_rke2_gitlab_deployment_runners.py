@@ -397,14 +397,18 @@ def test_invalid_inputs_fail_before_api_or_credentials(harness, command_runner):
         {PREFIX + 'acceptance_namespace': 'apps-jobs'},
         {PREFIX + 'job_image': 'https://registry.example.test/tools@sha256:' + 'a' * 64},
         {PREFIX + 'egress': []},
-        {PREFIX + 'egress': [{'address': '192.0.2.0/24', 'ports': [443]}]},
-        {PREFIX + 'egress': [{'address': '256.0.2.1', 'ports': [443]}]},
-        {PREFIX + 'egress': [{'address': '192.0.2.1', 'ports': [True]}]},
-        {PREFIX + 'egress': [{'address': '192.0.2.1', 'ports': [65536]}]},
-        {PREFIX + 'egress': [{'address': '192.0.2.1', 'ports': [443], 'cidr': '0.0.0.0/0'}]},
+        {PREFIX + 'egress': [], PREFIX + 'apps_job_ip_egress': config[PREFIX + 'egress']},
         {PREFIX + 'clone_url': 'https://user:password@gitlab.example.test'},
         {PREFIX + 'chart_repo_ca_src': '/synthetic/not-read.pem'},
     ]
+    for field in ('egress', 'apps_job_ip_egress'):
+        cases += [{PREFIX + field: value} for value in (
+            None, {}, [{'address': '192.0.2.0/24', 'ports': [443]}],
+            [{'address': '256.0.2.1', 'ports': [443]}],
+            [{'address': '192.0.2.1', 'ports': [443], 'cidr': '0.0.0.0/0'}],
+        )]
+        cases += [{PREFIX + field: [{'address': '192.0.2.1', 'ports': ports}]}
+                  for ports in ([], [True], [0], [65536], [443, 443])]
     cases += [{PREFIX + 'pull_policy': value}
               for value in ('never', 'Always', 'always ', '', True, ['always'], {}, None)]
     cases += [{PREFIX + 'dns_ndots': value}

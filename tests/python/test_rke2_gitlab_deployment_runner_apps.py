@@ -9,6 +9,10 @@ from test_rke2_gitlab_deployment_runners import PREFIX, ROLE, harness  # noqa: F
 
 
 POLICY = PREFIX + 'apps_policy'
+IP_EGRESS = PREFIX + 'apps_job_ip_egress'
+POD_EGRESS = PREFIX + 'apps_job_pod_egress'
+PEER = {'namespace': 'example-workloads', 'port': 8080,
+        'pod_labels': {'app.kubernetes.io/name': 'gateway', 'tier': 'frontend'}}
 LABELS = {'app.kubernetes.io/managed-by': 'example-private-policy',
           'app.kubernetes.io/part-of': 'apps-deployment'}
 SUBJECT = {'kind': 'ServiceAccount', 'name': 'rke2-gitlab-apps-job', 'namespace': 'apps-jobs'}
@@ -54,6 +58,41 @@ def seed_namespaces(fixture):
                                  'status': {'phase': 'Active'}} for name in ('example-workloads', 'default')}
     (fixture / 'state.json').write_text(json.dumps(state))
     return state
+
+
+def test_apps_job_egress_is_scoped_and_reversible(harness):
+    _, fixture, config, run = harness
+    selected = config | {IP_EGRESS: [{'address': '192.0.2.42', 'ports': [8082]}], POD_EGRESS: [PEER]}
+    rejected = run(settings=selected, check=True).assert_failure()
+    assert 'Require active application namespaces' in rejected.stdout
+    assert not (fixture / 'state.json').exists()
+
+    def policies():
+        state = json.loads((fixture / 'state.json').read_text())
+        return {obj['metadata']['namespace']: obj['spec'] for obj in state.values() if obj['kind'] == 'NetworkPolicy'}
+
+    seed_namespaces(fixture)
+    run(settings=selected).assert_success()
+    granted = policies()
+    assert set(granted) == {'apps-jobs', 'apps-managers', 'platform-jobs', 'platform-managers'}
+    # These selectors must be on the same peer (AND), not separate peers (OR).
+    assert granted['apps-jobs']['egress'].pop() == {
+        'to': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'example-workloads'}},
+                'podSelector': {'matchLabels': PEER['pod_labels']}}],
+        'ports': [{'protocol': 'TCP', 'port': 8080}],
+    }
+    assert granted['apps-jobs']['egress'].pop() == {
+        'to': [{'ipBlock': {'cidr': '192.0.2.42/32'}}],
+        'ports': [{'protocol': 'TCP', 'port': 8082}],
+    }
+    assert len(granted['apps-jobs']['egress']) == 2  # DNS and the shared /32
+    assert all(spec == granted['apps-jobs'] for spec in granted.values())
+    assert 'changed=0' in run(settings=selected, smoke=True, check=True).assert_success().stdout
+
+    # Withdrawing both grants should reconcile only the Apps job policy.
+    assert 'changed=1' in run(settings=config | {IP_EGRESS: [], POD_EGRESS: []}).assert_success().stdout
+    assert policies() == granted
+    assert 'changed=0' in run(check=True).assert_success().stdout
 
 
 @pytest.mark.parametrize('create_default', [False, True])
@@ -153,7 +192,9 @@ def test_apps_policy_rejects_invalid_scope_and_identity_before_io(harness, comma
     for patch in ({'kind': 'Secret', 'data': {'password': 'synthetic-sensitive-marker'}},
                   {'apiVersion': 'v1'}, {'metadata': {'name': 'bad'}}, {'extra': 'invalid'}):
         changed(0, patch, object_schema)
-    for namespace in ('kube-system', 'apps-jobs', 'platform-managers', 'apps-acceptance'):
+    protected_namespaces = ('kube-system', 'gitlab-runner', 'apps-managers', 'apps-jobs',
+                            'platform-managers', 'platform-jobs', 'apps-acceptance', 'platform-canary')
+    for namespace in protected_namespaces:
         changed(0, {'metadata': selected['objects'][0]['metadata'] | {'namespace': namespace}}, object_schema)
     changed(0, {'metadata': selected['objects'][0]['metadata'] | {'annotations': {}}}, object_schema)
     changed(0, {'metadata': selected['objects'][0]['metadata'] | {'labels': LABELS | {'extra': 'bad'}}}, object_schema)
@@ -177,11 +218,25 @@ def test_apps_policy_rejects_invalid_scope_and_identity_before_io(harness, comma
     cases.append((selected | {'checks': selected['checks'] + [selected['checks'][0]]}, 'Require unambiguous deployment policy assertions'))
     cases.append((selected | {'checks': [selected['checks'][0] | {'identity_namespace': 'other'}]}, 'Validate deployment authorization check schema'))
 
+    settings = [({'apps_policy': candidate}, task) for candidate, task in cases]
+    settings += [({'acceptance_namespace': value}, 'Validate distinct Runner namespaces')
+                 for value in (None, 'default', 'bad.name', 'apps-jobs')]
+    settings += [({'apps_job_pod_egress': value}, 'Validate Apps job Pod egress list')
+                 for value in (None, {}, [PEER, PEER])]
+    invalid_peers = [[None], [PEER | {'protocol': 'UDP'}]]
+    invalid_peers += [[PEER | {'namespace': value}] for value in (
+        '', '*', 'bad.name', 'a' * 64, 'default', *protected_namespaces)]
+    invalid_peers += [[PEER | {'port': value}] for value in (True, '8080', 0, 65536)]
+    invalid_peers += [[PEER | {'pod_labels': value}] for value in (
+        {}, [], {'app': ''}, {'app': True}, {'app': '*'}, {'app': 'a' * 64}, {'a..b/name': 'gateway'},
+        {'bad/key/name': 'gateway'}, {'app': 'gateway\n'}, {'matchExpressions': []})]
+    settings += [({'apps_job_pod_egress': value}, 'Validate Apps job Pod egress destination') for value in invalid_peers]
+
     tasks = []
-    for index, (candidate, failed_task) in enumerate(cases):
+    for index, (patch, failed_task) in enumerate(settings):
         tasks.append({'name': f'Reject Apps policy case {index}', 'block': [
             {'ansible.builtin.include_tasks': str(role / 'tasks/validate_apps_policy.yml'),
-             'vars': {'_dr': dr | {'apps_policy': candidate}, '_dr_instances': config[ROLE]}},
+             'vars': {'_dr': dr | patch, '_dr_instances': config[ROLE]}},
             {'ansible.builtin.fail': {'msg': 'Unexpected Apps policy acceptance'}},
         ], 'rescue': [{'ansible.builtin.assert': {'that': 'ansible_failed_task.name == ' + json.dumps(failed_task)}}]})
     playbook = root / 'apps-policy-validation.yml'

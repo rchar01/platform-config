@@ -24,6 +24,7 @@ kind: Namespace
     pod-security.kubernetes.io/warn-version: v1.35
 {% endfor %}
 {% for ns, sa in [(runner.manager_namespace, release), (runner.job_namespace, release ~ '-job')] %}
+{% set apps_job = runner.profile == 'apps' and ns == runner.job_namespace %}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -48,7 +49,7 @@ spec:
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
-{% for target in _dr.egress %}
+{% for target in _dr.egress + (_dr.apps_job_ip_egress if apps_job else []) %}
     - to:
         - ipBlock:
             cidr: {{ (target.address ~ '/32') | to_json }}
@@ -57,6 +58,18 @@ spec:
         - {protocol: TCP, port: {{ port }}}
 {% endfor %}
 {% endfor %}
+{% if apps_job %}
+{% for target in _dr.apps_job_pod_egress %}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ target.namespace | to_json }}
+          podSelector:
+            matchLabels: {{ target.pod_labels | to_json }}
+      ports:
+        - {protocol: TCP, port: {{ target.port | to_json }}}
+{% endfor %}
+{% endif %}
 {% endfor %}
 ---
 apiVersion: admissionregistration.k8s.io/v1

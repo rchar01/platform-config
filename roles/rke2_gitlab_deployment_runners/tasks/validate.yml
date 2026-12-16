@@ -36,22 +36,15 @@
   loop_control:
     label: "{{ item.profile | default('invalid') }}"
 
-- name: Validate namespace separation and unique profiles
-  vars:
-    _dr_namespaces: >-
-      {{ (_dr_instances | map(attribute='manager_namespace') | list)
-         + (_dr_instances | map(attribute='job_namespace') | list)
-         + [_dr.acceptance_namespace, _dr.platform_acceptance_namespace] }}
+- name: Validate unique deployment Runner profiles
   ansible.builtin.assert:
     that:
       - _dr_instances | map(attribute='profile') | sort == ['apps', 'platform']
       - _dr_instances | map(attribute='name') | unique | length == 2
       - _dr_instances | map(attribute='token_src') | unique | length == 2
-      - _dr_namespaces | unique | length == 6
-      - item is string and item is match('^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
-      - not item.startswith('kube-')
-      - item not in ['default', 'gitlab-runner']
-  loop: "{{ _dr_namespaces }}"
+
+- name: Validate Runner namespace separation and optional Apps policy
+  ansible.builtin.import_tasks: validate_apps_policy.yml
 
 - name: Validate HTTPS origins and chart repository
   ansible.builtin.assert:
@@ -99,9 +92,6 @@
 - name: Validate platform deployment policy
   ansible.builtin.import_tasks: validate_policy.yml
 
-- name: Validate optional Apps deployment policy
-  ansible.builtin.import_tasks: validate_apps_policy.yml
-
 - name: Validate pinned chart images and required egress
   ansible.builtin.assert:
     that:
@@ -114,6 +104,7 @@
       - _dr.platform_additional_job_images | type_debug == 'list'
       - _dr.egress | type_debug == 'list'
       - _dr.egress | length > 0
+      - _dr.apps_job_ip_egress | type_debug == 'list'
     fail_msg: Require chart 0.88.3, pinned Runner 18.11.3 images, a reviewed digest tool image with kubectl/sh/git, and explicit IPv4 TCP egress.
 
 - name: Validate additional job image references
@@ -145,4 +136,4 @@
       - item.ports | unique | length == item.ports | length
       - item.ports | select('integer') | list == item.ports
       - item.ports | min >= 1 and item.ports | max <= 65535
-  loop: "{{ _dr.egress }}"
+  loop: "{{ _dr.egress + _dr.apps_job_ip_egress }}"

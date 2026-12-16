@@ -598,6 +598,14 @@
   smoke must retain exact configuration drift checks. Lookup order is not proof
   of DNS connectivity or helper checkout; qualify fresh jobs after rollout.
 
+- `rke2_gitlab_deployment_runner_apps_job_ip_egress` and
+  `rke2_gitlab_deployment_runner_apps_job_pod_egress` default to `[]`. Extend
+  only the Apps job NetworkPolicy. Reuse shared egress validation for exact
+  IPv4 `/32` destinations and TCP ports. Keep namespace and nonempty Pod
+  selectors on the same peer with one TCP port. Validate before target access,
+  require Active Pod destination namespaces before writes, and keep the Calico
+  policy check aligned with the Runner template.
+
 - `rke2_gitlab_deployment_runner_apps_additional_job_images` and
   `rke2_gitlab_deployment_runner_platform_additional_job_images` default to `[]`.
   Permit exact additional build-image digests only on the selected profile; keep

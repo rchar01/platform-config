@@ -1,17 +1,56 @@
 ---
-- name: Validate declared Apps policy objects and bound job identity
+- name: Validate Runner namespace boundaries and Apps policy
   vars:
     _dr_apps_label: '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
     _dr_apps_name: '[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?'
     _dr_apps_instance: "{{ _dr_instances | selectattr('profile', 'equalto', 'apps') | first }}"
-    _dr_apps_protected_namespaces: >-
+    _dr_runner_namespaces: >-
       {{ (_dr_instances | map(attribute='manager_namespace') | list)
          + (_dr_instances | map(attribute='job_namespace') | list)
-         + [_dr.acceptance_namespace, _dr.platform_acceptance_namespace, 'gitlab-runner'] }}
+         + [_dr.acceptance_namespace, _dr.platform_acceptance_namespace] }}
+    _dr_apps_protected_namespaces: "{{ _dr_runner_namespaces | union(['gitlab-runner']) }}"
   # A malformed input could accidentally include a Secret. Reject it without
   # exposing the submitted object in an assertion/loop result.
   no_log: true
   block:
+    - name: Validate distinct Runner namespaces
+      ansible.builtin.assert:
+        that:
+          - _dr_runner_namespaces | unique | length == 6
+          - _dr_runner_namespaces | reject('string') | list | length == 0
+          - _dr_runner_namespaces | reject('match', '^' ~ _dr_apps_label ~ '\Z') | list | length == 0
+          - _dr_runner_namespaces | select('match', '^kube-') | list | length == 0
+          - _dr_runner_namespaces | intersect(['default', 'gitlab-runner']) | length == 0
+
+    - name: Validate Apps job Pod egress list
+      ansible.builtin.assert:
+        that:
+          - _dr.apps_job_pod_egress | type_debug == 'list'
+          - >-
+            _dr.apps_job_pod_egress | map('to_json', sort_keys=true) | unique(case_sensitive=true) | length
+            == _dr.apps_job_pod_egress | length
+        fail_msg: Apps job Pod egress requires a list of distinct destinations.
+
+    - name: Validate Apps job Pod egress destination
+      vars:
+        _dr_label_name: '[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?'
+        _dr_label_key: '^(?:(?=[^/]{1,253}/){{ _dr_apps_label }}(?:\.{{ _dr_apps_label }})*/)?{{ _dr_label_name }}\Z'
+      ansible.builtin.assert:
+        that:
+          - item is mapping
+          - item.keys() | sort == ['namespace', 'pod_labels', 'port']
+          - item.namespace is string and item.namespace is match('^' ~ _dr_apps_label ~ '\Z')
+          - not item.namespace.startswith('kube-') and item.namespace != 'default'
+          - item.namespace not in _dr_apps_protected_namespaces
+          - item.pod_labels is mapping and item.pod_labels | length > 0
+          - item.pod_labels.keys() | reject('string') | list | length == 0
+          - item.pod_labels.keys() | reject('match', _dr_label_key) | list | length == 0
+          - item.pod_labels.values() | reject('string') | list | length == 0
+          - item.pod_labels.values() | reject('match', '^' ~ _dr_label_name ~ '\Z') | list | length == 0
+          - item.port is integer and 1 <= item.port <= 65535
+        fail_msg: Each Apps job destination requires an application namespace, nonempty Pod labels and one TCP port.
+      loop: "{{ _dr.apps_job_pod_egress }}"
+
     - name: Validate Apps policy schema
       ansible.builtin.assert:
         that:

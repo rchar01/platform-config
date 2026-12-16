@@ -2,7 +2,9 @@
 - name: Inspect pre-existing application policy namespaces without claiming ownership
   ansible.builtin.command:
     argv: "{{ _dr_kubectl + ['get', 'namespace', item, '--ignore-not-found', '-o=jsonpath={.status.phase}'] }}"
-  loop: "{{ _dr.apps_policy.objects | selectattr('metadata.namespace', 'defined') | map(attribute='metadata.namespace') | unique | list }}"
+  loop: >-
+    {{ ((_dr.apps_policy.objects | selectattr('metadata.namespace', 'defined') | map(attribute='metadata.namespace') | list)
+        + (_dr.apps_job_pod_egress | map(attribute='namespace') | list)) | unique | list }}
   register: _dr_apps_namespaces
   changed_when: false
   check_mode: false
@@ -10,5 +12,5 @@
 - name: Require active application namespaces before any Runner write
   ansible.builtin.assert:
     that: item.stdout == 'Active'
-    fail_msg: Provision the declared application namespaces before converging Apps permissions.
+    fail_msg: Provision the declared application namespaces before converging Apps permissions or Pod egress.
   loop: "{{ _dr_apps_namespaces.results }}"

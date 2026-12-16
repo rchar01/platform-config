@@ -26,3 +26,5 @@ rke2_gitlab_deployment_runner_apps_policy:
   checks: []
 rke2_gitlab_deployment_runner_apps_default_secret_create: false
 rke2_gitlab_deployment_runner_egress: []
+rke2_gitlab_deployment_runner_apps_job_ip_egress: []
+rke2_gitlab_deployment_runner_apps_job_pod_egress: []

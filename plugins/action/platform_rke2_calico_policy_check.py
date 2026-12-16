@@ -50,7 +50,8 @@ def runner_policies(leader):
     defaults = preflight.core.documents((RUNNERS / "defaults/main.yml").read_text())[0]
     prefix = "rke2_gitlab_deployment_runner_"
     # Render the owner's template without resolving credentials or unrelated source lookups.
-    fields = ("acceptance_namespace", "platform_acceptance_namespace", "egress", "job_image", "helper_image",
+    fields = ("acceptance_namespace", "platform_acceptance_namespace", "egress",
+              "apps_job_ip_egress", "apps_job_pod_egress", "job_image", "helper_image",
               "platform_policy", "apps_policy", "apps_additional_job_images", "platform_additional_job_images")
     dr = {key: leader.get(prefix + key, defaults[prefix + key]) for key in fields}
     instances = [{key: row[key] for key in ("profile", "manager_namespace", "job_namespace")}
