@@ -396,6 +396,16 @@
   literal address is the only admissible denial. Keep the Calico preflight
   read-only. See [Workload Network Smoke](docs/rke2-operations.md#workload-network-smoke).
 
+- `rke2-worker-diagnostic-tools-plan/apply` are isolated GitLab routes for all
+  Rocky agents. Require worker-only SSH maps, coherent inventory intent, exact
+  reviewed sources before and after plugin configuration and sack loading, and
+  all-worker previews before any transaction. Only `tcpdump` and `traceroute`
+  are selectable. Preserve preexisting tools, baseline packages and dependencies.
+  Remove only exact receipt-bound installations; retain pending or drifted state
+  for review. Require per-worker final assertions, real zero-change replay and
+  post-check. No service actions or ordinary convergence inclusion. See
+  [Worker Diagnostic Tools](docs/rke2-operations.md#worker-diagnostic-tools).
+
 - Shared `rke2.yml` checks run server then worker plays with within-play host
   parallelism bounded by Ansible forks; keep linear strategy and fatal errors.
   Apply keeps control-plane nodes serial and workers at inventory-owned

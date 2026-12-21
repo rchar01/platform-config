@@ -26,6 +26,8 @@ activation routes additionally require an absolute `--plan` path.
 | `rke2-deployment-runners-apply` | Manual CI: repeat the runner plan, apply only the deployment Runner role, run its smoke, then require a zero-change check-mode post-check. |
 | `rke2-deployment-runners-smoke` | Validate/snapshot transport-only controller JSON, resolve coherent full-cluster inventory, ping all cluster hosts, then run only the deployment-runner smoke against all servers. No apply or arbitrary selector. |
 | `rke2-network-smoke` | Manual GitLab job: validate the cluster inventory, ping its first server, then run [disposable workload and policy checks](#workload-network-smoke) from its local API. |
+| `rke2-worker-diagnostic-tools-plan` | Validate the cluster and worker-only SSH maps, ping all workers and preview [diagnostic package changes](#worker-diagnostic-tools). |
+| `rke2-worker-diagnostic-tools-apply` | Manual GitLab job: repeat the plan, apply on workers, repeat the real apply with zero changes, then require a zero-change check. |
 | `openbao-status` | Inventory validation, `ansible.builtin.ping` for `openbao`, then the strict read-only OpenBao status playbook. |
 | `openbao-restart-plan` | Inventory validation, exact OpenBao cluster ping, strict status, then the active OpenBao playbook in check mode with diff. Predicted changes fail the plan. |
 | `openbao-converge-plan` | Inventory validation, exact OpenBao cluster ping, strict status, then the active OpenBao playbook in check mode with diff. Reviewed same-version configuration changes are valid plan output. |
@@ -222,6 +224,75 @@ Review the [RKE2 artifact and egress matrix](rke2-egress.md) before installation
 It records the exact qualified package, chart, and release-bundle inputs, where
 each fetch originates, and which dynamic upstream services require internal
 mirroring for a finite firewall policy.
+
+## Worker Diagnostic Tools
+
+Use the isolated `rke2-worker-diagnostic-tools` GitLab operation to temporarily
+install `tcpdump` or `traceroute` on **all** RKE2 workers. The playbook manages
+packages and ownership records. It never runs the tools, grants operators
+capture access, calls the Kubernetes API or restarts RKE2. Normal RPM scriptlets
+still run. Ordinary bootstrap, convergence and `site.yml` ignore this input.
+
+1. In private `group_vars/rke2_agents.yml`, request the tools you need:
+
+   ```yaml
+   rke2_worker_diagnostic_packages:
+     tcpdump: present
+   ```
+
+2. Select the operation on the reviewed private revision. Check every worker's
+   `install`, `remove`, `preserved` and `packages` entries in the plan log.
+   `packages` includes the versions of newly required dependencies. Review
+   the complete set before approving the manual apply.
+3. When diagnostics finish, change `tcpdump` to `absent` on a new reviewed
+   revision. Run the same plan and manual apply again. Check the per-worker
+   results, including any `preserved` entries. There is no expiry timer.
+
+| Inventory intent | Result on each worker |
+| --- | --- |
+| Omitted tool or empty map (default) | Leave it alone, including any ownership record. |
+| `present` | Install if missing. Preserve existing installations without upgrading them or taking ownership. |
+| `absent` | Remove only an installation still matching this operation's receipt. Preserve an unowned copy even if it is installed. |
+
+Use one identical map across the workers. The operation rejects other package
+names or states, overlap with `platform_base_packages`, ambiguous baseline
+specifications, and workers without the `rke2-agent` RPM or with `rke2-server`
+installed. It requires disjoint nonempty server and agent groups whose union
+matches `rke2_cluster`, Rocky membership for all agents, and exact worker-only
+SSH identity maps. Both connectivity and play execution target `rke2_agents`.
+
+### Package and Recovery Checks
+
+Workers need Rocky 10, Python bindings for DNF 4 and RPM, native DNF history,
+plugins, and a reviewed [repository policy](../roles/rocky_repository_policy/README.md)
+with HTTPS origins, local GPG key references and package signature checks.
+Provision trusted keys in advance. The operation validates the effective release
+and enabled sources before solving and rechecks them with plugins and metadata
+loaded. Plans use temporary policy files and private DNF cache, log and
+persistence directories; no RPM transaction or ownership write occurs in check
+mode. A solver result does not verify RPM downloads, signatures or scriptlets.
+
+Apply repeats the check and previews every worker before starting transactions.
+Each worker resolves again and requires the same projection as its local preview.
+The earlier GitLab plan is advisory: repository contents may change between jobs.
+DNF runs with weak dependency installation and automatic dependency removal
+disabled. The helper rejects replacements, unrelated erasures and unreviewed
+sources. It checks downloaded payloads and signatures, completed DNF history
+items and fresh RPM database identities. Newly installed dependencies remain
+after cleanup. Each play phase needs a successful final assertion on every
+worker. The second real apply and final check must both report zero changes.
+
+Keep package managers, backups/restores and other lifecycle operations idle
+during these jobs. Workers can complete independently; there is no cluster
+rollback. The root-only directory
+`/var/lib/platform-config/rke2-worker-diagnostic-tools` holds one `0600`
+receipt per managed tool. It records the installed RPM version, architecture,
+installation transaction and time, and database instance. Unexpected files,
+unsafe metadata, mismatched identities or a retained `pending` marker stop
+further package management. After a failure, first rule out an active writer,
+then compare each host's protected records, DNF history and current RPM
+identities. Preserve the evidence for reviewed recovery. Never assume a
+failed job made no changes or delete a marker simply to retry.
 
 ## Workload Network Smoke
 
