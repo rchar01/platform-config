@@ -1,0 +1,83 @@
+---
+- name: Manage temporary diagnostic RPMs on RKE2 workers
+  hosts: rke2_agents
+  gather_facts: false
+  become: true
+  strategy: linear
+  any_errors_fatal: true
+  vars:
+    worker_tools_desired: "{{ rke2_worker_diagnostic_packages | default({}) }}"
+    worker_tools_program: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rke2/files/worker_diagnostic_tools.py') }}"
+    worker_tools_request:
+      desired: "{{ worker_tools_desired }}"
+      baseline: "{{ platform_base_packages | default([]) }}"
+      releasever: "{{ rocky_repository_policy_releasever }}"
+      policy: "{{ rocky_repository_policy }}"
+      policy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rocky_repository_policy/files/platform-rocky-repository-policy', rstrip=false) }}"
+  tasks:
+    - name: Require the dedicated GitLab route and every Rocky worker
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.env', 'CI') == 'true'
+          - lookup('ansible.builtin.env', 'GITLAB_CI') == 'true'
+          - ansible_check_mode or lookup('ansible.builtin.env', 'CI_JOB_MANUAL') == 'true'
+          - ansible_limit | default('') == 'rke2_agents'
+          - ansible_play_hosts_all | sort == groups['rke2_agents'] | sort
+          - groups.get('rke2_servers', []) | length > 0
+          - groups['rke2_servers'] | intersect(groups['rke2_agents']) | length == 0
+          - groups['rke2_cluster'] | sort == (groups['rke2_servers'] + groups['rke2_agents']) | sort
+          - inventory_hostname in groups.get('rocky', [])
+          - rke2_node_role | default('agent') == 'agent'
+          - worker_tools_desired is mapping
+          - worker_tools_desired.keys() | difference(['tcpdump', 'traceroute']) | length == 0
+          - worker_tools_desired.values() | difference(['present', 'absent']) | length == 0
+          - worker_tools_desired == hostvars[groups['rke2_agents'][0]].rke2_worker_diagnostic_packages | default({})
+        quiet: true
+      no_log: true
+
+    - name: Admit and manage the explicitly selected tools
+      when: worker_tools_desired | length > 0
+      block:
+        - name: Require reviewed HTTPS repository policy on every worker
+          ansible.builtin.assert:
+            that:
+              - rocky_repository_policy_enabled | default(false) is true
+              - rocky_repository_policy_allow_http | default(false) is false
+              - rocky_repository_policy_releasever | default('') is match('^10([.][0-9]{1,3})?$')
+
+        - name: Validate Rocky repository sources before resolving packages
+          ansible.builtin.include_role:
+            name: rocky_repository_policy
+
+        - name: Resolve changes and check RPM ownership on every worker before any transaction
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -I, -c, "{{ worker_tools_program }}", plan]
+            stdin: "{{ worker_tools_request | to_json }}"
+          check_mode: false
+          register: worker_tools_preview
+          changed_when: ansible_check_mode and (worker_tools_preview.stdout | from_json).changed
+          no_log: true
+
+        - name: Show diagnostic package decisions and required dependency additions
+          ansible.builtin.debug:
+            msg: "{{ worker_tools_preview.stdout | from_json }}"
+
+        - name: Recheck and execute only the admitted diagnostic transaction
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -I, -c, "{{ worker_tools_program }}", apply]
+            stdin: "{{ worker_tools_request | combine({'expected': worker_tools_preview.stdout | from_json}) | to_json }}"
+          when: not ansible_check_mode
+          register: worker_tools_action
+          changed_when: (worker_tools_action.stdout | from_json).changed
+          no_log: true
+
+    - name: Verify the worker diagnostic package result
+      ansible.builtin.assert:
+        that:
+          - >-
+            worker_tools_desired | length == 0 or
+            ((worker_tools_preview.stdout | from_json).desired == worker_tools_desired and
+             (worker_tools_preview.stdout | from_json).changed is boolean and
+             (ansible_check_mode or
+              (worker_tools_action.stdout | from_json) == (worker_tools_preview.stdout | from_json)))
+        quiet: true

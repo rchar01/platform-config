@@ -112,6 +112,8 @@ and other secrets belong outside Git.
   image, and chart sources; dynamic fetch boundaries; and mirror requirements.
 - [RKE2 Host Aliases](rke2-host-aliases.md): Whole-cluster aliases-only preparation,
   all-node guards, zero-change post-check, and node NSS verification.
+- [Worker Diagnostic Tools](rke2-operations.md#worker-diagnostic-tools): Install
+  and remove temporary worker RPMs through a separate GitLab operation.
 - [Calico-to-Cilium Preflight](rke2-cilium-migration.md): Read-only GitLab
   inspection of the complete Calico predecessor before migration design.
 - [RKE2 Cilium Migration Status](rke2-cilium-migration-status.md): Independent

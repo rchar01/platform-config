@@ -2,6 +2,10 @@
 
 See the [repository workflow](../../README.md) for inventory and deployment.
 
+For temporary `tcpdump` or `traceroute` installations, use the separate
+[worker diagnostic tools operation](../../docs/rke2-operations.md#worker-diagnostic-tools).
+Only that operation reads `rke2_worker_diagnostic_packages`.
+
 ## Execution Batches
 
 The shared `playbooks/rke2.yml` runs check-mode server and worker plays one after

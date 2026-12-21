@@ -18,6 +18,7 @@ usage() {
     'CI-only RKE2 ingress removal: rke2-ingress-none-plan, rke2-ingress-none-apply, rke2-ingress-none-status, rke2-ingress-none-recover' \
     'CI-only read-only CNI checks: rke2-cilium-migration-preflight, rke2-calico-policy-check, rke2-cilium-migration-status' \
     'Manual GitLab workload traffic and policy check: rke2-network-smoke' \
+    'CI-only RKE2 worker diagnostic tools: rke2-worker-diagnostic-tools-plan, rke2-worker-diagnostic-tools-apply' \
     'CI-only RKE2 Calico MTU canary (--node and --plan required): rke2-calico-mtu-canary-plan, rke2-calico-mtu-canary-apply, rke2-calico-mtu-canary-rollback-plan, rke2-calico-mtu-canary-rollback' \
     'Fixed RKE2 kube-bench operations: rke2-kube-bench-prepare-plan, rke2-kube-bench-prepare, rke2-kube-bench-assess' \
     'CI-only initial OpenBao deployment: openbao-pki-prepare-plan, openbao-pki-prepare, openbao-pki-request-plan, openbao-pki-request, openbao-pki-install-plan, openbao-pki-install, openbao-pki-test-plan, openbao-pki-test, openbao-pki-activate-plan, openbao-pki-activate, openbao-bootstrap-start, openbao-bootstrap-complete-plan, openbao-bootstrap-complete' \
@@ -109,6 +110,7 @@ case "$operation" in
   monitoring-etcd-host-prepare-plan | monitoring-etcd-host-prepare) ;;
   monitoring-etcd-host-source-inspect) ;;
   rke2-kyverno-plan | rke2-kyverno-apply) ;;
+  rke2-worker-diagnostic-tools-plan | rke2-worker-diagnostic-tools-apply) ;;
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
   rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
@@ -298,6 +300,12 @@ ingress_none=false
 calico_mtu=false
 cni_read_check=false
 case "$operation" in
+  rke2-worker-diagnostic-tools-plan | rke2-worker-diagnostic-tools-apply)
+    [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "$operation requires the GitLab CI lane"
+    if [[ $operation == rke2-worker-diagnostic-tools-apply ]]; then
+      [[ ${CI_JOB_MANUAL:-} == true ]] || fail "Worker diagnostic tools apply requires a manual action"
+    fi
+    ;;
   rke2-network-smoke)
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true && ${CI_JOB_MANUAL:-} == true ]] ||
       fail "Network smoke requires a manual GitLab job"
@@ -388,11 +396,13 @@ if [[ $operation == storage-apply || $operation == openbao-storage-check || $ope
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
 fi
-if [[ $cni_read_check == true || $operation == rke2-network-smoke || $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-* || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-kyverno-* || $operation == rke2-deployment-runners-* ]]; then
+transport_snapshot=false
+if [[ $cni_read_check == true || $operation == rke2-network-smoke || $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-* || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-kyverno-* || $operation == rke2-deployment-runners-* || $operation == rke2-worker-diagnostic-tools-* ]]; then
   "$summary_tool" transport-controller-vars --input "$controller_vars" \
     --output "$summary_dir/controller-vars.json" --operation "$operation" ||
     fail "$operation controller-vars must be transport-only JSON"
   controller_vars="$summary_dir/controller-vars.json"
+  transport_snapshot=true
 fi
 
 case "$operation" in
@@ -456,7 +466,7 @@ extra_vars=(--extra-vars "@$controller_vars")
 summary_host_args=()
 if [[ $operation == storage-check || $operation == storage-apply || $operation == openbao-storage-check || $operation == openbao-storage-apply ]]; then
   summary_host_args=(--node "$node")
-elif [[ $cni_read_check == true || $operation == rke2-network-smoke || $calico_mtu == true || $ingress_none == true || $openbao_active == true || $openbao_initial == true || $openbao_preparation == true || $operation == monitoring-etcd-host-* || $operation == registry-* || $operation == rke2-host-aliases-plan || $operation == rke2-host-aliases-apply || $operation == rke2-kube-bench-* || $operation == rke2-kyverno-* || $operation == rke2-deployment-runners-* ]]; then
+elif [[ $transport_snapshot == true ]]; then
   summary_host_args=(--controller-vars "$controller_vars")
   if [[ $operation == openbao-pki-* || $calico_mtu == true ]]; then
     summary_host_args+=(--node "$node")
@@ -662,6 +672,22 @@ case "$operation" in
 esac
 
 case "$operation" in
+  rke2-worker-diagnostic-tools-plan | rke2-worker-diagnostic-tools-apply)
+    require_phase_evidence inventory
+    ping_group connectivity rke2_agents
+    require_phase_evidence connectivity
+    playbook=playbooks/rke2-worker-diagnostic-tools.yml
+    run_playbook worker-tools-check "$playbook" rke2_agents --check --diff
+    require_phase_evidence worker-tools-check
+    if [[ $operation == rke2-worker-diagnostic-tools-apply ]]; then
+      run_playbook worker-tools-apply "$playbook" rke2_agents
+      require_phase_evidence worker-tools-apply
+      run_playbook worker-tools-idempotence "$playbook" rke2_agents
+      require_phase_evidence worker-tools-idempotence
+      run_playbook worker-tools-post-check "$playbook" rke2_agents --check --diff
+      require_phase_evidence worker-tools-post-check
+    fi
+    ;;
   rke2-network-smoke)
     require_phase_evidence inventory
     ping_group connectivity 'rke2_servers[0]'

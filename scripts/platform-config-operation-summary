@@ -20,11 +20,17 @@ CILIUM_STATUS = "rke2-cilium-migration-status"
 CNI_READ_CHECKS = {CILIUM_PREFLIGHT, CALICO_POLICY_CHECK, CILIUM_STATUS}
 NETWORK_SMOKE = "rke2-network-smoke"
 NETWORK_SMOKE_TASK = "Run the traffic checks and verify owned namespace removal"
+WORKER_TOOLS = {"rke2-worker-diagnostic-tools-plan", "rke2-worker-diagnostic-tools-apply"}
 OPERATIONS = {
     CILIUM_PREFLIGHT: ("inventory", "connectivity", "cilium-migration-preflight"),
     CALICO_POLICY_CHECK: ("inventory", "connectivity", "calico-policy-check"),
     CILIUM_STATUS: ("inventory", "cilium-migration-status"),
     NETWORK_SMOKE: ("inventory", "connectivity", "network-smoke"),
+    "rke2-worker-diagnostic-tools-plan": ("inventory", "connectivity", "worker-tools-check"),
+    "rke2-worker-diagnostic-tools-apply": (
+        "inventory", "connectivity", "worker-tools-check", "worker-tools-apply",
+        "worker-tools-idempotence", "worker-tools-post-check",
+    ),
     "rke2-kyverno-plan": ("inventory", "connectivity", "kyverno-check"),
     "rke2-kyverno-apply": (
         "inventory", "connectivity", "kyverno-check", "kyverno-apply",
@@ -309,7 +315,7 @@ OPENBAO_ACTIVE_OPERATIONS = frozenset({
     "openbao-status", "openbao-haproxy-plan", "openbao-haproxy-activate",
     "openbao-keepalived-plan", "openbao-keepalived-activate", "openbao-smoke", "openbao-vip-smoke",
 })
-STRICT_SSH_OPERATIONS = CNI_READ_CHECKS | {NETWORK_SMOKE}
+STRICT_SSH_OPERATIONS = CNI_READ_CHECKS | {NETWORK_SMOKE} | WORKER_TOOLS
 TRANSPORT_OPERATIONS = ALIAS_OPERATIONS | KUBE_BENCH_OPERATIONS | KYVERNO_OPERATIONS | INGRESS_NONE_OPERATIONS | CALICO_MTU_OPERATIONS | REGISTRY_OPERATIONS | OPENBAO_PREPARATION_OPERATIONS | OPENBAO_INITIAL_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS | OPENBAO_HAPROXY_LOCAL_PREPARE_OPERATIONS | OPENBAO_KUBERNETES_OPERATIONS | MONITORING_HOST_OPERATIONS | DEPLOYMENT_RUNNER_OPERATIONS | STRICT_SSH_OPERATIONS
 EVIDENCE_GATED_OPERATIONS = TRANSPORT_OPERATIONS | {"storage-apply"} | OPENBAO_STORAGE_OPERATIONS
 PREFIX_GATED_OPERATIONS = EVIDENCE_GATED_OPERATIONS | {"rke2-converge-plan", "rke2-bootstrap", "rke2-deploy"}
@@ -318,6 +324,8 @@ UNCHANGED_PHASES = frozenset(
         "kyverno-idempotence",
         "kyverno-post-check",
         "kyverno-smoke",
+        "worker-tools-idempotence",
+        "worker-tools-post-check",
         "monitoring-etcd-host-inspect",
         "monitoring-etcd-host-source-inspect",
         "monitoring-etcd-host-qualify",
@@ -756,6 +764,46 @@ def openbao_probe_ca_host(inventory: dict[str, Any], path: Path) -> str:
     return probe
 
 
+def validate_worker_tools(inventory, servers, agents):
+    """Validate the entire cluster's destinations before narrowing the SSH scope."""
+    metadata = inventory.get("_meta")
+    hostvars = metadata.get("hostvars") if isinstance(metadata, dict) else None
+    if not agents or not agents <= group_hosts(inventory, "rocky") or not isinstance(hostvars, dict):
+        raise SummaryError
+    endpoints = set()
+    desired = None
+    for host in servers | agents:
+        values = hostvars.get(host)
+        role = "agent" if host in agents else "server"
+        if (not isinstance(values, dict) or values.get("rke2_node_role", role) != role
+                or "ansible_ssh_host" in values or "ansible_ssh_port" in values):
+            raise SummaryError
+        address = values.get("ansible_host", host)
+        port = values.get("ansible_port", 22)
+        if not isinstance(address, str) or "%" in address or type(port) is not int or not 1 <= port <= 65535:
+            raise SummaryError
+        try:
+            ip = ipaddress.ip_address(address)
+            address = str(getattr(ip, "ipv4_mapped", None) or ip)
+        except ValueError:
+            labels = address.split(".")
+            if (len(address) > 253 or not all(re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels)
+                    or all(re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]+", label) for label in labels)):
+                raise SummaryError
+            address = address.lower()
+        if (address, port) in endpoints:
+            raise SummaryError
+        endpoints.add((address, port))
+        if host in agents:
+            tools = values.get("rke2_worker_diagnostic_packages", {})
+            if (not isinstance(tools, dict) or tools.keys() - {"tcpdump", "traceroute"}
+                    or any(state not in ("present", "absent") for state in tools.values())
+                    or (desired is not None and tools != desired)):
+                raise SummaryError
+            desired = tools
+
+
 def command_hosts(args: argparse.Namespace) -> None:
     operation = safe_text(args.operation, 64)
     if operation not in OPERATIONS:
@@ -1050,6 +1098,9 @@ def command_hosts(args: argparse.Namespace) -> None:
             if getattr(args, "controller_vars", None) is None:
                 raise SummaryError
             values = transport_controller_vars(args.controller_vars, strict_ssh=operation in STRICT_SSH_OPERATIONS)
+            if operation in WORKER_TOOLS:
+                validate_worker_tools(inventory, servers, agents)
+                selected = agents
             if operation == NETWORK_SMOKE:
                 # The play and ping use Ansible's first server, not lexical order.
                 # Require a direct first member so the export identifies it unambiguously.
@@ -1177,6 +1228,8 @@ def parse_records(path: Path) -> tuple[str, tuple[str, ...], dict[str, str], lis
             allowed_roles = {"server", "agent"}
         if operation == NETWORK_SMOKE:
             allowed_roles = {"server"}
+        if operation in WORKER_TOOLS:
+            allowed_roles = {"agent"}
         if role not in allowed_roles or host in hosts:
             raise SummaryError
         hosts[host] = role
@@ -1238,6 +1291,7 @@ def command_render(args: argparse.Namespace) -> int:
     play_times: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     failover_results: dict[str, dict[str, Any]] = {}
     cilium_observed: set[str] = set()
+    tools_verified: set[tuple[str, str]] = set()
     recaps: dict[tuple[str, str], dict[str, int]] = {}
     tasks: dict[str, dict[str, set[str]]] = {
         outcome: defaultdict(set) for outcome in ("changed", "failed", "unreachable")
@@ -1273,6 +1327,13 @@ def command_render(args: argparse.Namespace) -> int:
                 phase_status[phase] = record["status"]
             else:
                 raise SummaryError
+        elif kind == "worker-tools-verified":
+            exact_keys(record, {"schema", "kind", "phase", "host"})
+            phase, host = safe_text(record["phase"], 64), safe_host(record["host"])
+            if (operation not in WORKER_TOOLS or phase not in phases[2:] or host not in hosts
+                    or (phase, host) in tools_verified or phase_status.get(phase, -1) is not None):
+                raise SummaryError
+            tools_verified.add((phase, host))
         elif kind == "cilium-observed":
             exact_keys(record, {"schema", "kind", "phase", "host"})
             host = safe_host(record["host"])
@@ -1397,6 +1458,10 @@ def command_render(args: argparse.Namespace) -> int:
                     if (
                         recap["failures"] > 0
                         or recap["unreachable"] > 0
+                        or (operation in WORKER_TOOLS and (
+                            recap["ok"] == 0 or (phase == "connectivity" and recap["changed"] > 0)
+                            or (phase != "connectivity" and (phase, host) not in tools_verified)
+                        ))
                         or (operation == NETWORK_SMOKE and (
                             recap["ok"] == 0 or recap["changed"] != int(phase == "network-smoke")
                             or (phase == "network-smoke" and host not in tasks["changed"].get(NETWORK_SMOKE_TASK, ()))

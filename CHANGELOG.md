@@ -9,6 +9,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added an isolated GitLab plan and manual apply for temporary `tcpdump` and
+  `traceroute` installations on RKE2 workers. Cleanup preserves preinstalled
+  tools and dependencies.
 - Added `rke2-cilium-migration-status` to observe each of three servers and three
   agents independently, including during partial SSH or local API outages.
 - Added CI-only deployment Runner plan/manual-apply routes reusing the existing
