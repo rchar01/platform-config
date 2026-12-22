@@ -266,11 +266,13 @@ SSH identity maps. Both connectivity and play execution target `rke2_agents`.
 Workers need Rocky 10, Python bindings for DNF 4 and RPM, native DNF history,
 plugins, and a reviewed [repository policy](../roles/rocky_repository_policy/README.md)
 with HTTPS origins, local GPG key references and package signature checks.
-Provision trusted keys in advance. The operation validates the effective release
-and enabled sources before solving and rechecks them with plugins and metadata
-loaded. Plans use temporary policy files and private DNF cache, log and
-persistence directories; no RPM transaction or ownership write occurs in check
-mode. A solver result does not verify RPM downloads, signatures or scriptlets.
+Provision trusted keys in advance. Each worker runs the shared repository
+validator in memory, even when its packages already match. Only workers with
+changes load fresh metadata and resolve dependencies. They recheck sources
+after plugin configuration and again after loading metadata. During a preview,
+DNF resolves dependencies using private cache, log and persistence directories.
+Check mode writes no RPMs or receipts. A successful plan leaves package
+downloads, signatures and scriptlets untested.
 
 If a preview or transaction fails, look for `[stage=…]` in the job log.
 The controller checks the command status before decoding a plan. It reports
@@ -291,8 +293,11 @@ Review source changes separately. The operation never substitutes a different
 release or archive when a repository is unavailable. Removal also loads fresh
 metadata when a receipt authorizes a transaction.
 
-Apply repeats the check and previews every worker before starting transactions.
-Each worker resolves again and requires the same projection as its local preview.
+Apply repeats the check and previews every worker. One worker may load metadata
+while another is still checking its sources. No transaction starts until every
+preview passes. Each worker then rechecks its RPM identities and receipts.
+Only workers with changes resolve dependencies again. The resulting package
+plan must match that worker's preview exactly.
 The earlier GitLab plan is advisory: repository contents may change between jobs.
 DNF runs with weak dependency installation and automatic dependency removal
 disabled. The helper rejects replacements, unrelated erasures and unreviewed

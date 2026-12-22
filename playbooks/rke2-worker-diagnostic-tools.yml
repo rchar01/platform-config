@@ -43,11 +43,9 @@
             that:
               - rocky_repository_policy_enabled | default(false) is true
               - rocky_repository_policy_allow_http | default(false) is false
-              - rocky_repository_policy_releasever | default('') is match('^10([.][0-9]{1,3})?$')
-
-        - name: Validate Rocky repository sources before resolving packages
-          ansible.builtin.include_role:
-            name: rocky_repository_policy
+              - rocky_repository_policy_releasever is string
+              - rocky_repository_policy_releasever is match('^10([.][0-9]{1,3})?$')
+              - rocky_repository_policy is mapping and rocky_repository_policy | length > 0
 
         - name: Resolve changes and check RPM ownership on every worker before any transaction
           ansible.builtin.command:

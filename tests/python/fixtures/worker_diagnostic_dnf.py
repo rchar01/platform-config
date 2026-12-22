@@ -12,8 +12,8 @@ database = Path("rpms.json")
 rpms = json.loads(database.read_text())
 fault = Path("fault").read_text() if Path("fault").exists() else ""
 
-if sys.argv[1] == "apply":
-    Path("attempted-apply").touch()
+with Path("calls").open("a") as calls:
+    print(sys.argv[1], file=calls)
 if fault in ("bad-output", "malformed") or (fault == "malformed-apply" and sys.argv[1] == "apply"):
     # Drain the request before exiting so Ansible can deliver the whole pipe.
     sys.stdin.read()
@@ -50,13 +50,19 @@ def configuration():
 
 
 class Base:
-    def __init__(self, conf):
-        self.conf = conf
-        self.repo = Record(id="baseos", sslverify=True, proxy_sslverify=True, gpgcheck=True, repo_gpgcheck=False,
-                           gpgkey=["file:///etc/test-key"], baseurl=["https://example.test/"], metalink=None,
-                           mirrorlist=None, skip_if_unavailable=True,
-                           _repo=Record(getCachedir=lambda: str(Path(conf.cachedir) / "baseos-test")))
+    def __init__(self, conf=None):
+        self.conf = conf or configuration()
+        self.repo = Record(id="baseos", enabled=True, sslverify=True, proxy_sslverify=True,
+                           gpgcheck=True, repo_gpgcheck=False, gpgkey=["file:///etc/test-key"],
+                           baseurl=["https://example.test/"], metalink=None, mirrorlist=None,
+                           skip_if_unavailable=True,
+                           _repo=Record(getCachedir=lambda: str(Path(self.conf.cachedir) / "baseos-test")))
         self.repos = Mock()
+        self.repos.values.return_value = [self.repo]
+        if conf is None and fault == "static-source":
+            self.repo.baseurl = ["https://unreviewed.example.test/"]
+        if conf is None and fault == "static-releasever":
+            self.conf.releasever = "10"
         self.repos.iter_enabled.return_value = [self.repo]
         self.sack = Mock()
         self.sack.query.return_value.installed.return_value = [Record(name=name) for name in rpms]
@@ -69,7 +75,11 @@ class Base:
     def __exit__(self, *_args):
         pass
 
+    def close(self):
+        pass
+
     def init_plugins(self):
+        Path("plugins").touch()
         self.plugins = True
 
     def pre_configure_plugins(self):
@@ -90,6 +100,7 @@ class Base:
             self.repo._repo.getCachedir = lambda: "/var/cache/dnf/baseos-test"
 
     def fill_sack(self, **kwargs):
+        Path("metadata").touch()
         if fault == "metadata" or (fault == "second-preview" and Path("previewed").exists()):
             os.write(1, b"SENSITIVE_REPO_URL\n")
             os.write(2, b"HTTP 404 SENSITIVE_REPO_URL\n")

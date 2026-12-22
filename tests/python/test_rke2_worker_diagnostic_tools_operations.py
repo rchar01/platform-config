@@ -148,10 +148,7 @@ def worker_play(repo_root, isolated_test_dir, worker_program, namespace_root_run
     files = root / "roles/rke2/files"
     files.mkdir(parents=True)
     (files / "worker_diagnostic_tools.py").write_text(worker_program)
-    policy = root / "roles/rocky_repository_policy/tasks"
-    policy.mkdir(parents=True)
-    (root / VALIDATOR.parent).symlink_to(repo_root / VALIDATOR.parent)
-    (policy / "main.yml").write_text("- name: Check synthetic policy\n  ansible.builtin.assert:\n    that: policy_ok\n")
+    (root / "roles/rocky_repository_policy").symlink_to(repo_root / "roles/rocky_repository_policy")
     home = Path(namespace_root_runner.environment()["HOME"])
     ssh = home / ".ssh"
     ssh.mkdir(mode=0o700, exist_ok=True)
@@ -176,15 +173,14 @@ raise AssertionError("non-worker access")
         (root / host / "rpms.json").write_text(json.dumps(
             {"rke2-agent": 1} | ({"tcpdump": 5} if host == "agent-b" else {})))
 
-    def run(action, tools, *, policy_ok=True):
+    def run(action, tools):
         inv = root / "inventory.yml"
-        agents = {name: data | {"policy_ok": policy_ok or name != "agent-b"} for name, data in WORKERS.items()}
         inv.write_text(yaml.safe_dump({"all": {"vars": {"ansible_become": False,
             "ansible_python_interpreter": sys.executable, "rocky_repository_policy_enabled": True,
             "rocky_repository_policy": POLICY, "rocky_repository_policy_releasever": "10.2"},
             "children": {"rocky": {"children": {"rke2_cluster": {"children": {
                 "rke2_servers": {"hosts": {"server-a": {"ansible_host": "192.0.2.1"}}},
-                "rke2_agents": {"hosts": agents, "vars": {DESIRED: tools}},
+                "rke2_agents": {"hosts": WORKERS, "vars": {DESIRED: tools}},
             }}}}}}}))
         return namespace_root_runner.run([root / "scripts/platform-config-operation", NAME + "-" + action,
             "--inventory", inv, "--controller-vars", transport],
@@ -228,7 +224,7 @@ def test_apply_rechecks_every_preview_before_any_transaction(worker_play):
     assert "[stage=repository-metadata]" in result.stdout
     assert "SENSITIVE_REPO_URL" not in result.stdout + result.stderr
     for worker in (first, second):
-        assert not (worker / "attempted-apply").exists()
+        assert "apply" not in (worker / "calls").read_text().splitlines()
         assert not (worker / "state").exists()
         assert "traceroute" not in json.loads((worker / "rpms.json").read_text())
 
@@ -236,12 +232,19 @@ def test_apply_rechecks_every_preview_before_any_transaction(worker_play):
 def test_real_plays_install_and_selective_removal(worker_play):
     run, first, second = worker_play
     selected = {"tcpdump": "present"}
-    run("apply", selected, policy_ok=False).assert_failure()
+    # Even a worker with nothing to install must pass the pre-plugin source check.
+    (second / "fault").write_text("static-source")
+    refused = run("apply", selected).assert_failure()
+    assert "[stage=policy]" in refused.stdout
+    assert "unreviewed.example.test" not in refused.stdout + refused.stderr
+    assert "apply" not in (first / "calls").read_text().splitlines()
+    (second / "fault").unlink()
     preview = run("plan", selected).assert_success()
     assert "agent-a agent worker-tools-check PASS 1 0 0 PASS" in " ".join(preview.stdout.split())
     assert not (first / "state").exists() and not (second / "state").exists()
     applied = run("apply", selected).assert_success()
-    assert "server-a" not in applied.stdout
+    for private in ("server-a", "https://example.test/", "/etc/test-key"):
+        assert private not in applied.stdout + applied.stderr
     summary = " ".join(applied.stdout.split())
     assert "agent-a agent worker-tools-apply PASS 1 0 0 PASS" in summary
     assert "agent-b agent worker-tools-apply PASS 0 0 0 PASS" in summary
@@ -257,6 +260,11 @@ def test_real_plays_install_and_selective_removal(worker_play):
     assert not list((first / "state").iterdir())
     assert json.loads((first / "rpms.json").read_text()) == {"rke2-agent": 1, "libpcap": 123}
     assert json.loads((second / "rpms.json").read_text()) == {"rke2-agent": 1, "tcpdump": 5}
+    # Both real replays recheck installed identities, including preinstalled copies.
+    for worker in (first, second):
+        assert (worker / "calls").read_text().splitlines().count("apply") == 4
+    for marker in ("plugins", "metadata"):
+        assert (first / marker).exists() and not (second / marker).exists()
 
 
 def test_transaction_refusals(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
@@ -275,8 +283,9 @@ def test_transaction_refusals(repo_root, isolated_test_dir, worker_program, name
         return result
 
     worker_program = worker_program.replace("json.load(sys.stdin)", 'json.loads(os.environ["REQUEST"])')
-    before_transaction = ("repo-cache", "repo-cache-drift", "cascade", "upgrade", "bad-signature",
-                          "checksum", "drift", "source", "tls", "releasever", "unavailable", "wrong-repo", "validator")
+    before_transaction = ("static-source", "static-releasever", "repo-cache", "repo-cache-drift", "cascade",
+                          "upgrade", "bad-signature", "checksum", "drift", "source", "tls", "releasever",
+                          "unavailable", "wrong-repo", "validator")
     uncertain = ("history", "no-change", "extra-item", "missing-item", "wrong-action", "wrong-id")
     for fault in (*before_transaction, *uncertain, "unsafe", "baseline",
                   "reinstall", "multi", "server", "no-agent", "missing", "foreign", "symlink", "hardlink"):

@@ -178,12 +178,16 @@ def transact(base, added, plan, current, owned):
 
 
 def reviewed_policy(request):
-    # Use the same normalizer as the role on the plugin-configured DNF Base.
+    # Run the role's pre-plugin check even when no transaction is needed.
     source = request["policy_source"]
     require(hashlib.sha256(source.encode()).hexdigest() == POLICY_SHA256, "repository validator drift")
     policy = ModuleType("_reviewed_repository_policy")
     exec(compile(source, "<reviewed-repository-policy>", "exec"), policy.__dict__)
-    return policy, policy.decode_policy(json.dumps(request["policy"]), allow_http=False)
+    expected = policy.decode_policy(json.dumps(request["policy"]), allow_http=False)
+    releasever, repositories = policy.collect_repositories()
+    policy.validate_releasever(request["releasever"], releasever)
+    policy.validate_repositories(expected, repositories)
+    return policy, expected
 
 
 def check_sources(base, policy, expected, releasever, private_paths):
@@ -234,6 +238,8 @@ def run(mode, request):
     require(mode in ("plan", "apply"), "invalid mode")
     desired = request["desired"]
     validate(desired, request["baseline"])
+    STAGE = "policy"
+    policy, expected = reviewed_policy(request)
     STAGE = "rpm-state"
     current = installed(TOOLS)
     STAGE = "receipts"
@@ -244,8 +250,6 @@ def run(mode, request):
         require(mode == "plan" or plan == request["expected"], "plan changed")
         return plan
 
-    STAGE = "policy"
-    policy, expected = reviewed_policy(request)
     STAGE = "configuration"
     import dnf
 
