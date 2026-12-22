@@ -190,7 +190,24 @@ def reviewed_policy(request):
     return policy, expected
 
 
-def check_sources(base, policy, expected, releasever, private_paths):
+def rocky_vault_policy(releasever, expected):
+    # Never redirect an internal snapshot, a different release or a custom set of repositories.
+    directories = {"baseos": "BaseOS", "appstream": "AppStream", "extras": "extras"}
+    require(releasever == "10.2" and os.uname().machine == "x86_64" and expected.keys() == directories.keys(),
+            "unsupported Vault profile")
+    vault = {}
+    for name, directory in directories.items():
+        repo = expected[name]
+        mirrorlist = f"https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo={directory}-10.2"
+        require(repo["mirrorlist"] == mirrorlist and not repo["repo_gpgcheck"]
+                and repo["gpgkey"] == ["file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10"],
+                "expected standard Rocky 10.2 repositories")
+        url = f"https://dl.rockylinux.org/vault/rocky/10.2/{directory}/x86_64/os/"
+        vault[name] = repo | {"mirrorlist": None, "baseurl": [url]}
+    return vault
+
+
+def check_sources(base, policy, expected, request, private_paths):
     conf = base.conf
     require(conf.installroot == "/" and conf.plugins and conf.history_record
             and not conf.tsflags and not conf.skip_broken and not conf.disable_excludes
@@ -198,13 +215,16 @@ def check_sources(base, policy, expected, releasever, private_paths):
             and not conf.clean_requirements_on_remove and not conf.install_weak_deps
             and all(getattr(conf, key) == path for key, path in private_paths.items()),
             "unsupported DNF configuration")
-    policy.validate_releasever(releasever, str(conf.releasever))
+    policy.validate_releasever(request["releasever"], str(conf.releasever))
     repos = list(base.repos.iter_enabled())
     policy.validate_repositories(expected, {r.id: policy.repository_record(r) for r in repos})
     require(all(r.sslverify and r.proxy_sslverify and r.gpgcheck and not r.skip_if_unavailable for r in repos),
             "unsafe repository")
-    # libdnf can override the main cachedir independently for each repository.
     for repo in repos:
+        if request.get("use_rocky_vault", False):
+            require(not (repo.username or repo.password or repo.sslclientcert or repo.sslclientkey
+                         or repo.get_http_headers()), "cannot forward repository credentials")
+        # libdnf can override the main cachedir independently for each repository.
         cache = Path(repo._repo.getCachedir())
         require(cache.parent == Path(private_paths["cachedir"]) and cache.resolve() == cache,
                 "repository cache outside private workspace")
@@ -238,8 +258,11 @@ def run(mode, request):
     require(mode in ("plan", "apply"), "invalid mode")
     desired = request["desired"]
     validate(desired, request["baseline"])
+    use_vault = request.get("use_rocky_vault", False)
+    require(type(use_vault) is bool, "invalid Vault selection")
     STAGE = "policy"
     policy, expected = reviewed_policy(request)
+    vault = rocky_vault_policy(request["releasever"], expected) if use_vault else None
     STAGE = "rpm-state"
     current = installed(TOOLS)
     STAGE = "receipts"
@@ -264,7 +287,15 @@ def run(mode, request):
             for repo in base.repos.iter_enabled():
                 repo.skip_if_unavailable = False
             STAGE = "sources"
-            check_sources(base, policy, expected, request["releasever"], paths)
+            check_sources(base, policy, expected, request, paths)
+            if vault is not None:
+                # Only this DNF Base changes, after validating the plugin-configured machine sources.
+                for repo in base.repos.iter_enabled():
+                    require(repo.metadata is None and not repo._repo.getMirrors(), "repository already loaded")
+                    repo.mirrorlist = ""
+                    repo.baseurl = list(vault[repo.id]["baseurl"])
+                expected = vault
+                check_sources(base, policy, expected, request, paths)
             # DNF 4 disables every enabled repo when load_available_repos=False.
             # Require the same reviewed sources through removal-only solves too.
             STAGE = "metadata"
@@ -274,7 +305,7 @@ def run(mode, request):
                 STAGE = "repository-metadata"
                 raise
             STAGE = "post-metadata-sources"
-            check_sources(base, policy, expected, request["releasever"], paths)
+            check_sources(base, policy, expected, request, paths)
             STAGE = "resolve"
             added = resolve(base, plan, current)
             STAGE = "projection"
@@ -282,7 +313,7 @@ def run(mode, request):
             if mode == "apply":
                 require(plan == request["expected"], "plan changed")
                 STAGE = "pre-transaction"
-                check_sources(base, policy, expected, request["releasever"], paths)
+                check_sources(base, policy, expected, request, paths)
                 transact(base, added, plan, current, owned)
             STAGE = "cleanup"
     return plan

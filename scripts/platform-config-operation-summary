@@ -806,11 +806,14 @@ def validate_worker_tools(inventory, servers, agents):
         endpoints.add((address, port))
         if host in agents:
             tools = values.get("rke2_worker_diagnostic_packages", {})
+            vault = values.get("rke2_worker_diagnostic_use_rocky_vault", False)
             if (not isinstance(tools, dict) or tools.keys() - {"tcpdump", "traceroute"}
                     or any(state not in ("present", "absent") for state in tools.values())
-                    or (desired is not None and tools != desired)):
+                    or type(vault) is not bool
+                    or (vault and values.get("rocky_repository_policy_releasever") != "10.2")
+                    or (desired is not None and (tools, vault) != desired)):
                 raise SummaryError
-            desired = tools
+            desired = (tools, vault)
 
 
 def command_hosts(args: argparse.Namespace) -> None:
