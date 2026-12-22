@@ -1,4 +1,5 @@
 """Worker-only transport, evidence gates and the shipped Ansible play."""
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -15,9 +16,21 @@ NAME = "rke2-worker-diagnostic-tools"
 PHASES = ["connectivity", "worker-tools-check", "worker-tools-apply",
           "worker-tools-idempotence", "worker-tools-post-check"]
 DESIRED = "rke2_worker_diagnostic_packages"
+USE_VAULT = "rke2_worker_diagnostic_use_rocky_vault"
 VALIDATOR = Path("roles/rocky_repository_policy/files/platform-rocky-repository-policy")
 POLICY = {"baseos": {"baseurl": ["https://example.test/"], "gpgkey": ["file:///etc/test-key"],
                      "metalink": None, "mirrorlist": None, "gpgcheck": True, "repo_gpgcheck": False}}
+ROCKY = {
+    name.lower(): {
+        "mirrorlist": f"https://mirrors.rockylinux.org/mirrorlist?arch=x86_64&repo={name}-10.2",
+        "baseurl": [], "metalink": None, "gpgcheck": True, "repo_gpgcheck": False,
+        "gpgkey": ["file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-10"],
+    } for name in ("BaseOS", "AppStream", "extras")
+}
+VAULT_SOURCES = {
+    name.lower(): [None, [f"https://dl.rockylinux.org/vault/rocky/10.2/{name}/x86_64/os/"]]
+    for name in ("BaseOS", "AppStream", "extras")
+}
 WORKERS = {"agent-b": {"ansible_host": "192.0.2.3", "ansible_port": 2222},
            "agent-a": {"ansible_host": "192.0.2.2"}}
 WORKER_STUB = STUB.replace('sorted(data["_meta"]["hostvars"])', 'sorted(data["rke2_agents"]["hosts"])').replace(
@@ -75,7 +88,8 @@ def test_ci_and_inventory_admission(repo_root, isolated_test_dir, command_runner
     cases += [({}, transport, (option, "server-a"), inventory(), 0)
               for option in ("--node", "--limit", "--plan", "--completion")]
     cases += [({}, values, (), inventory(), 0) for values in (
-        {}, transport | {DESIRED: {}}, transport | {"ansible_ssh_args": "-o StrictHostKeyChecking=no"})]
+        {}, transport | {DESIRED: {}}, transport | {USE_VAULT: True},
+        transport | {"ansible_ssh_args": "-o StrictHostKeyChecking=no"})]
     for group, hosts in (("rke2_servers", []), ("rke2_agents", []), ("rke2_cluster", ["agent-b"]),
                          ("rke2_servers", ["server-a", "agent-a"]), ("rocky", ["agent-b"])):
         cases.append(({}, transport, (), inventory() | {group: {"hosts": hosts}}, 1))
@@ -92,6 +106,12 @@ def test_ci_and_inventory_admission(repo_root, isolated_test_dir, command_runner
         data = inventory()
         for host in WORKERS:
             data["_meta"]["hostvars"][host][DESIRED] = values
+        cases.append(({}, transport, (), data, 1))
+    for first, second, release in ((True, False, "10.2"), (True, True, "10"), ("false", "false", "10.2"),
+                                   (0, 0, "10.2"), (None, None, "10.2")):
+        data = inventory()
+        for host, value in zip(WORKERS, (first, second)):
+            data["_meta"]["hostvars"][host].update({USE_VAULT: value, "rocky_repository_policy_releasever": release})
         cases.append(({}, transport, (), data, 1))
     for hosts in ({"agent-b": WORKERS["agent-b"]}, WORKERS | {"server-a": {}},
                   WORKERS | {"agent-b": {"ansible_host": "192.0.2.3"}}):
@@ -173,14 +193,16 @@ raise AssertionError("non-worker access")
         (root / host / "rpms.json").write_text(json.dumps(
             {"rke2-agent": 1} | ({"tcpdump": 5} if host == "agent-b" else {})))
 
-    def run(action, tools):
+    def run(action, tools, *, policy=POLICY, **worker_vars):
+        for host in WORKERS:
+            (root / host / "repos.json").write_text(json.dumps(policy))
         inv = root / "inventory.yml"
         inv.write_text(yaml.safe_dump({"all": {"vars": {"ansible_become": False,
             "ansible_python_interpreter": sys.executable, "rocky_repository_policy_enabled": True,
-            "rocky_repository_policy": POLICY, "rocky_repository_policy_releasever": "10.2"},
+            "rocky_repository_policy": policy, "rocky_repository_policy_releasever": "10.2"},
             "children": {"rocky": {"children": {"rke2_cluster": {"children": {
                 "rke2_servers": {"hosts": {"server-a": {"ansible_host": "192.0.2.1"}}},
-                "rke2_agents": {"hosts": WORKERS, "vars": {DESIRED: tools}},
+                "rke2_agents": {"hosts": WORKERS, "vars": {DESIRED: tools, **worker_vars}},
             }}}}}}}))
         return namespace_root_runner.run([root / "scripts/platform-config-operation", NAME + "-" + action,
             "--inventory", inv, "--controller-vars", transport],
@@ -206,6 +228,9 @@ def test_real_plays_reject_preview_and_apply_errors(worker_play):
         assert "from_json" not in output and "SENSITIVE_REPO_URL" not in output
         assert f"[stage={stage}]" in output, output
         assert "Overall: FAIL" in output and "rescued=1" not in output
+        if fault == "metadata":
+            # A failed private snapshot must never trigger a public retry.
+            assert json.loads((first / "metadata").read_text()) == {"baseos": [None, ["https://example.test/"]]}
         if action == "apply":
             summary = " ".join(refused.stdout.split())
             assert "agent-a agent worker-tools-apply FAIL 0 1 0 FAIL" in summary
@@ -229,8 +254,11 @@ def test_apply_rechecks_every_preview_before_any_transaction(worker_play):
         assert "traceroute" not in json.loads((worker / "rpms.json").read_text())
 
 
-def test_real_plays_install_and_selective_removal(worker_play):
+@pytest.mark.parametrize("vault", [False, True], ids=["snapshot", "vault"])
+def test_real_plays_install_and_selective_removal(worker_play, vault):
     run, first, second = worker_play
+    if vault:
+        run = partial(run, policy=ROCKY, **{USE_VAULT: True})
     selected = {"tcpdump": "present"}
     # Even a worker with nothing to install must pass the pre-plugin source check.
     (second / "fault").write_text("static-source")
@@ -240,10 +268,11 @@ def test_real_plays_install_and_selective_removal(worker_play):
     assert "apply" not in (first / "calls").read_text().splitlines()
     (second / "fault").unlink()
     preview = run("plan", selected).assert_success()
+    assert ("Rocky 10.2 Vault" in preview.stdout) is vault
     assert "agent-a agent worker-tools-check PASS 1 0 0 PASS" in " ".join(preview.stdout.split())
     assert not (first / "state").exists() and not (second / "state").exists()
     applied = run("apply", selected).assert_success()
-    for private in ("server-a", "https://example.test/", "/etc/test-key"):
+    for private in ("server-a", "https://example.test/", "/etc/test-key", "dl.rockylinux.org", "mirrors.rockylinux.org"):
         assert private not in applied.stdout + applied.stderr
     summary = " ".join(applied.stdout.split())
     assert "agent-a agent worker-tools-apply PASS 1 0 0 PASS" in summary
@@ -256,7 +285,14 @@ def test_real_plays_install_and_selective_removal(worker_play):
             assert f"{host} agent {phase} PASS 0 0 0 PASS" in summary
     run("apply", {}).assert_success()
     assert (first / "state/tcpdump").exists()
-    run("apply", {"tcpdump": "absent"}).assert_success()
+    metadata = first / "metadata"
+    expected = VAULT_SOURCES if vault else {"baseos": [None, ["https://example.test/"]]}
+    installation = metadata.read_text().splitlines()
+    assert installation and all(json.loads(line) == expected for line in installation)
+    # Exercise explicit false on removal as well as omission on snapshot installation.
+    run("apply", {"tcpdump": "absent"}, **{USE_VAULT: vault}).assert_success()
+    removal = metadata.read_text().splitlines()[len(installation):]
+    assert removal and all(json.loads(line) == expected for line in removal)
     assert not list((first / "state").iterdir())
     assert json.loads((first / "rpms.json").read_text()) == {"rke2-agent": 1, "libpcap": 123}
     assert json.loads((second / "rpms.json").read_text()) == {"rke2-agent": 1, "tcpdump": 5}
@@ -265,6 +301,47 @@ def test_real_plays_install_and_selective_removal(worker_play):
         assert (worker / "calls").read_text().splitlines().count("apply") == 4
     for marker in ("plugins", "metadata"):
         assert (first / marker).exists() and not (second / marker).exists()
+
+
+def test_vault_source_guards(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
+    source = (repo_root / VALIDATOR).read_text()
+    program = worker_program.replace("json.load(sys.stdin)", 'json.loads(os.environ["REQUEST"])')
+    snapshot = ROCKY | {"baseos": ROCKY["baseos"] | {"mirrorlist": None, "baseurl": ["https://snapshot.test/"]}}
+    mixed_url = ROCKY | {"baseos": ROCKY["baseos"] | {"baseurl": ["https://snapshot.test/"]}}
+    mixed_metalink = ROCKY | {"baseos": ROCKY["baseos"] | {"metalink": "https://snapshot.test/metalink"}}
+    wrong_key = ROCKY | {"extras": ROCKY["extras"] | {"gpgkey": ["file:///etc/another-key"]}}
+    for index, (enabled, policy, fault, stage) in enumerate((
+        ("true", ROCKY, "", "input"),
+        (True, snapshot, "", "policy"),
+        (True, mixed_url, "", "policy"),
+        (True, mixed_metalink, "", "policy"),
+        (True, wrong_key, "", "policy"),
+        (True, ROCKY | {"other": POLICY["baseos"]}, "", "policy"),
+        (True, ROCKY, "architecture", "policy"),
+        (True, ROCKY, "static-releasever", "policy"),
+        (True, ROCKY, "source", "sources"),
+        (True, ROCKY, "tls", "sources"),
+        (True, ROCKY, "headers", "sources"),
+        (True, ROCKY, "preloaded", "sources"),
+        (True, ROCKY, "metadata-source-drift", "post-metadata-sources"),
+        (True, ROCKY, "metadata", "repository-metadata"),
+        (False, ROCKY, "metadata", "repository-metadata"),
+    )):
+        work = isolated_test_dir / str(index)
+        work.mkdir()
+        (work / "rpms.json").write_text('{"rke2-agent": 1}')
+        (work / "repos.json").write_text(json.dumps(policy))
+        (work / "fault").write_text(fault)
+        request = {"desired": {"tcpdump": "present"}, "baseline": [], "use_rocky_vault": enabled,
+                   "policy": policy, "policy_source": source, "releasever": "10.2"}
+        result = namespace_root_runner.run([sys.executable, "-I", "-c", program, "plan"],
+            environment={"SYNTHETIC_WORKER": str(work), "REQUEST": json.dumps(request)})
+        assert result.returncode == 1 and result.stdout == stage + "\n" and not result.stderr
+        if fault.startswith("metadata"):
+            expected = VAULT_SOURCES if enabled else {name: [r["mirrorlist"], []] for name, r in ROCKY.items()}
+            assert json.loads((work / "metadata").read_text()) == expected
+        else:
+            assert not (work / "metadata").exists()
 
 
 def test_transaction_refusals(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
@@ -295,6 +372,7 @@ def test_transaction_refusals(repo_root, isolated_test_dir, worker_program, name
         database = work / "rpms.json"
         desired = {"tcpdump": "present", "traceroute": "present"}
         database.write_text('{"rke2-agent": 1}')
+        (work / "repos.json").write_text(json.dumps(POLICY))
         if fault in ("server", "no-agent", "baseline"):
             if fault == "server":
                 database.write_text('{"rke2-agent": 1, "rke2-server": 2}')

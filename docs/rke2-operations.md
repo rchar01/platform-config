@@ -261,6 +261,37 @@ installed. It requires disjoint nonempty server and agent groups whose union
 matches `rke2_cluster`, Rocky membership for all agents, and exact worker-only
 SSH identity maps. Both connectivity and play execution target `rke2_agents`.
 
+### Diagnostic Package Sources
+
+By default the job uses each worker's configured repositories, including
+reviewed internal HTTPS snapshots. Leave `rke2_worker_diagnostic_use_rocky_vault`
+unset or `false` for that behavior. A repository failure stops the job without
+switching sources.
+
+For workers pinned to the retired Rocky 10.2 x86_64 public mirrorlists, a
+reviewed exception can select the [Rocky Linux Vault](https://docs.rockylinux.org/10/teams/rel_eng/repo/#vault)
+in private `group_vars/rke2_agents.yml`:
+
+```yaml
+rke2_worker_diagnostic_use_rocky_vault: true
+```
+
+Use the same boolean on every worker. The helper first verifies that DNF's
+effective `releasever` is `10.2` and checks the standard BaseOS, AppStream and
+extras mirrorlists and local Rocky 10 signing-key configuration. A snapshot,
+extra enabled repository or different release fails this check.
+
+When a package change is needed, the helper rechecks those sources after
+plugin configuration, then sets the three HTTPS base URLs under
+`https://dl.rockylinux.org/vault/rocky/10.2/` in memory before loading metadata.
+It checks the selected sources again before and after the load. The workers
+need direct access to the archive. DNF files, `releasever` and ordinary package
+operations stay unchanged.
+
+Archived RPMs receive no new security fixes. Keep the exception through the
+reviewed removal, which also needs metadata. Remove the setting after cleanup
+or when the workers have a working, reviewed repository policy.
+
 ### Package and Recovery Checks
 
 Workers need Rocky 10, Python bindings for DNF 4 and RPM, native DNF history,

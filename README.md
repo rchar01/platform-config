@@ -131,6 +131,8 @@ preparation, including the `rocky`-only non-TTY sudo exception, is covered by
   tests DNS, Pod and Service traffic, and policy allow/deny using a disposable fixture.
 - **Worker diagnostics:** [temporary diagnostic packages](docs/rke2-operations.md#worker-diagnostic-tools)
   install `tcpdump` or `traceroute` on workers and remove only tools installed by this operation.
+  [Package sources](docs/rke2-operations.md#diagnostic-package-sources) default to the worker's
+  reviewed repositories. The Rocky 10.2 Vault requires explicit inventory selection.
   Use the [failure stages](docs/rke2-operations.md#package-and-recovery-checks) to diagnose a blocked plan or apply.
 - **Calico MTU canary:** fixed [plan/manual apply and success-only rollback](docs/rke2-calico-mtu-canary.md)
   qualify an exact-file SELinux repair on one selected server. GitLab owns the

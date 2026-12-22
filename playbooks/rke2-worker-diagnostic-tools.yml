@@ -7,9 +7,11 @@
   any_errors_fatal: true
   vars:
     worker_tools_desired: "{{ rke2_worker_diagnostic_packages | default({}) }}"
+    worker_tools_use_vault: "{{ rke2_worker_diagnostic_use_rocky_vault | default(false) }}"
     worker_tools_program: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rke2/files/worker_diagnostic_tools.py') }}"
     worker_tools_request:
       desired: "{{ worker_tools_desired }}"
+      use_rocky_vault: "{{ worker_tools_use_vault }}"
       baseline: "{{ platform_base_packages | default([]) }}"
       releasever: "{{ rocky_repository_policy_releasever }}"
       policy: "{{ rocky_repository_policy }}"
@@ -32,6 +34,9 @@
           - worker_tools_desired.keys() | difference(['tcpdump', 'traceroute']) | length == 0
           - worker_tools_desired.values() | difference(['present', 'absent']) | length == 0
           - worker_tools_desired == hostvars[groups['rke2_agents'][0]].rke2_worker_diagnostic_packages | default({})
+          - worker_tools_use_vault is boolean
+          - worker_tools_use_vault == hostvars[groups['rke2_agents'][0]].rke2_worker_diagnostic_use_rocky_vault | default(false)
+          - not worker_tools_use_vault or rocky_repository_policy_releasever | default('') == '10.2'
         quiet: true
       no_log: true
 
@@ -46,6 +51,8 @@
               - rocky_repository_policy_releasever is string
               - rocky_repository_policy_releasever is match('^10([.][0-9]{1,3})?$')
               - rocky_repository_policy is mapping and rocky_repository_policy | length > 0
+            success_msg: >-
+              Diagnostic package source: {{ 'Rocky 10.2 Vault' if worker_tools_use_vault else 'configured repositories' }}
 
         - name: Resolve changes and check RPM ownership on every worker before any transaction
           ansible.builtin.command:

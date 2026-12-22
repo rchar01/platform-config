@@ -4,7 +4,9 @@ See the [repository workflow](../../README.md) for inventory and deployment.
 
 For temporary `tcpdump` or `traceroute` installations, use the separate
 [worker diagnostic tools operation](../../docs/rke2-operations.md#worker-diagnostic-tools).
-Only that operation reads `rke2_worker_diagnostic_packages`.
+Only that operation reads `rke2_worker_diagnostic_packages` and the optional
+[`rke2_worker_diagnostic_use_rocky_vault`](../../docs/rke2-operations.md#diagnostic-package-sources)
+boolean (default `false`).
 
 ## Execution Batches
 

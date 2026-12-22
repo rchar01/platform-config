@@ -11,6 +11,9 @@ os.chdir(os.environ["SYNTHETIC_WORKER"])
 database = Path("rpms.json")
 rpms = json.loads(database.read_text())
 fault = Path("fault").read_text() if Path("fault").exists() else ""
+# The synthetic target's architecture is independent of the test runner.
+worker_uname = os.uname_result((*os.uname()[:4], "aarch64" if fault == "architecture" else "x86_64"))
+os.uname = lambda: worker_uname
 
 with Path("calls").open("a") as calls:
     print(sys.argv[1], file=calls)
@@ -52,18 +55,19 @@ def configuration():
 class Base:
     def __init__(self, conf=None):
         self.conf = conf or configuration()
-        self.repo = Record(id="baseos", enabled=True, sslverify=True, proxy_sslverify=True,
-                           gpgcheck=True, repo_gpgcheck=False, gpgkey=["file:///etc/test-key"],
-                           baseurl=["https://example.test/"], metalink=None, mirrorlist=None,
-                           skip_if_unavailable=True,
-                           _repo=Record(getCachedir=lambda: str(Path(self.conf.cachedir) / "baseos-test")))
+        repos = [Record(id=name, enabled=True, sslverify=True, proxy_sslverify=True, skip_if_unavailable=True,
+                        username="", password="", sslclientcert="", sslclientkey="", get_http_headers=lambda: (),
+                        metadata=None, **record, _repo=Record(getMirrors=lambda: (),
+                            getCachedir=lambda n=name: str(Path(self.conf.cachedir) / (n + "-test"))))
+                 for name, record in json.loads(Path("repos.json").read_text()).items()]
+        self.repo = next(repo for repo in repos if repo.id == "baseos")
         self.repos = Mock()
-        self.repos.values.return_value = [self.repo]
+        self.repos.values.return_value = repos
         if conf is None and fault == "static-source":
             self.repo.baseurl = ["https://unreviewed.example.test/"]
         if conf is None and fault == "static-releasever":
             self.conf.releasever = "10"
-        self.repos.iter_enabled.return_value = [self.repo]
+        self.repos.iter_enabled.return_value = repos
         self.sack = Mock()
         self.sack.query.return_value.installed.return_value = [Record(name=name) for name in rpms]
         self.transaction = Transaction()
@@ -96,11 +100,16 @@ class Base:
             self.conf.releasever = "10"
         if fault == "tls":
             self.repo.sslverify = False
+        if fault == "headers":
+            self.repo.get_http_headers = lambda: ("SENSITIVE_REPO_URL",)
+        if fault == "preloaded":
+            self.repo.metadata = object()
         if fault == "repo-cache":
             self.repo._repo.getCachedir = lambda: "/var/cache/dnf/baseos-test"
 
     def fill_sack(self, **kwargs):
-        Path("metadata").touch()
+        with Path("metadata").open("a") as log:
+            print(json.dumps({r.id: [r.mirrorlist or None, r.baseurl] for r in self.repos.iter_enabled()}), file=log)
         if fault == "metadata" or (fault == "second-preview" and Path("previewed").exists()):
             os.write(1, b"SENSITIVE_REPO_URL\n")
             os.write(2, b"HTTP 404 SENSITIVE_REPO_URL\n")
@@ -111,6 +120,8 @@ class Base:
             Path("unexpected-metadata").touch()
         if fault == "repo-cache-drift":
             self.repo._repo.getCachedir = lambda: "/var/cache/dnf/baseos-test"
+        if fault == "metadata-source-drift":
+            self.repo.baseurl[0] = "https://unreviewed.example.test/"
         assert kwargs["load_system_repo"] and not self.conf.install_weak_deps
         assert not self.repo.skip_if_unavailable
         if sys.argv[1] == "plan":

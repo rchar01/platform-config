@@ -390,6 +390,10 @@
   for review. Require per-worker final assertions, real zero-change replay and
   post-check. Check protected command status before decoding results; allowlist
   failure stages and validate the bounded package plan before disclosure or use.
+  Default to configured sources, including internal snapshots. Only a cohort-equal
+  boolean `rke2_worker_diagnostic_use_rocky_vault: true` selects the fixed 10.2
+  x86_64 archive in memory after validating the stock Rocky mirrorlists and
+  before metadata loading. Keep releasever, repo files and trust settings intact.
   Never substitute repositories on failure. No service actions or ordinary
   convergence inclusion. See
   [Worker Diagnostic Tools](docs/rke2-operations.md#worker-diagnostic-tools).
