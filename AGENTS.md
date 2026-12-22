@@ -403,7 +403,10 @@
   are selectable. Preserve preexisting tools, baseline packages and dependencies.
   Remove only exact receipt-bound installations; retain pending or drifted state
   for review. Require per-worker final assertions, real zero-change replay and
-  post-check. No service actions or ordinary convergence inclusion. See
+  post-check. Check protected command status before decoding results; allowlist
+  failure stages and validate the bounded package plan before disclosure or use.
+  Never substitute repositories on failure. No service actions or ordinary
+  convergence inclusion. See
   [Worker Diagnostic Tools](docs/rke2-operations.md#worker-diagnostic-tools).
 
 - Shared `rke2.yml` checks run server then worker plays with within-play host

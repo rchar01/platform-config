@@ -12,6 +12,20 @@ database = Path("rpms.json")
 rpms = json.loads(database.read_text())
 fault = Path("fault").read_text() if Path("fault").exists() else ""
 
+if sys.argv[1] == "apply":
+    Path("attempted-apply").touch()
+if fault in ("bad-output", "malformed") or (fault == "malformed-apply" and sys.argv[1] == "apply"):
+    # Drain the request before exiting so Ansible can deliver the whole pipe.
+    sys.stdin.read()
+    if fault == "bad-output":
+        sys.exit("SENSITIVE_REPO_URL")
+    print("SENSITIVE_REPO_URL")
+    sys.exit(0)
+
+
+class RepoError(Exception):
+    pass
+
 
 def matches(tag, name):
     assert tag == "name"
@@ -76,6 +90,12 @@ class Base:
             self.repo._repo.getCachedir = lambda: "/var/cache/dnf/baseos-test"
 
     def fill_sack(self, **kwargs):
+        if fault == "metadata" or (fault == "second-preview" and Path("previewed").exists()):
+            os.write(1, b"SENSITIVE_REPO_URL\n")
+            os.write(2, b"HTTP 404 SENSITIVE_REPO_URL\n")
+            raise RepoError("SENSITIVE_REPO_URL")
+        if fault == "second-preview":
+            Path("previewed").touch()
         if fault == "repo-cache":
             Path("unexpected-metadata").touch()
         if fault == "repo-cache-drift":
@@ -144,7 +164,8 @@ class Base:
 group = Record(RPMTransaction=lambda history, items: items)
 sys.modules.update({
     "rpm": Record(TransactionSet=lambda root: Record(dbMatch=matches, closeDB=lambda: None)),
-    "dnf": Record(Base=Base, db=Record(group=group), conf=Record(Conf=configuration)),
+    "dnf": Record(Base=Base, db=Record(group=group), conf=Record(Conf=configuration),
+                  exceptions=Record(RepoError=RepoError)),
     "dnf.db": Record(group=group), "dnf.db.group": group,
     "libdnf": Record(transaction=Record(TransactionItemState_DONE="DONE")),
     "libdnf.transaction": Record(TransactionItemState_DONE="DONE"),

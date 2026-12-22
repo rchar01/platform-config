@@ -272,6 +272,25 @@ loaded. Plans use temporary policy files and private DNF cache, log and
 persistence directories; no RPM transaction or ownership write occurs in check
 mode. A solver result does not verify RPM downloads, signatures or scriptlets.
 
+If a preview or transaction fails, look for `[stage=…]` in the job log.
+The controller checks the command status before decoding a plan. It reports
+only fixed failure stages and keeps native diagnostics and repository data
+private. Keep debug tracing off.
+
+| Stage | What to check |
+| --- | --- |
+| `input`, `rpm-state`, `receipts` | Inventory selection, worker RPM identities and protected ownership records. |
+| `policy`, `configuration`, `plugins`, `sources`, `post-metadata-sources` | Reviewed validator, DNF options, plugin configuration and effective sources before and after metadata loading. |
+| `repository-metadata` | DNF reported a repository error loading metadata. Check the release lifecycle, mirror availability, DNS and TLS from the worker network. A matching repository configuration or a successful mirrorlist request does not establish that the mirrors serve `repodata/repomd.xml`. |
+| `metadata`, `resolve`, `projection` | Other metadata loading failures, dependency resolution, transaction scope and agreement with the preview. |
+| `download`, `signature`, `pre-transaction` | Payload access, checksums, trusted signing keys and the final policy and state checks. |
+| `transaction`, `verification`, `cleanup` | Review native history, installed identities and retained state before considering another run. |
+| `execution`, `invalid-result` | Missing or unrecognized command evidence, or invalid success output. Review the pinned helper and controller together. |
+
+Review source changes separately. The operation never substitutes a different
+release or archive when a repository is unavailable. Removal also loads fresh
+metadata when a receipt authorizes a transaction.
+
 Apply repeats the check and previews every worker before starting transactions.
 Each worker resolves again and requires the same projection as its local preview.
 The earlier GitLab plan is advisory: repository contents may change between jobs.
