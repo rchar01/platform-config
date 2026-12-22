@@ -54,30 +54,44 @@
             argv: [/usr/bin/python3, -I, -c, "{{ worker_tools_program }}", plan]
             stdin: "{{ worker_tools_request | to_json }}"
           check_mode: false
-          register: worker_tools_preview
-          changed_when: ansible_check_mode and (worker_tools_preview.stdout | from_json).changed
+          register: worker_tools_command
+          changed_when: false
+          failed_when: false
           no_log: true
+
+        - name: Require a valid package preview on every worker
+          platform_rke2_worker_tools_result:
+            phase: plan
+            desired: "{{ worker_tools_desired }}"
+          register: worker_tools_preview
 
         - name: Show diagnostic package decisions and required dependency additions
           ansible.builtin.debug:
-            msg: "{{ worker_tools_preview.stdout | from_json }}"
+            msg: "{{ worker_tools_preview.plan }}"
 
         - name: Recheck and execute only the admitted diagnostic transaction
           ansible.builtin.command:
             argv: [/usr/bin/python3, -I, -c, "{{ worker_tools_program }}", apply]
-            stdin: "{{ worker_tools_request | combine({'expected': worker_tools_preview.stdout | from_json}) | to_json }}"
+            stdin: "{{ worker_tools_request | combine({'expected': worker_tools_preview.plan}) | to_json }}"
+          when: not ansible_check_mode
+          register: worker_tools_command
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Require a valid diagnostic transaction result
+          platform_rke2_worker_tools_result:
+            phase: apply
+            desired: "{{ worker_tools_desired }}"
           when: not ansible_check_mode
           register: worker_tools_action
-          changed_when: (worker_tools_action.stdout | from_json).changed
-          no_log: true
 
     - name: Verify the worker diagnostic package result
       ansible.builtin.assert:
         that:
           - >-
             worker_tools_desired | length == 0 or
-            ((worker_tools_preview.stdout | from_json).desired == worker_tools_desired and
-             (worker_tools_preview.stdout | from_json).changed is boolean and
-             (ansible_check_mode or
-              (worker_tools_action.stdout | from_json) == (worker_tools_preview.stdout | from_json)))
+            (worker_tools_preview.plan.desired == worker_tools_desired and
+             worker_tools_preview.plan.changed is boolean and
+             (ansible_check_mode or worker_tools_action.plan == worker_tools_preview.plan))
         quiet: true

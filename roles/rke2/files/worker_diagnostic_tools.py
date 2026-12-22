@@ -13,6 +13,7 @@ from types import ModuleType
 TOOLS = {"tcpdump", "traceroute"}
 STATE = Path("/var/lib/platform-config/rke2-worker-diagnostic-tools")
 POLICY_SHA256 = "c32d24dc5f1de52199987ffc85c83afed78a01687d1da65d47ba2a76f5ceb5c1"
+STAGE = "input"
 
 
 def require(condition, reason):
@@ -136,18 +137,24 @@ def nevra(package):
 
 
 def transact(base, added, plan, current, owned):
+    global STAGE
     import dnf.db.group
     import libdnf.transaction
 
     if added:
+        STAGE = "download"
         base.download_packages(added)
+        STAGE = "signature"
         for package in added:
             require(package.repo.gpgcheck and package.verifyLocalPkg()
                     and base.package_signature_check(package)[0] == 0, "RPM verification failed")
+    STAGE = "pre-transaction"
     require(installed(TOOLS) == current and ownership(current) == owned, "state changed before transaction")
     expected = sorted((item.action, item.nevra) for item in base.transaction)
+    STAGE = "transaction"
     begin_transaction(plan)
     tid = base.do_transaction()
+    STAGE = "verification"
     require(tid, "missing DNF history")
     record, = base.history.old([tid])
     items = list(dnf.db.group.RPMTransaction(base.history, record._trans))
@@ -159,6 +166,7 @@ def transact(base, added, plan, current, owned):
             and all(name not in after for name in plan["remove"])
             and all(after.get(name) == current.get(name)
                     for name in TOOLS - set(plan["install"] + plan["remove"])), "RPM postcondition failed")
+    STAGE = "receipts"
     for name in plan["install"]:
         write_new(name, after[name])
     for name in plan["remove"]:
@@ -221,47 +229,72 @@ def configure(dnf, mode, root):
 
 
 def run(mode, request):
+    global STAGE
+    STAGE = "input"
     require(mode in ("plan", "apply"), "invalid mode")
     desired = request["desired"]
     validate(desired, request["baseline"])
+    STAGE = "rpm-state"
     current = installed(TOOLS)
+    STAGE = "receipts"
     owned = ownership(current)
     plan = decisions(desired, current, owned)
     if not plan["changed"]:
+        STAGE = "projection"
         require(mode == "plan" or plan == request["expected"], "plan changed")
         return plan
 
+    STAGE = "policy"
+    policy, expected = reviewed_policy(request)
+    STAGE = "configuration"
     import dnf
 
-    policy, expected = reviewed_policy(request)
     with tempfile.TemporaryDirectory(prefix="worker-tools-", dir="/var/tmp") as root:
         conf, paths = configure(dnf, mode, root)
         with dnf.Base(conf) as base:
+            STAGE = "plugins"
             base.init_plugins()
             base.pre_configure_plugins()
             base.read_all_repos()
             base.configure_plugins()
             for repo in base.repos.iter_enabled():
                 repo.skip_if_unavailable = False
+            STAGE = "sources"
             check_sources(base, policy, expected, request["releasever"], paths)
             # DNF 4 disables every enabled repo when load_available_repos=False.
             # Require the same reviewed sources through removal-only solves too.
-            base.fill_sack(load_system_repo=True, load_available_repos=True)
+            STAGE = "metadata"
+            try:
+                base.fill_sack(load_system_repo=True, load_available_repos=True)
+            except dnf.exceptions.RepoError:
+                STAGE = "repository-metadata"
+                raise
+            STAGE = "post-metadata-sources"
             check_sources(base, policy, expected, request["releasever"], paths)
+            STAGE = "resolve"
             added = resolve(base, plan, current)
+            STAGE = "projection"
             require(all(p.repoid in expected for p in added), "unreviewed install source")
             if mode == "apply":
                 require(plan == request["expected"], "plan changed")
+                STAGE = "pre-transaction"
                 check_sources(base, policy, expected, request["releasever"], paths)
                 transact(base, added, plan, current, owned)
+            STAGE = "cleanup"
     return plan
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    try:
-        require(os.geteuid() == 0, "root required")
-        print(json.dumps(run(sys.argv[1], json.load(sys.stdin)), sort_keys=True))
-    except Exception:
-        # Native diagnostics may contain private repository configuration.
-        sys.exit("Worker diagnostic transaction refused; review policy, RPMs and retained state.")
+    # libdnf writes directly to the standard descriptors, including on RepoError.
+    # Reserve the original stdout exclusively for a plan or a fixed failure stage.
+    with os.fdopen(os.dup(1), "wb") as result, open(os.devnull, "wb") as quiet:
+        os.dup2(quiet.fileno(), 1)
+        os.dup2(quiet.fileno(), 2)
+        try:
+            require(os.geteuid() == 0, "root required")
+            output = encode(run(sys.argv[1], json.load(sys.stdin)))
+        except Exception:
+            result.write((STAGE + "\n").encode("ascii"))
+            sys.exit(1)
+        result.write(output)

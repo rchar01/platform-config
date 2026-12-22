@@ -6,6 +6,7 @@ import sys
 import pytest
 import yaml
 
+from plugins.action.platform_rke2_worker_tools_result import STAGES, decode
 from test_rke2_cilium_preflight_operation import STUB, ci_transport
 from test_rke2_deployment_runner_operations import CI_ENV, run_launcher
 
@@ -112,9 +113,32 @@ def worker_program(repo_root):
     return fake + "\n" + source.replace("/var/lib/platform-config/rke2-worker-diagnostic-tools", "state")
 
 
-def test_real_plays_install_and_selective_removal(
-    repo_root, isolated_test_dir, worker_program, namespace_root_runner,
-):
+def test_helper_response_validation():
+    desired = {"tcpdump": "present"}
+    packages = {"tcpdump": "tcpdump-14:4.99.4-10.el10.x86_64", "libpcap": "libpcap-14:1.10.4-7.el10.x86_64"}
+    plan = dict(desired=desired, install=["tcpdump"], remove=[], preserved=[], changed=True, packages=packages)
+    command = dict(rc=0, stdout=json.dumps(plan, sort_keys=True), stderr="")
+    assert decode(command, desired) == (plan, None)
+    for stage in STAGES:
+        assert decode(dict(command, rc=1, stdout=stage), desired) == (None, stage)
+    for fault in (None, {}, {"rc": True}, {"rc": 2, "stdout": "metadata"}, {"rc": 1},
+                  {"rc": 1, "stdout": "repository-metadata\nSENSITIVE"}, {"stderr": "SENSITIVE"},
+                  {"failed": True}, {"unreachable": True}, {"skipped": True}):
+        raw = command | fault if fault else fault
+        assert decode(raw, desired) == (None, "execution")
+    invalid = ["", "invalid", "[]", "x" * 65537, '{"changed": true, ' + command["stdout"][1:]]
+    for change in ({"changed": 1}, {"changed": False}, {"desired": {}}, {"unexpected": "SENSITIVE"},
+                   {"remove": ["tcpdump"]}, {"install": ["tcpdump", "tcpdump"]}, {"preserved": ["tcpdump"]},
+                   {"install": ["wget"]}, {"packages": {}}, {"packages": {"tcpdump": "other-1:0-2.x86_64"}},
+                   {"packages": packages | {"extra": "extra-1:0-2.x86_64\nSENSITIVE"}},
+                   {"packages": packages | {f"p{i}": f"p{i}-0:1-1.noarch" for i in range(63)}}):
+        invalid.append(json.dumps(plan | change, sort_keys=True))
+    for output in invalid:
+        assert decode(dict(command, stdout=output), desired) == (None, "invalid-result")
+
+
+@pytest.fixture
+def worker_play(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
     root = isolated_test_dir
     for name in ("scripts", "plugins", "ansible.cfg"):
         (root / name).symlink_to(repo_root / name)
@@ -167,8 +191,50 @@ raise AssertionError("non-worker access")
             environment=CI_ENV | {"ANSIBLE_SSH_PIPELINING": "true", "ANSIBLE_ROLES_PATH": str(root / "roles")},
             timeout=120)
 
-    first = root / "agent-a"
-    second = root / "agent-b"
+    return run, root / "agent-a", root / "agent-b"
+
+
+def test_real_plays_reject_preview_and_apply_errors(worker_play):
+    run, first, second = worker_play
+    selected = {"tcpdump": "present"}
+    for action, fault, stage in (
+        ("plan", "metadata", "repository-metadata"),
+        ("plan", "malformed", "invalid-result"),
+        ("plan", "bad-output", "execution"),
+        ("apply", "bad-signature", "signature"),
+        ("apply", "malformed-apply", "invalid-result"),
+    ):
+        (first / "fault").write_text(fault)
+        refused = run(action, selected).assert_failure()
+        output = refused.stdout + refused.stderr
+        assert "from_json" not in output and "SENSITIVE_REPO_URL" not in output
+        assert f"[stage={stage}]" in output, output
+        assert "Overall: FAIL" in output and "rescued=1" not in output
+        if action == "apply":
+            summary = " ".join(refused.stdout.split())
+            assert "agent-a agent worker-tools-apply FAIL 0 1 0 FAIL" in summary
+            for phase in PHASES[3:]:
+                assert f"agent-a agent {phase} FAIL - - - FAIL" in summary
+        assert not (first / "state").exists() and not (second / "state").exists()
+        assert json.loads((first / "rpms.json").read_text()) == {"rke2-agent": 1}
+        assert json.loads((second / "rpms.json").read_text()) == {"rke2-agent": 1, "tcpdump": 5}
+
+
+def test_apply_rechecks_every_preview_before_any_transaction(worker_play):
+    run, first, second = worker_play
+    (first / "fault").write_text("second-preview")
+    result = run("apply", {"traceroute": "present"}).assert_failure()
+    assert (first / "previewed").exists()
+    assert "[stage=repository-metadata]" in result.stdout
+    assert "SENSITIVE_REPO_URL" not in result.stdout + result.stderr
+    for worker in (first, second):
+        assert not (worker / "attempted-apply").exists()
+        assert not (worker / "state").exists()
+        assert "traceroute" not in json.loads((worker / "rpms.json").read_text())
+
+
+def test_real_plays_install_and_selective_removal(worker_play):
+    run, first, second = worker_play
     selected = {"tcpdump": "present"}
     run("apply", selected, policy_ok=False).assert_failure()
     preview = run("plan", selected).assert_success()
@@ -176,12 +242,15 @@ raise AssertionError("non-worker access")
     assert not (first / "state").exists() and not (second / "state").exists()
     applied = run("apply", selected).assert_success()
     assert "server-a" not in applied.stdout
+    summary = " ".join(applied.stdout.split())
+    assert "agent-a agent worker-tools-apply PASS 1 0 0 PASS" in summary
+    assert "agent-b agent worker-tools-apply PASS 0 0 0 PASS" in summary
     assert (first / "state/tcpdump").stat().st_mode & 0o777 == 0o600
     assert not (second / "state").exists()
     assert json.loads((first / "rpms.json").read_text()) == {"rke2-agent": 1, "tcpdump": 123, "libpcap": 123}
     for phase in PHASES[3:]:
         for host in WORKERS:
-            assert f"{host} agent {phase} PASS 0 0 0 PASS" in " ".join(applied.stdout.split())
+            assert f"{host} agent {phase} PASS 0 0 0 PASS" in summary
     run("apply", {}).assert_success()
     assert (first / "state/tcpdump").exists()
     run("apply", {"tcpdump": "absent"}).assert_success()
@@ -200,6 +269,9 @@ def test_transaction_refusals(repo_root, isolated_test_dir, worker_program, name
             [sys.executable, "-I", "-c", worker_program, mode],
             environment={"SYNTHETIC_WORKER": str(work), "REQUEST": json.dumps(request)})
         assert "SENSITIVE_REPO_URL" not in result.stdout + result.stderr
+        if result.returncode:
+            assert result.returncode == 1 and not result.stderr
+            assert result.stdout in {stage + "\n" for stage in STAGES}
         return result
 
     worker_program = worker_program.replace("json.load(sys.stdin)", 'json.loads(os.environ["REQUEST"])')
