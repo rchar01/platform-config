@@ -1,44 +1,87 @@
-# Roles
+# Role Catalog
 
-Roles are intentionally variable-driven. Real environment values come from `platform-private`; public role defaults must remain non-secret. Software installed directly by a role must be version-pinned through role variables unless an explicit one-off discovery override exists. OS package roles accept configurable package specs; reproducible OS package versions require pinned repositories, snapshots, or versionlock outside individual role defaults.
+Follow a role name to its README or, where there is no role guide, its task
+entry point. Start with the [operation catalog](operations/README.md) to
+choose an approved caller. Some playbooks call only specific tasks; invoking
+the entire role can trigger additional dependencies or service changes.
 
-- `rocky_repository_policy`: optional read-only validation of the exact effective DNF release version, enabled repository IDs, origins, local signing-key URLs, and signature-check settings. HTTPS is the default; an explicit disabled-by-default HTTP `baseurl` exception retains exact comparison and local-key enforcement without authenticating metadata transport. Mirrorlists, metalinks, and signing keys remain strict. Package-consuming roles depend on this gate; when private inventory enables it, repository drift fails before package operations. It never edits repository definitions or loads repository metadata, does not verify signing-key bytes, and URL validation alone does not make mutable mirror content immutable.
-- `common`: shared OS defaults such as timezone, platform directories, optional managed `/etc/hosts` aliases, baseline logrotate compression, and optional MOTD. MOTD removal is explicit through `platform_motd_remove_when_empty`.
-- `users`: optional automation and admin users from inventory variables. When keys or groups are configured, defaults favor exact managed state rather than additive access, and previously managed admin sudo/key entries are pruned from a host manifest.
-- `ssh`: SSH server installation, service management, and managed drop-ins. Previously managed drop-ins are pruned when `ssh_config_dropins_prune_managed` is true.
-- `packages`: additive common package installation from `platform_base_packages`. Package removal is intentionally not automatic. The public examples keep the shared baseline small; role-specific runtime packages belong in role variables, not the global base package list.
-- `root_lvm`: optional desired-state management for an LVM-backed root filesystem. It can converge template-created root partitions, PVs, LVs, and filesystems to consume the declared boot disk capacity. It is disabled by default and requires explicit private inventory variables for the target disk, partition, PV, VG, and LV.
-- `firewalld`: installs firewalld and its Python bindings, verifies binding imports, and manages systemd enabled/runtime state. The default baseline is disabled and stopped while service roles maintain permanent rules offline; inventories can opt into active enforcement after validating live rules. Previously managed generic entries are pruned when `firewalld_prune_managed` is true. See [Firewalld Readiness And Enablement](firewalld.md) for the future activation workflow.
-- `chrony`: chrony installation and service management.
-- `storage_volume`: LVM-backed persistent storage volume management. It uses stable private disk paths, creates XFS filesystems by default, and mounts by filesystem UUID. Optional multi-volume layouts provide one disk/VG initialization decision, explicit allocation bounds, and required unallocated VG headroom. A guarded `reuse_existing_vg: true` layout can add missing LVs to a reviewed existing one-PV VG only after read-only canonical-device, topology, identity, existing-LV/filesystem, and aggregate free-space checks; it requires `initialize: false` and never changes partitions or VG membership.
-- `nfs_client`: client-side NFS mount management from `nfs_client_mounts`.
-- `container_runtime_kernel`: environment-neutral OverlayFS prerequisite for container runtimes. It manages an auditable, enabled-by-default systemd policy exception without changing third-party modprobe configuration, and its opt-out proves normal module loading before fail-closed removal.
-- `podman_registry_remaps`: Optional rootful Podman logical-prefix registry remaps without package, storage, socket, kernel, or service lifecycle changes. Empty configuration removes only its role-owned drop-in.
-- `podman_host`: Podman host foundation for service containers. It depends on `podman_registry_remaps` and `container_runtime_kernel`, requires and verifies an exact Podman NEVRA, supports deliberate downgrade, manages the corresponding DNF versionlock while preserving unrelated locks, creates the system Quadlet directory, and manages the Podman socket when `podman_host_socket_manage` is true.
-- `registry_client_tools`: Pinned client tooling for registry smoke tests on `registry_clients`, currently Helm for OCI chart push/pull checks.
-- `pki_host_local_certificate`: operator-only target-local Zot and pristine OpenBao certificate lifecycles. It installs schema-3 four-file trust and uses inventory-selected direct GitLab package transport or issue-only fixed target-local filesystem exchange for schema-2 requests and responses. It installs a digest-pinned reviewed validation CA, recovers activation journals, and validates only its fixed adapters locally. OpenBao activation remains per-node, inactive, and masked outside the validation transaction. Ansible never carries request, response, token, or private-key bytes.
-- `zot_registry`: Zot OCI registry deployment as a system Podman Quadlet service with operation-aware, target-state-derived dormant, managed, or authenticated host-local TLS custody, optional htpasswd authentication, optional UI, persistent storage, service lifecycle, and guarded broad or source-scoped firewalld management.
-- `openbao`: disabled-by-default three-node OpenBao `2.6.1` service foundation with immutable image identity, host networking, strict retry-join TLS, storage-mount preflight, native candidate validation, and reconciled backend/cluster firewall policy. The guarded OpenBao playbook can stage the complete foundation only for the full three-node group while all services remain stopped.
-- `openbao_haproxy`: disabled-by-default native HAProxy `3.0` foundation for OpenBao TCP passthrough, active-only strict HTTPS backend checks, source-restricted metrics, atomic candidate validation, and reconciled listener firewall policy. The guarded OpenBao staging playbook invokes it after the direct service role and before Keepalived.
-- `monitoring_haproxy`: disabled-by-default host-native monitoring HAProxy lifecycle. It validates the complete frontend/backend authorization contract, installs and version-locks exact HAProxy `3.0.5`, publishes PKI/config/map content-addressed bundles only after native validation, atomically switches and rolls back active generations, adds SELinux listener labels, reconciles manifest-owned firewalld rules, and keeps service activation behind explicit lifecycle and live-firewall readiness gates. Disposable fixtures cover exact rendered behavior and Rocky systemd convergence without authorizing managed-host rollout.
-- `monitoring_postgres`: disabled-by-default initial PostgreSQL/Patroni config and Quadlet staging. The exact three-host monitoring selection passes a read-only barrier for local-address binding and exact preloaded-image identity, empty mounted data/WAL, target-local PKI and protected credentials before either file is published. Exact source replay is supported while the unit remains absent; no image pull, daemon reload, service start or database initialization. See its [runtime qualification limits](../roles/monitoring_postgres/README.md#qualification-handoff) before further lifecycle work.
-- `openbao_status`: controller-side, read-only OpenBao status gate requiring one initialized and unsealed active node, two initialized and unsealed standbys, exactly three expected Raft voters, stable leadership and configuration index, strict direct-node TLS, and an outside-Git token limited to reading `sys/storage/raft/configuration` and the root-protected `sys/audit` inventory.
-- `gitlab_ce`: GitLab CE deployment as a system Podman Quadlet service with HTTPS, persistent storage, Git-over-SSH port mapping, service lifecycle, and permanent firewalld port management.
-- `gitlab_runner`: GitLab Runner deployment as a system Podman Quadlet service. It registers one executor with a pre-created runner authentication token stored outside Git. The default shell mode is socket-free; an explicit Docker mode can mount the role-managed rootful Podman socket into the manager only, requires immutable job images and per-build networking, and keeps privileged jobs, host bind volumes, and job-level socket access disabled.
-- `node_exporter`: Prometheus Node Exporter installation as a host systemd service for VM-level metrics without requiring Podman on Kubernetes nodes.
-- `grafana_alloy`: disabled-by-default single host-native Grafana Alloy `1.18.1` process owner. It pins the official RPM by SHA-256 and exact NEVRA, validates the complete candidate before replacement, and accepts typed feature contributions. The guarded OpenBao-observer playbook can stage or explicitly activate it on all three OpenBao hosts without activating OpenBao itself.
-- `platform_external_probe`: disabled-by-default, detect-only strict HTTPS, read-only PostgreSQL-primary, Garage semantic-canary, and node-local VIP-ownership contribution for the shared Alloy process. The guarded OpenBao-observer workflow composes it before Alloy and derives all configured timer states from one explicit activation selector. It never repairs, promotes, fences, or changes Keepalived eligibility.
-- `monitoring_stack`: retired combined Prometheus, Loki, and Grafana implementation retained temporarily while replacement HA roles are developed. No active playbook invokes it.
-- `monitoring_etcd_status`: strict read-only three-member marker, bundle, persistent enablement, service, container, membership, leadership, and direct mTLS endpoint status gate.
-- `rke2`: RKE2 Kubernetes base cluster installation for server and agent nodes. It requires an explicit `rke2_version` pin by default, preserves guarded kernel-module package and reboot handling, consumes the shared container-runtime OverlayFS policy after kernel verification, manages `br_netfilter` and Kubernetes sysctls, and supports Calico, external token files, registry CA configuration, and permanent firewalld rules. Bundled Traefik is the default platform ingress controller and is configured with fixed NodePorts for the external workload load balancer. `platform_ingress_controller: none` supports fresh ingress-free installation and actively checks absence; existing Traefik uses the separate [guarded migration](rke2-ingress-none.md).
-- `rke2_kube_vip`: RKE2 kube-vip API HA add-on. It writes a pinned kube-vip HelmChart manifest to the RKE2 bootstrap server, keeps service LoadBalancer support disabled by default, and verifies the API VIP routes through the configured server interface.
-- `rke2_kyverno`: optional standalone [Kyverno controller installation and smoke](../roles/rke2_kyverno/README.md).
-- `rke2_gitlab_runner`: disabled-by-default GitLab Runner add-on for RKE2. It reconciles outside-Git authentication and CA inputs into Kubernetes Secrets, writes a pinned HelmChart manifest, uses explicit namespace-scoped manager RBAC and a separate API-token-free job ServiceAccount, and excludes control-plane nodes from manager and job scheduling.
-- `rke2_gitlab_deployment_runners`: additive, empty-by-default apps/platform acceptance runners with separate manager/job namespaces and projected job identities. External Ansible owns RBAC, exact egress NetworkPolicies and native job Pod admission. Apps exercises a fixed ConfigMap; platform exercises a reserved Namespace/CRD. Includes all-server ownership guards, check mode and read-only smoke; it neither broadens the legacy Runner nor grants general application/cluster administration.
-- `kong_ingress`: optional RKE2 HelmChart-based Kong Gateway and Kong Ingress Controller alternative for classic Kubernetes `Ingress`. Selecting it disables packaged RKE2 ingress controllers. It exposes the same fixed HTTP/HTTPS NodePorts as Traefik and intentionally defers Gateway API CRDs to a later platform phase.
-- `haproxy_workload_lb`: native HAProxy workload load balancer for external VM-to-worker NodePort traffic. It models the production F5 pattern by forwarding `80/tcp` and `443/tcp` to the selected Kubernetes ingress controller's worker NodePorts.
-- `keepalived_vip`: disabled-by-default shared unicast VRRP foundation for OpenBao and monitoring. It enforces all-`BACKUP` plus a five-minute delayed automatic failback, exact package identity, hard-fault local HAProxy/listener tracking, peer-scoped protocol `112` firewall policy, and native candidate validation while leaving service activation to later acceptance gates.
-- `bastion_host`: base package installation and `/opt/platform` layout creation.
-- `k8s_bastion_access`: installs external Kubernetes CLI tools, copies the vendored `platform-k8s-bastion` runtime, writes `/etc/bastion` files from private inputs, installs the login profile, configures policy-driven users, and manages bastion systemd services/timers.
+Use public defaults for variable names and types. Keep environment values in
+[private configuration](private-workflow.md). Pin software installed by roles.
+For OS packages, use reviewed repositories, snapshots or version locks when
+exact versions matter.
 
-See [Kubernetes Bastion](k8s-bastion.md) for the detailed bastion role workflow.
+## Hosts and Storage
+
+| Role | Responsibility |
+| --- | --- |
+| [`common`](../roles/common/README.md) | OS defaults, directories, DNF variable metadata, host aliases, log rotation and MOTD. |
+| [`users`](../roles/users/README.md) | Inventory accounts, groups, sudo and authorized keys, including pruning managed access. |
+| [`ssh`](../roles/ssh/README.md) | SSH server, service and managed configuration drop-ins. |
+| [`chrony`](../roles/chrony/README.md) | Time synchronization service. |
+| [`packages`](../roles/packages/README.md) | Additive base packages. |
+| [`rocky_repository_policy`](../roles/rocky_repository_policy/README.md) | Read-only admission of configured package sources before package changes. |
+| [`firewalld`](../roles/firewalld/README.md) | Daemon lifecycle and managed rules. Offline policy needs separate [enablement](firewalld.md). |
+| [`root_lvm`](../roles/root_lvm/README.md) | Opt-in growth of an existing LVM root filesystem. |
+| [`storage_volume`](../roles/storage_volume/README.md) | Persistent volume groups, logical volumes, filesystems and mounts. Check [disk selection](storage-check.md) first. |
+| [`nfs_client`](../roles/nfs_client/README.md) | Inventory-managed NFS mounts. |
+| [`container_runtime_kernel`](../roles/container_runtime_kernel/README.md) | Shared OverlayFS prerequisite and explicit kernel policy exception. |
+| [`podman_registry_remaps`](../roles/podman_registry_remaps/README.md) | Rootful registry remaps, independent of service lifecycle. |
+| [`podman_host`](../roles/podman_host/README.md) | Pinned Podman, version lock, storage, Quadlet directory and optional socket. |
+
+## GitLab, Registry and Certificates
+
+| Role | Responsibility |
+| --- | --- |
+| [`gitlab_ce`](../roles/gitlab_ce/tasks/main.yml) | Host-native Podman Quadlet, persistent GitLab CE data, HTTPS and SSH. See [homelab](operator-runbook.md#homelab-bring-up). |
+| [`gitlab_runner`](../roles/gitlab_runner/README.md) | Runner manager and registration; shell by default or explicit Docker executor. |
+| [`zot_registry`](../roles/zot_registry/README.md) | Zot storage, TLS, authentication, UI, service and firewall. |
+| [`registry_ca_trust`](../roles/registry_ca_trust/README.md) | Reviewed, digest-pinned Rocky system CA anchor and trust refresh. |
+| [`registry_client_tools`](../roles/registry_client_tools/README.md) | Pinned Helm client for OCI chart tests. Podman is separate. |
+| [`pki_host_local_certificate`](../roles/pki_host_local_certificate/README.md) | Host-local request, signed response, activation or issue-only client staging depending on the adapter. |
+
+## RKE2
+
+| Role | Responsibility |
+| --- | --- |
+| [`rke2`](../roles/rke2/README.md) | Server and agent installation, networking, registry settings and kernel prerequisites. |
+| [`rke2_kube_vip`](../roles/rke2_kube_vip/README.md) | API VIP, HelmChart and leader election. |
+| [`rke2_gitlab_runner`](../roles/rke2_gitlab_runner/README.md) | Optional Kubernetes executor, namespace-scoped manager and token-free job identity. |
+| [`rke2_gitlab_deployment_runners`](../roles/rke2_gitlab_deployment_runners/README.md) | Separate Apps and Platform acceptance profiles with RBAC, network and admission controls. |
+| [`rke2_kyverno`](../roles/rke2_kyverno/README.md) | Standalone Kyverno controller installation and smoke. |
+| [`rke2_kube_bench`](../roles/rke2_kube_bench/README.md) | Pinned node-native assessment tooling and separate report-only runs. |
+| [`kong_ingress`](../roles/kong_ingress/README.md) | Optional Kong controller for classic Kubernetes Ingress. |
+| [`haproxy_workload_lb`](../roles/haproxy_workload_lb/README.md) | External HTTP/HTTPS forwarding to worker NodePorts. |
+
+## Bastion
+
+| Role | Responsibility |
+| --- | --- |
+| [`bastion_host`](../roles/bastion_host/README.md) | Base packages and `/opt/platform` layout. |
+| [`rocky_security_baseline`](../roles/rocky_security_baseline/tasks/) | [Bastion-only RPM baseline](k8s-bastion-security-baseline.md) and boot default; separate fresh and maintenance tasks. |
+| [`k8s_bastion_access`](../roles/k8s_bastion_access/README.md) | Installs the vendored runtime, CLI tools, policy, login integration and timers. |
+| [`bootstrap_token_issuer_staging`](../roles/bootstrap_token_issuer_staging/tasks/main.yml) | Isolated [issuer staging and rollback validation](bootstrap-token-issuer-staging.md). |
+
+## OpenBao and Shared VIP
+
+| Role | Responsibility |
+| --- | --- |
+| [`openbao`](../roles/openbao/README.md) | Pristine stopped service staging and dedicated guarded lifecycle tasks. |
+| [`openbao_status`](../roles/openbao_status/README.md) | Read-only TLS, health, Raft and audit checks, including explicit SSH-local modes. |
+| [`openbao_haproxy`](../roles/openbao_haproxy/README.md) | TCP passthrough, active backend checks, metrics and guarded frontend activation. |
+| [`keepalived_vip`](../roles/keepalived_vip/README.md) | Unicast VRRP and local HAProxy tracking shared with monitoring. |
+| [`openbao_kubernetes_auth`](../roles/openbao_kubernetes_auth/README.md) | Separate opt-in reconciliation of one Kubernetes authentication declaration. |
+
+## Monitoring
+
+Check the [support status](services/monitoring/README.md) before selecting a playbook.
+
+| Role | Responsibility |
+| --- | --- |
+| [`monitoring_etcd`](../roles/monitoring_etcd/README.md) | Dedicated three-member etcd: prerequisite checks, staging and separate lifecycle paths. |
+| [`monitoring_etcd_status`](../roles/monitoring_etcd_status/README.md) | Read-only markers, service, membership, leadership and mTLS checks. |
+| [`monitoring_postgres`](../roles/monitoring_postgres/README.md) | Initial PostgreSQL/Patroni source and Quadlet staging only. |
+| [`monitoring_haproxy`](../roles/monitoring_haproxy/README.md) | Native proxy, authenticated bundles, SELinux and firewall policy. |
+| [`grafana_alloy`](../roles/grafana_alloy/README.md) | Host-native Alloy configuration and guarded process lifecycle. |
+| [`platform_external_probe`](../roles/platform_external_probe/README.md) | Alloy observer inputs and detect-only checks, including a Garage write/read/delete canary. |
+| [`node_exporter`](../roles/node_exporter/tasks/main.yml) | Host systemd service for VM metrics. |
+| [`monitoring_stack`](../roles/monitoring_stack/tasks/main.yml) | Retired combined stack. Deployment is blocked. |

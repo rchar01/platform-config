@@ -1,6 +1,12 @@
 # Private Workflow
 
-Use this document for production-grade local operator runs with private configuration from `platform-private` and local secrets from `~/.config/platform-infrastructure/`.
+Use this guide on a controller with approved private configuration. For a public
+checkout, follow [Getting Started](getting-started.md) instead.
+
+**Before running anything:** use a fresh shell per environment. Verify the
+inventory graph, target scope and service lifecycle. The default Make playbook
+is `site.yml`. Dev full-site runs are blocked; earlier plays can still change
+hosts. See [Full Site Runs](operator-runbook.md#full-site-runs).
 
 For the full command sequence, including `platform-infra` handoff, per-environment bring-up order, service smoke checks, and GitLab root password handling, see [Operator Runbook](operator-runbook.md).
 
@@ -33,7 +39,6 @@ Private `platform-private/config` contains real non-secret operational inputs:
 - access policies
 - optional `container.hostaliases` entries in `hostname:IPv4` form for private
   names required by development-container controller checks
-- vault-encrypted secrets
 
 Local outside-Git config contains secret material such as real admin kubeconfigs, token files, vault password files, and private keys:
 
@@ -68,9 +73,6 @@ platform-private/
         dev/
           access-policy.yaml
           ca.crt
-    vault/
-      homelab.yml
-      dev.yml
 
 ~/.config/platform-infrastructure/
   config/
@@ -81,72 +83,52 @@ platform-private/
         admin.kubeconfig
 ```
 
-The `*.ansible.env` files should set paths and environment selection only. Do not put secret values in them.
+Start from the [environment templates](../examples/private-config/README.md).
+The `*.ansible.env` files set paths and environment selection only. They are
+sourced as shell code; review each file before use. Keep secret values out.
 
 ## Environment Files
 
-Run commands from the `platform-config` repository root. The examples use the
-sibling private repository by default; set `PLATFORM_PRIVATE_CONFIG_ROOT` to an
-absolute config-directory path before sourcing a file when using another
-layout.
+Run Make from the repository root on the workstation. Use the matching
+[dev](../examples/private-config/dev.ansible.env.example) or
+[homelab](../examples/private-config/homelab.ansible.env.example) file in
+`../platform-private/config/` without its `.example` suffix.
 
-Homelab example:
+| Setting | Where it applies |
+| --- | --- |
+| `ENV`, `ENV_FILE`, `INVENTORY` | Make selects the environment (default `homelab`), checks that both files exist on the workstation and passes the inventory with `-i`. Both paths must also resolve inside the container. |
+| `PLATFORM_CONFIG_PRIVATE_ROOT` | Host path to the **private repository** mounted at `/platform-private` by the development wrapper. Set before launching it. |
+| `PLATFORM_PRIVATE_CONFIG_ROOT` | Path to the **config directory** used by the templates in the shell sourcing them. From `/workspace`, the default `../platform-private/config` resolves inside the container. |
+| `PLATFORM_INFRASTRUCTURE_CONFIG_DIR` | Controller-visible location of outside-Git inputs. The wrapper mounts the host secret root read-only under the container home. |
 
-```bash
-export PLATFORM_PRIVATE_CONFIG_ROOT="${PLATFORM_PRIVATE_CONFIG_ROOT:-../platform-private/config}"
-export PLATFORM_INFRASTRUCTURE_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/platform-infrastructure/config"
-export PLATFORM_CONFIG_ENVIRONMENT="homelab"
-export PLATFORM_CONFIG_INVENTORY="$PLATFORM_PRIVATE_CONFIG_ROOT/inventories/homelab/hosts.yml"
-```
-
-Dev example:
-
-```bash
-export PLATFORM_PRIVATE_CONFIG_ROOT="${PLATFORM_PRIVATE_CONFIG_ROOT:-../platform-private/config}"
-export PLATFORM_INFRASTRUCTURE_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/platform-infrastructure/config"
-export PLATFORM_CONFIG_ENVIRONMENT="dev"
-export PLATFORM_CONFIG_INVENTORY="$PLATFORM_PRIVATE_CONFIG_ROOT/inventories/dev/hosts.yml"
-```
-
-Source the matching file before native Ansible operations:
-
-```bash
-source ../platform-private/config/homelab.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml
-```
-
-Use a new shell or source the matching env file whenever switching environments.
+Make sources the file inside the container. An exported host variable is not
+automatically forwarded by the wrapper. For custom layouts verify both views.
 
 ## Helper Scripts
 
-The helper scripts source the matching private env file automatically when it exists:
+Use the Make targets below for normal validation. If using the legacy helpers
+inside `make shell`, inventory selection is, in descending priority:
 
-```bash
-./scripts/run-homelab.sh
-./scripts/run-dev.sh
-./scripts/ansible-ping.sh
-```
+1. Leading `-i PATH` or `--inventory PATH` on `scripts/run-homelab.sh` and
+   `scripts/run-dev.sh`; the first positional path on `scripts/ansible-ping.sh`.
+2. A nonempty caller `PLATFORM_CONFIG_INVENTORY`.
+3. The value in the sourced environment file, if present. Override its location
+   with `PLATFORM_CONFIG_ENV_FILE` inside the container.
+4. The environment's default private `hosts.yml`.
 
-The repository Makefile provides the same environment-aware operations with documented targets:
+Use a fresh shell when switching environments. The helpers refuse to reuse
+an inventory if the caller's `PLATFORM_CONFIG_ENVIRONMENT` conflicts with
+the selected environment. A leading explicit path supersedes that inherited
+inventory. The `run-*` scripts also reject a loaded environment name that
+disagrees with the script. These checks cannot identify an unlabeled or
+incorrectly labeled inventory. Inspect the graph before use and never append
+additional inventory arguments.
 
-```bash
-make help
-make inventory ENV=homelab
-make ping ENV=dev
-make check ENV=dev PLAYBOOK=playbooks/registry.yml
-make apply ENV=homelab PLAYBOOK=playbooks/gitlab.yml
-```
-
-Explicit environment variables or command-line inventory arguments still take precedence:
-
-```bash
-PLATFORM_CONFIG_INVENTORY=../platform-private/config/inventories/homelab/hosts.yml \
-  ./scripts/run-homelab.sh --check --diff
-```
-
-```bash
-./scripts/run-dev.sh --inventory ../platform-private/config/inventories/dev/hosts.yml --check
-```
+The ping helper uses `PLATFORM_CONFIG_ENVIRONMENT` (default `homelab`) to
+locate the env file and contacts **all hosts** by default. Both `run-*` scripts execute
+the entire site unless constrained; a bare invocation applies changes. Avoid
+`run-dev.sh` while combined monitoring is blocked. Use the
+[operation catalog](operations/README.md) for guarded service actions.
 
 ## OpenBao Without DNS
 
@@ -154,8 +136,10 @@ DNS infrastructure is optional for OpenBao; the service hostname and its TLS
 identity are required. Keep `openbao_service_dns` set to the reviewed service
 hostname present in the certificate's DNS SANs. Static host mappings change
 address resolution, not certificate identity or CA trust. For VIP qualification,
-the service name must resolve only to the configured VIP from the actual
-controller or CI job environment.
+the service name must resolve only to the configured VIP from the machine
+running the probe. By default this is the controller or CI job. With
+[SSH worker probes](../roles/openbao_haproxy/README.md#ssh-worker-probes)
+verify resolution, routing and pinned trust on the selected RKE2 worker.
 
 Use the existing mechanism for each resolution context, with real values kept
 in private configuration. The examples below use the SAN service hostname
@@ -214,7 +198,7 @@ NSS host mappings; no DNS-free flag is needed. A successful lookup proves only
 name resolution, not routing, TLS, service health, or VIP ownership. Use pre-VIP
 `smoke-openbao` before Keepalived activation; run `smoke-openbao-vip` only after
 successful activation and the reviewed active desired-state handoff described
-in [OpenBao VIP Acceptance](operator-runbook.md#openbao-vip-acceptance).
+in [OpenBao VIP Acceptance](services/openbao/edge.md#openbao-vip-acceptance).
 
 ## Rocky Repository Policy
 
@@ -253,9 +237,10 @@ host. For standalone rendering and schema details, see the
 
 ## Secrets
 
-Do not store unencrypted secret values in this repository.
-
-For production-grade private workflow, keep high-value credentials outside Git under `~/.config/platform-infrastructure/`, in an approved secret manager, or encrypted with Ansible Vault/SOPS when they must live in `platform-private`. The private repository may contain non-secret paths, access policies, CA certificates, and environment-specific config.
+Keep credentials outside **both** public and private Git, including encrypted
+secret bundles. Use `~/.config/platform-infrastructure/` or an approved secret
+manager. Private configuration references secret paths and contains only
+non-secret settings and reviewed public material.
 
 Never commit:
 
@@ -275,25 +260,26 @@ inventory may reference its absolute path through `openbao_status_token_src`,
 but must not contain the token value. Use
 `~/.config/platform-infrastructure/config/openbao/<environment>/status.token`.
 The status identity needs only `read` on `sys/storage/raft/configuration` and
-`read` plus `sudo` on `sys/audit`; the token is read on the controller and is
-not copied to an OpenBao node.
+`read` plus `sudo` on `sys/audit`. The default status path reads the file and
+makes authenticated requests from the controller. The explicit
+[SSH-local completion](../roles/openbao_status/README.md#ssh-local-bootstrap-completion)
+and [active status](../roles/openbao_status/README.md#ssh-local-active-status)
+paths transmit the limited token transiently to the elected active member
+after health checks. Neither installs a token file there.
 
 ## Validation
 
-After sourcing the environment file:
+From the workstation, inspect the graph and parse a selected playbook. These
+commands require private inputs and do not run the plays:
 
 ```bash
-ansible-inventory -i "$PLATFORM_CONFIG_INVENTORY" --graph
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml --syntax-check
+make inventory ENV=dev
+make syntax ENV=dev PLAYBOOK=playbooks/base-os.yml
 ```
 
-For a first run against a clean host, start with:
-
-```bash
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml --check --diff
-```
-
-Then apply from the selected environment only after confirming the target hosts and variables are correct.
+Stop if any hosts, groups or paths differ from the approved environment. Follow
+the [operator runbook](operator-runbook.md#dev-bring-up) for access checks,
+phase ordering, service-specific checks and separate approval before writes.
 
 For bastion validation, follow the [smoke and first-login steps](k8s-bastion.md#smoke-tests)
 in the canonical guide; host smoke alone does not establish human access.

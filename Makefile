@@ -242,11 +242,16 @@ test-openbao-rocky:
 .PHONY: registry-pki-request-publish registry-pki-response-activate syntax-registry-pki-ci
 .PHONY: openbao-pki-request-publish openbao-pki-response-activate
 
-## Run all local static checks
-verify: check-dev-toolchain check-test-container-profile check-container-wrapper yamllint lint test
+.PHONY: check-docs
+## Check documentation links, catalogs and examples offline
+check-docs:
+	@PLATFORM_CONFIG_CONTAINER_PROFILE=test PLATFORM_CONFIG_DEV_IMAGE="$(DEV_IMAGE)" "$(TEST_IN_CONTAINER)" python scripts/check-docs
+
+## Run local checks and the authoritative serial pytest suite
+verify: check-dev-toolchain check-test-container-profile check-container-wrapper check-docs yamllint lint test
 
 ## Run local static checks with supplemental parallel pytest
-verify-parallel: check-dev-toolchain check-test-container-profile check-container-wrapper yamllint lint test-parallel
+verify-parallel: check-dev-toolchain check-test-container-profile check-container-wrapper check-docs yamllint lint test-parallel
 
 ## Create and publish the only target-local schema-2 PKI request
 registry-pki-request-publish: _guard-pki-env _guard-pki-limit _guard-pki-request-ttl

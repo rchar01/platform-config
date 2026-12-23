@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Offline checks for the Markdown conventions used by platform-config."""
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+
+INDEX = "docs/README.md"
+ROLES = "docs/roles.md"
+OPERATIONS = "docs/operations/README.md"
+LAUNCHER = "scripts/platform-config-operation"
+FENCE = re.compile(r"^\s*(```|~~~)(\S*)\s*$")
+LINK = re.compile(r'\]\(<?([^\s)>]+)|<(?:a|img)\b[^>]*?\b(?:src|href)="([^"]+)"')
+REPO_PATH = re.compile(
+    r"(?<![\w./-])(?:\./)?(?:scripts|playbooks|roles|tests|plugins|docs|inventories|migrations|examples)"
+    r"/[\w./-]+(?=[:`'\"\s]|$)"
+)
+SECRET = re.compile(
+    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|"
+    r"^\s*(?:-\s*)?(?:[\w-]+_)?(?:token|password|client-key-data|client-certificate-data):"
+    r"[ \t]*[\"']?(?![\"' \t\n#>{|])\S",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def public_files():
+    # Include new work, exclude ignored inventories and generated scratch trees.
+    output = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    )
+    return {
+        name for name in os.fsdecode(output).split("\0")
+        if name and Path(name).is_file() and not Path(name).is_symlink()
+    }
+
+
+def check_catalogs(pages, files, errors):
+    def compare(path, kind, expected, actual):
+        counts = Counter(actual)
+        for name in sorted(expected - counts.keys()):
+            errors.append(f"{path}: missing {kind}: {name}")
+        for name in sorted(counts.keys() - expected):
+            errors.append(f"{path}: unknown {kind}: {name}")
+        for name, count in counts.items():
+            if count > 1:
+                errors.append(f"{path}: duplicate {kind}: {name}")
+
+    roles = {f.split("/")[1] for f in files if re.match(r"roles/[^/]+/tasks/.+\.ya?ml$", f)}
+    links = re.findall(r"^\| \[`(\w+)`\]\(([^)]+)\)", pages[ROLES], re.MULTILINE)
+    compare(ROLES, "role", roles, [name for name, _ in links])
+    for role, href in links:
+        owner = f"roles/{role}"
+        if f"{owner}/README.md" in files:
+            if href != f"../{owner}/README.md":
+                errors.append(f"{ROLES}: link to {owner}/README.md")
+        elif not href.startswith(f"../{owner}/tasks/"):
+            errors.append(f"{ROLES}: link to {owner}/tasks/")
+
+    # The first operation case is the literal admission list; later cases
+    # contain wildcards for dispatch and do not define available operations.
+    launcher = Path(LAUNCHER).read_text()
+    match = re.search(r'case "\$operation" in\n(.*?)^\s*\*\)', launcher, re.S | re.M)
+    expected = set()
+    for line in match[1].splitlines() if match else ():
+        if not re.fullmatch(r"\s*[\w-]+(?:\s*\|\s*[\w-]+)*\)\s*;;\s*", line):
+            errors.append(f"{LAUNCHER}: unrecognized operation allowlist syntax")
+            return
+        expected.update(re.findall(r"[\w-]+", line))
+    if not expected:
+        errors.append(f"{LAUNCHER}: cannot read operation allowlist")
+        return
+    names = []
+    for line in pages[OPERATIONS].splitlines():
+        if line.startswith("|"):
+            for cell in line.split("|")[1:3]:
+                names.extend(re.findall(r"`([\w-]+)`", cell))
+    compare(OPERATIONS, "operation", expected, names)
+    return len(roles), len(expected)
+
+
+def check_command(command, where, paths, targets, errors, *, executable=False):
+    if match := re.match(r"(?:\w+=\S+\s+)*make\s+", command):
+        try:
+            args = shlex.split(command[match.end():], comments=True)
+        except ValueError:
+            errors.append(f"{where}: malformed Make example")
+            return
+        goals = {arg for arg in args if re.fullmatch(r"[\w.][\w.-]*", arg)}
+        for goal in sorted(goals - targets):
+            errors.append(f"{where}: unknown Make target: {goal}")
+        playbooks = [arg.removeprefix("PLAYBOOK=") for arg in args if arg.startswith("PLAYBOOK=")]
+        if executable and goals.intersection({"check", "apply"}) and (
+            len(playbooks) != 1
+            or not re.fullmatch(r"playbooks/(?:[\w-]+/)*[\w-]+\.yml", playbooks[0])
+            or playbooks[0] == "playbooks/site.yml"
+        ):
+            errors.append(f"{where}: full-site command; select a specific PLAYBOOK")
+    for name in REPO_PATH.findall(command):
+        if os.path.normpath(name) not in paths:
+            errors.append(f"{where}: unknown repository path: {name}")
+
+
+def check_shell(body, language, where, paths, targets, errors):
+    # No startup hooks, execution or echo of potentially sensitive diagnostics.
+    result = subprocess.run(
+        [language, "-n"], input=body, text=True, env={"PATH": os.defpath},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+    )
+    if result.returncode:
+        errors.append(f"{where}: shell syntax error; mark non-executable templates as text")
+    for line in body.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        check_command(line, where, paths, targets, errors, executable=True)
+        if re.search(r"\bpytest\b", line) and "scripts/in-container" in line:
+            if "PLATFORM_CONFIG_CONTAINER_PROFILE=test" not in line:
+                errors.append(f"{where}: use the isolated test profile")
+            if line.startswith("timeout ") or line.endswith(" ."):
+                errors.append(f"{where}: put timeout inside the wrapper and select exact tests")
+        if re.search(r"\bansible-playbook\b.*playbooks/site\.yml", line) and "--syntax-check" not in line:
+            errors.append(f"{where}: unsafe full-site playbook example")
+
+
+def scan_page(path, text, paths, targets, errors):
+    anchors = set()
+    links = []
+    fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        where = f"{path}:{number}"
+        marker = FENCE.match(line)
+        if fence:
+            if marker and marker[1] == fence and not marker[2]:
+                if language in {"bash", "sh"}:
+                    check_shell("\n".join(body) + "\n", language, start, paths, targets, errors)
+                fence = None
+            else:
+                body.append(line)
+                if language in {"yaml", "yml", "bash", "sh"} and re.search(
+                    r"validate_certs\s*[:=]\s*false\b|--tls-verify=false|--insecure-skip-tls-verify", line
+                ):
+                    errors.append(f"{where}: keep TLS verification enabled")
+            continue
+        if marker:
+            fence, language = marker.groups()
+            body, start = [], where
+            continue
+        anchors.update(re.findall(r'<a id="([^"]+)"', line))
+        if heading := re.match(r"^#{1,6}\s+(.+)", line):
+            title = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", heading[1])
+            slug = re.sub(r"[^\w -]", "", title.lower().strip()).replace(" ", "-")
+            anchor = slug
+            count = 0
+            while anchor in anchors:
+                count += 1
+                anchor = f"{slug}-{count}"
+            anchors.add(anchor)
+        for code in re.findall(r"`([^`]+)`", line):
+            check_command(code, where, paths, targets, errors)
+        for md, html in LINK.findall(line):
+            url = urlsplit(md or html)
+            if url.scheme or url.netloc:
+                continue
+            name = os.path.join(os.path.dirname(path), unquote(url.path)) if url.path else path
+            links.append((where, os.path.normpath(name), unquote(url.fragment)))
+    if fence:
+        errors.append(f"{start}: unclosed fence")
+    return anchors, links
+
+
+def main():
+    errors = []
+    files = public_files()
+    paths = files | {str(parent) for f in files for parent in Path(f).parents}
+    for name in (INDEX, OPERATIONS, ROLES, "README.md", "AGENTS.md", "Makefile", LAUNCHER):
+        if name not in files:
+            sys.exit(f"missing required file: {name}")
+    pages = {f: Path(f).read_text() for f in sorted(files) if f.endswith(".md")}
+    if len(pages["AGENTS.md"].encode()) > 12 * 1024:
+        errors.append("AGENTS.md exceeds 12 KiB; link service-specific instructions")
+    for name in sorted(files):
+        if name.startswith("inventories/") and not name.endswith(".example"):
+            errors.append(f"{name}: public inventories must end in .example")
+        if name.endswith(".example") or name in pages:
+            if SECRET.search(pages[name] if name in pages else Path(name).read_text()):
+                errors.append(f"{name}: possible literal credential; use an outside-Git reference")
+
+    counts = check_catalogs(pages, files, errors)
+    targets = set(re.findall(r"^([\w.-]+):", Path("Makefile").read_text(), re.MULTILINE))
+    anchors, edges = {}, defaultdict(set)
+    links = []
+    for path, text in pages.items():
+        anchors[path], found = scan_page(path, text, paths, targets, errors)
+        edges[path].update(target for _, target, _ in found if target in pages)
+        links.extend(found)
+    for where, target, fragment in links:
+        if target not in paths:
+            errors.append(f"{where}: missing local link: {target}")
+        elif fragment and target in pages and fragment not in anchors[target]:
+            errors.append(f"{where}: missing anchor: {target}#{fragment}")
+
+    reached = set()
+    todo = [INDEX]
+    while todo:
+        page = todo.pop()
+        if page not in reached:
+            reached.add(page)
+            todo.extend(edges[page])
+    for path in sorted(pages.keys() - reached):
+        if path.startswith("docs/") or re.fullmatch(r"roles/[^/]+/README.md", path):
+            errors.append(f"{path}: unreachable from {INDEX}")
+    if errors:
+        sys.exit("\n".join(errors))
+    roles, operations = counts
+    print(f"Checked {len(pages)} pages, {len(links)} local links, {roles} roles, {operations} operations.")
+
+
+if __name__ == "__main__":
+    main()

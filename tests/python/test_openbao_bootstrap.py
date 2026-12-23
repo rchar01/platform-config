@@ -318,7 +318,7 @@ def test_openbao_bootstrap_completion_check_qualifies_without_mutation(
 def test_openbao_status_token_has_bounded_outside_git_lifecycle(
     repo_root: Path,
 ) -> None:
-    runbook = (repo_root / "docs/operator-runbook.md").read_text(encoding="utf-8")
+    runbook = (repo_root / "docs/services/openbao/bootstrap.md").read_text(encoding="utf-8")
     private_workflow = (repo_root / "docs/private-workflow.md").read_text(
         encoding="utf-8"
     )
@@ -343,6 +343,7 @@ def test_openbao_status_token_has_bounded_outside_git_lifecycle(
         "auth.lease_duration",
         "7776000",
         ".config/platform-infrastructure/config/openbao/dev/status.token",
+        "make status-openbao ENV=dev LIMIT=openbao",
     ):
         assert fragment in runbook
 

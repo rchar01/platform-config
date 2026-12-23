@@ -25,11 +25,15 @@ to focused Zot convergence as well as the full registry playbook.
 
 Lifecycle lookup inputs are `zot_registry_tls_host_local_state_root`, `zot_registry_tls_host_local_pending_root`, `zot_registry_tls_host_local_versions_root`, `zot_registry_tls_host_local_service`, `zot_registry_tls_host_local_target`, and `zot_registry_tls_host_local_zot_config_path`. The target defaults to the exact inventory hostname; helper, Zot configuration, managed TLS, and `registry-dev` lifecycle paths are fixed. Unsafe helper source or destination metadata, helper failure, unresolved journals, malformed or ambiguous state, and configuration mismatch fail closed and are never reinterpreted as another custody mode. The lifecycle helper remains the sole owner of host-local Zot configuration changes, so normal convergence previews and refuses host-local configuration drift. Zot serves the authenticated full chain so strict external validation can observe the intermediate certificate.
 
-The role refuses to deploy a broadly reachable anonymous registry. Enable `zot_registry_auth_enabled`, set `zot_registry_firewalld_allowed_sources` to one or more CIDRs while `zot_registry_firewalld_manage` is true, or explicitly set `zot_registry_allow_insecure_anonymous_access: true` for isolated development only.
+Review the [registry exposure checks](../../docs/registry.md#security-model).
+The role accepts a managed source allowlist even when firewalld is stopped.
+Verify runtime isolation and authentication before activation. Enabling
+`zot_registry_ui_enabled` adds Zot's UI and the required `search` extension
+on the same HTTPS listener as the API.
 
-Set `zot_registry_ui_enabled: true` to enable Zot's web UI on the same HTTPS listener as the registry API. This also enables Zot's required `search` extension. Set `zot_registry_firewalld_allowed_sources` to one or more CIDRs to restrict registry and UI access with source-scoped rich rules instead of opening the port broadly.
-
-Certificate private keys, htpasswd files, and any real CA material must stay outside public Git. Public examples should use documentation-safe paths and values only.
+Keep private keys and htpasswd files outside all Git repositories. Real
+public CA files belong in private configuration. Use fictional paths and
+values in public examples.
 
 Htpasswd copying suppresses task logs and diffs, including check mode. The fixed
 registry CI component can stage an optional protected htpasswd File for stage and
@@ -85,5 +89,8 @@ zot_registry_auth_htpasswd_src: "{{ lookup('ansible.builtin.env', 'PLATFORM_INFR
 zot_registry_ui_enabled: true
 zot_registry_firewalld_allowed_sources:
   - 192.0.2.0/24
-zot_registry_smoke_validate_certs: false
+zot_registry_smoke_validate_certs: true
 ```
+
+Prepare [reviewed client trust](../../docs/registry-operations.md#client-enrollment)
+before running smoke tests.

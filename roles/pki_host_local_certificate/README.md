@@ -177,7 +177,7 @@ with both public sources read-only and networking disabled:
 
 ```bash
 PLATFORM_TOOLS_TEST_SOURCE=/absolute/path/to/public/platform-tools \
-PLATFORM_PKI_INTEROP_TEST_IMAGE=sha256:<reviewed-local-config-test-image-id> \
+PLATFORM_PKI_INTEROP_TEST_IMAGE="sha256:${IMAGE_ID:?set the reviewed local image ID without prefix}" \
   bash tests/integration/test-pki-client-staging-interop.sh
 ```
 
@@ -188,9 +188,12 @@ GitLab, service activation or certificate rotation.
 
 ## Operator Routes
 
-The complete public operator surface is:
+Operator syntax templates (replace the angle brackets before use). Stop between
+request and activation for separately authorized offline signing and transfer.
+See [Zot](../../docs/registry-host-local-pki-workflow.md) and
+[OpenBao](../../docs/operator-runbook.md#host-local-openbao-certificate-workflow).
 
-```bash
+```text
 make registry-pki-request-publish ENV=dev LIMIT=<one-host> [REQUEST_TTL_SECONDS=1..604800]
 make registry-pki-response-activate ENV=dev LIMIT=<one-host>
 make openbao-pki-request-publish ENV=dev LIMIT=<one-openbao-host> [REQUEST_TTL_SECONDS=1..604800]

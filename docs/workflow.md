@@ -56,7 +56,7 @@ Use this cross-repository workflow for each managed VM:
    variables.
 7. Upload both payloads as protected, environment-scoped GitLab File variables
    with expansion disabled. The pinned `ansible-inventory-ping` component,
-   documented at `docs/ansible-inventory-ping.md` in the separate `platform-ci`
+   documented at `platform-ci/docs/ansible-inventory-ping.md` in the component
    repository, resolves the approved inventory scope and stages the matching
    key for each selected host.
 
@@ -66,18 +66,15 @@ protected CI job are separate operations with separate custody boundaries.
 Rotate one VM's key independently rather than replacing an environment-wide
 shared host credential.
 
-For operator commands, source the matching private env file before running Ansible:
-
-```bash
-source ../platform-private/config/homelab.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml
-```
+Use [private validation](private-workflow.md#validation) to check selection,
+then follow the [operator runbook](operator-runbook.md) for the applicable phase.
 
 ## Desired State, Migrations, and Maintenance
 
-`playbooks/site.yml` and roles describe the current desired state. They should be
-safe to run repeatedly and should converge a fresh rebuilt host directly to what
-it should look like today.
+Ordinary roles describe repeatable desired state. `playbooks/site.yml` combines
+multiple phases, including pristine-only OpenBao staging and blocked monitoring.
+Never use it for dev bring-up or active OpenBao maintenance. Earlier plays can
+change hosts before a later guard fails. See [Full Site Runs](operator-runbook.md#full-site-runs).
 
 One-time transitions for already-running systems belong in
 [`migrations/`](../migrations/README.md). Do not import migrations from

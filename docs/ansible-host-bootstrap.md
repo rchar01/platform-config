@@ -324,7 +324,7 @@ The current `platform-ci` inventory-ping contract requires Visible variables,
 not masked ones, because their contents do not satisfy masking constraints.
 Restrict variable access, protect the ref/environment, disable debug tracing,
 and use reviewed immutable component and image pins. Follow
-`docs/ansible-inventory-ping.md` in the separate `platform-ci` repository for the
+`platform-ci/docs/ansible-inventory-ping.md` in the component repository for the
 static scope binding; do not replace an environment's staged rollout gates.
 
 Run the approved protected inventory-ping job. It selects the appropriate key

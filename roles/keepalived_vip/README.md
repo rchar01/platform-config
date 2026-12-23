@@ -297,8 +297,10 @@ prerequisite. Do not rerun pristine OpenBao staging on an active cluster.
 Focused synthetic checks (no managed hosts or private configuration):
 
 ```bash
-PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container python -m pytest -q tests/python/test_keepalived_vip_render.py
-timeout 90s env PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container python -m pytest -n 0 -q tests/python/test_keepalived_vip_script_selinux.py
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 90s \
+  python -m pytest -n 0 -x --durations=10 tests/python/test_keepalived_vip_render.py
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 90s \
+  python -m pytest -n 0 -x --durations=10 tests/python/test_keepalived_vip_script_selinux.py
 ```
 
 These execute the Ansible task chains with real template rendering, file metadata,

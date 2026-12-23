@@ -100,12 +100,10 @@ Use an explicit marker and fail safely by default:
 
 ## Running a Migration
 
-Always run migrations explicitly, with a limit when possible:
-
-```bash
-source ../platform-private/config/homelab.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" migrations/YYYY-MM-description.yml --limit target-host-or-group
-```
+Use the reviewed entry point and exact scope for the selected migration
+below. A direct playbook call can omit launcher admission and evidence.
+Read the [operation catalog](../docs/operations/README.md) before selecting
+a CI route.
 
 Do not import migrations from `playbooks/site.yml`.
 

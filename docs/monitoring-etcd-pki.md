@@ -168,7 +168,7 @@ disposable tmpfs state:
 
 ```bash
 PLATFORM_TOOLS_TEST_SOURCE=/absolute/public/platform-tools \
-PLATFORM_PKI_INTEROP_TEST_IMAGE=sha256:<reviewed-preloaded-image-id> \
+PLATFORM_PKI_INTEROP_TEST_IMAGE="sha256:${IMAGE_ID:?set the reviewed local image ID without prefix}" \
   bash tests/integration/test-monitoring-etcd-pki-interop.sh
 ```
 

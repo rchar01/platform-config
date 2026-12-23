@@ -1,44 +1,23 @@
-# Fixed RKE2 and OpenBao Operations
+# RKE2 Operations
 
-`platform-config` provides a fixed launcher for reviewed RKE2 bootstrap and
-convergence plus OpenBao status, restart, and convergence jobs. The launcher is
-not a generic Ansible wrapper: it accepts one operation, one absolute inventory
-path, and one absolute controller-variable file. Its fixed OpenBao edge plan and
-activation routes additionally require an absolute `--plan` path.
+Choose [attended bootstrap](services/rke2/bootstrap.md) for a new cluster or
+[fixed CI operations](operations/README.md#rke2) for the approved job. For
+existing clusters, check [CNI](#cni-convergence-guard), [ingress](rke2-ingress-none.md)
+and [source policy](#rpm-repository-trust) before changing inventory.
 
 ## Fixed Operations
 
-`scripts/platform-config-operation` exposes only these routes:
+The [complete launcher catalog](operations/README.md) includes preflight,
+storage, migration, diagnostic, security and service-specific operations.
+The four ordinary RKE2 routes use an absolute inventory and controller-variable
+file. Their phases are:
 
 | Operation | Commands |
 | --- | --- |
-| `rke2-host-aliases-plan` | Coherent full-cluster inventory, ping, and aliases-only all-node guarded check with diff; predicted changes are valid plan output. |
-| `rke2-host-aliases-apply` | The same fresh plan, only common alias tasks, zero-change post-check, and read-only actual NSS resolution verification on every node. |
-| `rke2-ingress-none-plan` | CI-only full-cluster read-only inspection of the pinned existing Traefik installation and its consumers. |
-| `rke2-ingress-none-apply` | Manual CI migration: repeat all-host preflight, journal and stage `none`, restart servers serially, verify native teardown, clean exact customization, and require a zero-change completion check. |
-| `rke2-ingress-none-status` | CI-only read-only observation; successful observation can report incomplete migration. |
-| `rke2-ingress-none-recover` | Manual CI forward recovery from authenticated retained stages, followed by a zero-change completion check. |
 | `rke2-bootstrap-plan` | Inventory validation, `ansible.builtin.ping` for `rke2_cluster`, pristine-node and node-side source preflight, then fixed base RKE2 check mode with diff. |
 | `rke2-converge-plan` | Inventory validation, cluster ping, core-health and token-equivalence preflights, then fixed base RKE2, kube-vip, legacy Runner and optional deployment-runners check mode with diff. |
-| `rke2-bootstrap` | Inventory validation, cluster ping, pristine-node/source preflight, serial native-RPM installation, kube-vip and both Runner role entry points, followed by all four smoke and post-check phases. |
-| `rke2-deploy` | Inventory resolution, core-health/token-equivalence preflights, serial RKE2 convergence, kube-vip and both Runner role entry points, followed by all four smoke and post-check phases. |
-| `rke2-deployment-runners-plan` | CI-only transport snapshot, coherent full-cluster inventory and connectivity, then only the Apps/Platform deployment Runner playbook in check mode with diff. |
-| `rke2-deployment-runners-apply` | Manual CI: repeat the runner plan, apply only the deployment Runner role, run its smoke, then require a zero-change check-mode post-check. |
-| `rke2-deployment-runners-smoke` | Validate/snapshot transport-only controller JSON, resolve coherent full-cluster inventory, ping all cluster hosts, then run only the deployment-runner smoke against all servers. No apply or arbitrary selector. |
-| `rke2-network-smoke` | Manual GitLab job: validate the cluster inventory, ping its first server, then run [disposable workload and policy checks](#workload-network-smoke) from its local API. |
-| `rke2-worker-diagnostic-tools-plan` | Validate the cluster and worker-only SSH maps, ping all workers and preview [diagnostic package changes](#worker-diagnostic-tools). |
-| `rke2-worker-diagnostic-tools-apply` | Manual GitLab job: repeat the plan, apply on workers, repeat the real apply with zero changes, then require a zero-change check. |
-| `openbao-status` | Inventory validation, `ansible.builtin.ping` for `openbao`, then the strict read-only OpenBao status playbook. |
-| `openbao-restart-plan` | Inventory validation, exact OpenBao cluster ping, strict status, then the active OpenBao playbook in check mode with diff. Predicted changes fail the plan. |
-| `openbao-converge-plan` | Inventory validation, exact OpenBao cluster ping, strict status, then the active OpenBao playbook in check mode with diff. Reviewed same-version configuration changes are valid plan output. |
-| `openbao-restart` | The OpenBao preflight, one rolling convergence with fixed restart confirmation and forced restart, strict final status, then an unchanged active check with diff. |
-| `openbao-deploy` | The OpenBao preflight, one rolling convergence with fixed restart confirmation and no forced restart, strict final status, then an unchanged active check with diff. |
-| `openbao-haproxy-plan` | Exact three-host read-only HAProxy activation preflight, then exclusive publication of a source-bound plan; no target guard acquisition or service mutation. |
-| `openbao-haproxy-activate` | Validate the reviewed plan, authorize in its operator or CI lane, acquire all edge guards and consume the plan, repeat final preflight, activate HAProxy, qualify every node-local path, and roll back HAProxy on failure. |
-| `openbao-keepalived-plan` | Exact three-host read-only Keepalived activation preflight, then exclusive publication of a source-bound plan; no target guard acquisition or service mutation. |
-| `openbao-keepalived-activate` | Validate and authorize the plan, acquire all edge guards and consume the plan, repeat final preflight, start backup-priority members before the preferred member, qualify VIP state, and roll back only Keepalived on failure. |
-| `openbao-smoke` | Strict direct-node and all-three-HAProxy smoke for the pre-VIP phase. |
-| `openbao-vip-smoke` | After successful activation and the reviewed active desired-state handoff: the existing smoke plus active desired and actual Keepalived state, repeated exact single-owner VIP checks, strict forced-VIP service-hostname TLS and ordinary service-name resolution (DNS or static host mapping), and cluster identity agreement. |
+| `rke2-bootstrap` | Inventory validation, cluster ping, pristine-node/source preflight, batched native-RPM installation, kube-vip and both Runner role entry points, followed by all four smoke and post-check phases. |
+| `rke2-deploy` | Inventory resolution, core-health/token-equivalence preflights, batched RKE2 convergence, kube-vip and both Runner role entry points, followed by all four smoke and post-check phases. |
 
 The launcher does not accept limits, tags, playbook paths, modules, extra vars,
 or arbitrary Ansible arguments. CI generates the controller-variable file for
@@ -56,7 +35,9 @@ apply and one live apply for each enabled add-on. After all smoke suites pass, i
 and both GitLab Runner playbooks with `--check --diff`. Every applicable post-check
 host must report `changed=0`, `failed=0`, and `unreachable=0`; otherwise the
 structured summary and operation fail. This is predictive post-apply
-verification, not a second live apply. A disabled GitLab Runner role skips its
+verification. The launcher always runs kube-vip smoke, which expects an
+installed chart and reachable API VIP even if the role is disabled.
+A disabled GitLab Runner role skips its
 management without uninstalling an existing release. The deployment-runner list
 likewise defaults empty and performs no credential reads or Kubernetes inspection
 while empty; omitting entries is not permission revocation or release removal.
@@ -71,9 +52,9 @@ snapshot boundary, complete per-host evidence, and an artifact-free plan/manual
 action. Fresh `none` uses ordinary bootstrap; existing Traefik removal requires
 the explicit migration. Ordinary convergence refuses an unfinished transition.
 
-Every fixed launcher operation ends with a deterministic plain-text summary on
+Each ordinary RKE2 operation ends with a deterministic plain-text summary on
 both success and failure. It lists only inventory hostnames selected for that
-operation, their operation-neutral `server`, `agent`, or `openbao` role,
+operation, their operation-neutral `server` or `agent` role,
 per-phase `PASS`, `FAIL`, or `N/A` status, recap counts, and the overall result.
 An RKE2 host receives role `N/A` only when selected inventory membership cannot
 establish exactly one of `server` or `agent`; that unresolved role makes the
@@ -83,9 +64,6 @@ Ordinary plan and apply phases may report changes. The `rke2-post-check`,
 `rke2-deployment-runners-post-check` phases fail when they predict a change.
 All add-ons remain server-orchestrated and render `N/A` for
 agents.
-The `openbao-restart-check` and `openbao-post-check` phases likewise require
-`changed=0`; the `openbao-converge-check` phase permits reviewed changes. Every
-OpenBao phase applies to exactly three OpenBao hosts, so none renders `N/A`.
 Changed, observed-failed, and unreachable task names are grouped with affected
 VM names. The GitLab Runner appears only as execution context; delegated
 localhost, unrelated inventory groups, and the untargeted bastion are excluded.
@@ -98,8 +76,7 @@ inventory output is reduced to host and role records in an invocation-private
 directory and deleted immediately. The callback event file is mode `0600`, the
 directory is mode `0700`, and the
 launcher removes temporary summary state after success, failure, or a handled
-signal. The separate restricted edge plan artifact is not summary scratch and
-must remain available for its matching activation job. Matching ASCII start and
+signal. Matching ASCII start and
 end delimiters separate the summary from surrounding CI output. Failure before inventory resolution still prints
 `Overall: FAIL` without fabricating a VM row.
 
@@ -133,7 +110,7 @@ Changed results, reviewable diffs, warnings and failures retain the normal
 callback behavior. It uses the protected summary handoff to print and publish
 one restricted `summary.txt` containing timings and per-host results. No raw
 result payloads or console logs enter that report. See the component's
-[report contract](../../platform-ci/docs/rke2-operations.md#progress-and-reports).
+report contract at `platform-ci/docs/rke2-operations.md#progress-and-reports`.
 
 ### Transport and Authorization Batching
 
@@ -142,7 +119,7 @@ increasing host apply concurrency. The component owns the key-bound control
 sockets and verified shutdown before credential cleanup; the config launcher
 continues to run each phase and require complete evidence before advancement.
 Pipelining is already enabled in `ansible.cfg` and is separate from SSH reuse.
-See the component's [SSH reuse contract](../../platform-ci/docs/rke2-operations.md#job-local-ssh-reuse).
+See the component's SSH reuse contract at `platform-ci/docs/rke2-operations.md#job-local-ssh-reuse`.
 
 Deployment Runner smoke also batches the full effective-authorization matrix
 into one target-side invocation. It retains sequential native `kubectl auth can-i`
@@ -213,12 +190,9 @@ PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container timeout 180s \
   python -m pytest -n 0 -x --durations=10 tests/python/test_rke2_execution.py
 ```
 
-For attended qualification before CI adoption, follow the complete manual
-fresh-install sequence in the [operator runbook](operator-runbook.md). It uses
-the same preflight, base, enabled add-on, and smoke playbooks with explicit
-inventory group limits and requires second-apply idempotency.
-That attended procedure remains the stronger manual release-qualification path;
-fixed GitLab deployments use the non-mutating post-smoke checks described above.
+For attended qualification, follow [the fresh-install procedure](services/rke2/bootstrap.md).
+It includes a real second apply for the base and kube-vip. Fixed GitLab
+deployments use post-smoke check mode.
 
 Review the [RKE2 artifact and egress matrix](rke2-egress.md) before installation.
 It records the exact qualified package, chart, and release-bundle inputs, where
@@ -227,190 +201,20 @@ mirroring for a finite firewall policy.
 
 ## Worker Diagnostic Tools
 
-Use the isolated `rke2-worker-diagnostic-tools` GitLab operation to temporarily
-install `tcpdump` or `traceroute` on **all** RKE2 workers. The playbook manages
-packages and ownership records. It never runs the tools, grants operators
-capture access, calls the Kubernetes API or restarts RKE2. Normal RPM scriptlets
-still run. Ordinary bootstrap, convergence and `site.yml` ignore this input.
-
-1. In private `group_vars/rke2_agents.yml`, request the tools you need:
-
-   ```yaml
-   rke2_worker_diagnostic_packages:
-     tcpdump: present
-   ```
-
-2. Select the operation on the reviewed private revision. Check every worker's
-   `install`, `remove`, `preserved` and `packages` entries in the plan log.
-   `packages` includes the versions of newly required dependencies. Review
-   the complete set before approving the manual apply.
-3. When diagnostics finish, change `tcpdump` to `absent` on a new reviewed
-   revision. Run the same plan and manual apply again. Check the per-worker
-   results, including any `preserved` entries. There is no expiry timer.
-
-| Inventory intent | Result on each worker |
-| --- | --- |
-| Omitted tool or empty map (default) | Leave it alone, including any ownership record. |
-| `present` | Install if missing. Preserve existing installations without upgrading them or taking ownership. |
-| `absent` | Remove only an installation still matching this operation's receipt. Preserve an unowned copy even if it is installed. |
-
-Use one identical map across the workers. The operation rejects other package
-names or states, overlap with `platform_base_packages`, ambiguous baseline
-specifications, and workers without the `rke2-agent` RPM or with `rke2-server`
-installed. It requires disjoint nonempty server and agent groups whose union
-matches `rke2_cluster`, Rocky membership for all agents, and exact worker-only
-SSH identity maps. Both connectivity and play execution target `rke2_agents`.
+See [worker package plans, sources and recovery](services/rke2/worker-diagnostic-tools.md).
+The following links preserve the previous section names.
 
 ### Diagnostic Package Sources
 
-By default the job uses each worker's configured repositories, including
-reviewed internal HTTPS snapshots. Leave `rke2_worker_diagnostic_use_rocky_vault`
-unset or `false` for that behavior. A repository failure stops the job without
-switching sources.
-
-For workers pinned to the retired Rocky 10.2 x86_64 public mirrorlists, a
-reviewed exception can select the [Rocky Linux Vault](https://docs.rockylinux.org/10/teams/rel_eng/repo/#vault)
-in private `group_vars/rke2_agents.yml`:
-
-```yaml
-rke2_worker_diagnostic_use_rocky_vault: true
-```
-
-Use the same boolean on every worker. The helper first verifies that DNF's
-effective `releasever` is `10.2` and checks the standard BaseOS, AppStream and
-extras mirrorlists and local Rocky 10 signing-key configuration. A snapshot,
-extra enabled repository or different release fails this check.
-
-When a package change is needed, the helper rechecks those sources after
-plugin configuration, then sets the three HTTPS base URLs under
-`https://dl.rockylinux.org/vault/rocky/10.2/` in memory before loading metadata.
-It checks the selected sources again before and after the load. The workers
-need direct access to the archive. DNF files, `releasever` and ordinary package
-operations stay unchanged.
-
-Archived RPMs receive no new security fixes. Keep the exception through the
-reviewed removal, which also needs metadata. Remove the setting after cleanup
-or when the workers have a working, reviewed repository policy.
+[Configured repositories and Vault](services/rke2/worker-diagnostic-tools.md#diagnostic-package-sources)
 
 ### HTTP Mirrors for Development
 
-HTTPS is the default and is recommended for production. An isolated development
-environment can use an existing internal HTTP mirror for worker diagnostics.
-HTTP exposes requests and allows metadata substitution or replay, including
-selection of older signed RPMs. Restrict network access to the approved workers
-and paths, verify mirror contents and RPM trust independently, and keep all
-other TLS checks enabled.
-
-Enable the [Rocky repository policy](../roles/rocky_repository_policy/README.md)
-with `rocky_repository_policy_allow_http: true` only for the intended scope.
-Worker diagnostics also require an independent, identical approval on every
-worker. Keep Vault off. For example, in private `group_vars/rke2_agents.yml`:
-
-```yaml
-rke2_worker_diagnostic_http_mirror:
-  environment: dev
-  non_production: true
-  releasever: "10.2"
-  workers:
-    worker-a: "192.0.2.21:22"
-    worker-b: "192.0.2.22:22"
-  baseurls:
-    os: http://10.0.0.10/snapshots/10.2/base/
-    apps: http://10.0.0.10/content/apps/
-```
-
-Replace the example with reviewed literals. `environment` must match both
-`platform_environment` and the CI inventory environment. The boolean
-`non_production: true` is mandatory. Names containing `prod` or `production`
-as a hyphen-separated word are rejected. The name alone never authorizes HTTP.
-Match `releasever` to the configured Rocky 10 release. In `workers`, map every
-agent's inventory name to its literal `ansible_host:ansible_port`, using the
-inventory name and port 22 for omitted fields. In `baseurls`, list every
-enabled repository ID and its sole configured base URL. Keep these approvals
-independent of the values they check so drift requires review.
-
-The HTTP option supports Rocky 10 x86_64 with one private IPv4 mirror on port
-80. Use distinct directory URLs ending in `/`, without credentials, queries
-or path traversal. Require `gpgcheck: true`, the local `RPM-GPG-KEY-Rocky-10`
-and an existing `repo_gpgcheck: false` policy. Do not disable metadata
-signatures to use this option. Mixed origins, mirrorlists, metalinks, proxies,
-custom headers, delta RPMs, alternate package origins and redirects are rejected.
-Remove `rke2_worker_diagnostic_http_mirror` to withdraw approval. For HTTPS,
-also disable `rocky_repository_policy_allow_http` and review the new sources.
-
-For changes, direct HTTP GETs populate a fresh private DNF cache. The helper
-checks the repository index, relative paths, sizes and SHA-256/SHA-512 checksums
-and uses DNF's `fill_sack_from_repos_in_cache` to resolve the transaction without
-following redirects. The index is limited to 1 MiB and 64 entries, with up to
-512 MiB of metadata per repository, 2 GiB across all indexes and metadata,
-and 256 MiB per file. All metadata and RPM downloads in one worker helper
-invocation share a ten-minute deadline with a 30-second socket timeout.
-Allow temporary space under `/var/tmp`.
-
-Apply verifies signatures against the system RPM trust database. Review all
-trusted keys: the configured key path alone does not pin the signer. Each RPM's
-signed name, epoch, version, release and architecture must match the preview.
-Before writing a pending record, the helper repeats the solve using only the
-installed system and verified local RPMs. A dependency added solely by unsigned
-metadata fails this check. No repository files or release selections change.
+[Explicit development-only exception](services/rke2/worker-diagnostic-tools.md#http-mirrors-for-development)
 
 ### Package and Recovery Checks
 
-Workers need Rocky 10, Python bindings for DNF 4 and RPM, native DNF history,
-plugins, and a reviewed [repository policy](../roles/rocky_repository_policy/README.md)
-with HTTPS origins (except for the approved HTTP mirror above), local GPG key references
-and package signature checks.
-Provision trusted keys in advance. Each worker runs the shared repository
-validator in memory, even when its packages already match. Only workers with
-changes load fresh metadata and resolve dependencies. They recheck sources
-after plugin configuration and again after loading metadata. During a preview,
-DNF resolves dependencies using private cache, log and persistence directories.
-Check mode writes no RPMs or receipts. A successful plan leaves package
-downloads, signatures and scriptlets untested.
-
-If a preview or transaction fails, look for `[stage=…]` in the job log.
-The controller checks the command status before decoding a plan. It reports
-only fixed failure stages and keeps native diagnostics and repository data
-private. Keep debug tracing off.
-
-| Stage | What to check |
-| --- | --- |
-| `input`, `rpm-state`, `receipts` | Inventory selection, worker RPM identities and protected ownership records. |
-| `policy`, `configuration`, `plugins`, `sources`, `post-metadata-sources` | Reviewed validator, DNF options, plugin configuration and effective sources before and after metadata loading. |
-| `repository-metadata` | Check the release lifecycle, mirror availability, DNS and TLS from the worker network. Verify `repodata/repomd.xml` and its referenced files. HTTP mirror checks reject redirects, unsafe locations, oversized downloads, timeouts and checksum mismatches. |
-| `metadata`, `resolve`, `projection` | Other metadata loading failures, dependency resolution, transaction scope and agreement with the preview. |
-| `download`, `signature`, `pre-transaction` | Payload access, checksums, trusted signing keys and the final policy and state checks. |
-| `transaction`, `verification`, `cleanup` | Review native history, installed identities and retained state before considering another run. |
-| `execution`, `invalid-result` | Missing or unrecognized command evidence, or invalid success output. Review the pinned helper and controller together. |
-
-Review source changes separately. The operation never substitutes a different
-release or archive when a repository is unavailable. Removal also loads fresh
-metadata when a receipt authorizes a transaction.
-
-Apply repeats the check and previews every worker. One worker may load metadata
-while another is still checking its sources. No transaction starts until every
-preview passes. Each worker then rechecks its RPM identities and receipts.
-Only workers with changes resolve dependencies again. The resulting package
-plan must match that worker's preview exactly.
-The earlier GitLab plan is advisory: repository contents may change between jobs.
-DNF runs with weak dependency installation and automatic dependency removal
-disabled. The helper rejects replacements, unrelated erasures and unreviewed
-sources. It checks downloaded payloads and signatures, completed DNF history
-items and fresh RPM database identities. Newly installed dependencies remain
-after cleanup. Each play phase needs a successful final assertion on every
-worker. The second real apply and final check must both report zero changes.
-
-Keep package managers, backups/restores and other lifecycle operations idle
-during these jobs. Workers can complete independently; there is no cluster
-rollback. The root-only directory
-`/var/lib/platform-config/rke2-worker-diagnostic-tools` holds one `0600`
-receipt per managed tool. It records the installed RPM version, architecture,
-installation transaction and time, and database instance. Unexpected files,
-unsafe metadata, mismatched identities or a retained `pending` marker stop
-further package management. After a failure, first rule out an active writer,
-then compare each host's protected records, DNF history and current RPM
-identities. Preserve the evidence for reviewed recovery. Never assume a
-failed job made no changes or delete a marker simply to retry.
+[Transaction evidence and removal](services/rke2/worker-diagnostic-tools.md#package-and-recovery-checks)
 
 ## Workload Network Smoke
 
@@ -770,7 +574,7 @@ not resume a partially installed node. The convergence plan and deployment
 require core cluster health without requiring the desired Traefik or kube-vip
 state, so those managed resources can be repaired. RKE2 convergence runs servers
 before agents with fatal errors and the [mode-aware batch policy](#execution-batches),
-then reconciles kube-vip and the optional GitLab Runner before verifying all enabled layers.
+then reconciles kube-vip and both optional Runner entries before verifying all enabled layers.
 Each enabled, started node must recover its local service and Kubernetes Node
 `Ready` condition before the next apply batch can start. Server nodes must also
 recover the supervisor port and local API
@@ -860,8 +664,8 @@ a controller CA during source qualification or bypasses TLS verification.
 
 ## Prepare The RKE2 Cluster Token
 
-Generate one cluster token **before the first bootstrap** on a trusted machine;
-this workflow requires a supplied token rather than generating one during apply:
+Generate one cluster token **before the first bootstrap** on a trusted machine.
+Use a private, unrecorded terminal. The command displays the token:
 
 ```bash
 openssl rand -hex 32
@@ -880,75 +684,9 @@ authentication token (`glrt-...`).
 
 ## OpenBao Edge Lanes
 
-`platform-tools` owns the `platform-openbao-edge` facade. Its `haproxy-plan`,
-`haproxy-activate`, `keepalived-plan`, `keepalived-activate`, `smoke`, and
-`vip-smoke` subcommands map only to the six corresponding `openbao-*` routes
-above. All take `--source`, `--inventory`, and `--controller-vars`; the first
-four require `--plan`, which smoke commands reject. The launcher itself runs
-from the selected source checkout and does not take `--source`. CI can invoke
-it directly without adding the facade to its image. Neither boundary accepts
-arbitrary playbooks, limits, approval overrides, or generic command passthrough.
-
-These six routes and `openbao-status` require transport-only **JSON** for
-`--controller-vars`, using the [storage transport schema](storage-check.md#storage-apply).
-They validate and snapshot it before inventory execution; YAML and operation or
-approval overrides in that file are rejected. Keep policy and readiness in
-reviewed private inventory. Destination-key maps must cover exactly the three
-OpenBao hosts plus the optional inventory-selected
-[SSH probe worker](../roles/openbao_haproxy/README.md#ssh-worker-probes), each bound
-to its own SSH destination and port. The worker is not an activation target.
-
-The action plugin and shared module utility own schema `1` plans with a fixed
-1800-second TTL. Plans bind clean committed configuration and private inventory
-Git identities, inventory path, environment, exact hosts and evidence, and lane.
-GitLab plans additionally bind the digest-pinned image, project, pipeline, and
-matching plan-job identity. CI requires a protected default-branch web pipeline
-and a matching same-pipeline manual activation job; it does not use a TTY or
-continue in a terminal. Operator activation requires exact TTY approval of the
-displayed host/operation/plan-digest string. Existing Make activation targets
-remain direct interactive entry points using an in-memory plan.
-
-Read-only plan mode allows readiness false and is not Ansible check mode.
-Activation requires the corresponding private readiness gate to be exactly
-boolean true on every host. Review and commit that declaration before planning
-an approved activation; changing it after planning invalidates the private SHA.
-Retain the pre-activation disabled/stopped desired state for the selected service.
-Source, lane, evidence drift, or expiry requires a new plan, not an edited plan.
-
-Operator output must be a new absolute filename outside every Git repository
-in an existing current-owner `0700` non-symlink directory. Core publishes it as
-`0600` without overwrite. CI uses only the fixed restricted plan artifact from
-its matching plan job. Do not publish plan evidence in public logs or reports.
-Keep plan review, manual job start, activation, qualification, failure rollback,
-and reporting within CI for that lane; there is no terminal completion step.
-
-The target-root guard at `/var/lib/platform-config/openbao-edge-guard` records
-`active/owner.json` and permanent `consumed/<plan_id>` entries. It is acquired on
-all hosts and consumes the plan before final preflight. It coordinates only
-supported HAProxy/Keepalived activation, not root, out-of-band changes, or rolling
-operations. Prohibit concurrent other lifecycle operations. Partial acquisition,
-interruption, unknown rollback, or unverified release retains affected records
-for reviewed recovery; no automatic unlock or consumed-record deletion is
-permitted. Success or independently verified per-host rollback releases only
-owned active guards. Every retry needs a fresh plan after recovery. See
-[Guard Recovery](operator-runbook.md#openbao-edge-guard-recovery).
-
-The operation report must show qualification and rollback outcomes and the
-lifecycle keys required for the private source handoff:
-
-| Successful Activation | Reviewed Private Desired-State Commit |
-| --- | --- |
-| HAProxy | `openbao_haproxy_service_enabled: true`, `openbao_haproxy_service_state: started`, `openbao_haproxy_activation_ready: false` |
-| Keepalived | `keepalived_vip_service_enabled: true`, `keepalived_vip_service_state: started`, `openbao_keepalived_activation_ready: false` |
-
-Neither lane automatically mutates or pushes those values. Activation qualifies
-runtime state against its immutable pre-activation source; subsequent smoke or
-the next edge plan consumes the reviewed private handoff commit. In CI, use the
-corresponding fixed smoke job with that revision, not a terminal continuation.
-Firewalld readiness and enablement remain a separately approved prerequisite.
-These routes do not establish live qualification or authorize normal traffic.
-See [OpenBao Edge Plans](operator-runbook.md#openbao-edge-plans) and
-[VIP Acceptance](operator-runbook.md#openbao-vip-acceptance).
+See the [OpenBao operation catalog](operations/README.md#openbao) and the
+[edge guide](services/openbao/edge.md) for transport, activation, guard recovery
+and desired-state handoff.
 
 ## Operational Image
 
@@ -1054,7 +792,7 @@ negative effective RBAC probes. These are cluster-side checks, not proof of a
 GitLab job. Real CI canaries use their actual projected identity and independently
 verify checkout, artifact exchange, mutation, denial and owned cleanup.
 
-For external CI, see [RKE2 component custody](../../platform-ci/docs/rke2-operations.md).
+For external CI, see the component custody guide at `platform-ci/docs/rke2-operations.md`.
 Its two optional protected File variables must be supplied as a distinct pair:
 `PLATFORM_CI_RKE2_APPS_RUNNER_TOKEN` and
 `PLATFORM_CI_RKE2_PLATFORM_RUNNER_TOKEN`. They stage into fixed ephemeral
@@ -1069,11 +807,18 @@ validation CA is needed. Standalone smoke remains a config CLI route, not a UI j
 ## Smoke Boundaries
 
 `playbooks/rke2-smoke.yml` checks services, Kubernetes node readiness, expected
-node count, ingress selection, and worker NodePorts. Its HTTPS NodePort request
-uses a node IP with certificate validation disabled and proves only that the
-transport endpoint returns the expected response. It is not authenticated TLS
-identity evidence and must not be used as evidence for the strict GitLab,
-registry, OpenBao, or Kubernetes API trust paths.
+node count, ingress selection and, for Traefik, worker NodePorts. Its HTTPS
+NodePort check and the [Kong equivalent](../playbooks/kong-ingress-smoke.yml)
+use node IPs without certificate validation. They establish reachability and
+the expected HTTP response only.
+
+The [kube-vip smoke playbook](../playbooks/rke2-kube-vip-smoke.yml) checks the
+HelmChart and DaemonSet. Its VIP `/readyz` requests accept HTTP 200 or 401
+without verifying the certificate. The fixed launcher limits smoke to servers;
+the [attended procedure](services/rke2/bootstrap.md#install-and-verify-the-api-vip)
+also selects bastions. Verify API identity and trust separately with the
+reviewed CA and expected endpoint before granting access. Never infer strict
+TLS from these reachability probes.
 
 `playbooks/rke2-gitlab-runner-smoke.yml` verifies the live manager image,
 namespace policy, namespaced non-wildcard RBAC, separate ServiceAccounts,

@@ -540,11 +540,13 @@ def test_openbao_marker_refresh_follows_strict_recovery_and_precedes_cleanup(
     maintenance_readme = (
         repo_root / "playbooks/maintenance/README.md"
     ).read_text(encoding="utf-8")
+    role_readme = " ".join(role_readme.split())
+    maintenance_readme = " ".join(maintenance_readme.split())
     assert "stops before the next voter" in role_readme
-    assert "does not\nrecreate prior snapshots" in role_readme
-    assert "avoids retaining root-only copies of\nTLS key material" in role_readme
+    assert "does not recreate prior snapshots" in role_readme
+    assert "avoids retaining root-only copies of TLS key material" in role_readme
     assert "real systemd restart semantics remain a live" in role_readme
-    assert "later failures do not recreate prior voter\n  snapshots" in maintenance_readme
+    assert "later failures do not recreate prior voter snapshots" in maintenance_readme
 
 
 def test_openbao_marker_refresh_uses_only_active_lifecycle_facts(repo_root: Path) -> None:

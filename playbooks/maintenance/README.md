@@ -3,10 +3,9 @@
 This directory is for operator-triggered maintenance actions that are useful to
 automate but should not run as part of normal desired-state convergence.
 
-Maintenance playbooks differ from migrations:
-
-- migrations are one-time changes from an old live state to a new live state
-- maintenance playbooks are repeatable operational procedures run only on demand
+[Migrations](../../migrations/README.md) move an existing installation between
+states. Maintenance includes read-only checks, guarded changes and one-time
+lifecycle actions. Check the owning procedure before repeating any action.
 
 ## Appropriate Maintenance Actions
 
@@ -36,18 +35,13 @@ Maintenance playbooks should:
 
 ## Running a Maintenance Playbook
 
-Example:
-
-```bash
-source ../platform-private/config/homelab.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/maintenance/example.yml --limit target-host-or-group
-```
-
-Replace `example.yml` with a real maintenance playbook when one is added.
+Use the owning [operator procedure](../../docs/operator-runbook.md) or
+[fixed operation](../../docs/operations/README.md) to select scope, approval
+and recovery steps. A generic playbook invocation may omit required checks.
 
 Do not import maintenance playbooks from `playbooks/site.yml`.
 
-Available maintenance playbooks:
+### OpenBao
 
 - `openbao-bootstrap-start.yml`: requires exact pristine staged state, a
   private readiness gate, full-cluster limit, canonical member name resolution
@@ -80,9 +74,9 @@ Available maintenance playbooks:
   services and reports unreachable hosts as unverified. Activation uses a
   built-in-only entry point to verify SELinux labels and firewall policy and
   start the approved staged service, without ordinary role convergence.
-  It also requires the target-observed SSH peer in the client allowlist and binds
-  stable per-host observations into the plan, rechecking before start. Direct SSH
-  and stable controller egress are required; the live HTTPS checks remain decisive.
+  The [probe path](../../docs/services/openbao/edge.md#prepare-and-activate-haproxy)
+  determines SSH source policy and the HTTPS client. The plan binds stable
+  per-host observations and rechecks them before start.
 - `openbao-keepalived-activate.yml`: requires the explicit complete three-host
   limit, `openbao_keepalived_activation_ready: true`, strict active OpenBao,
   active/enabled HAProxy, and exact staged inactive/disabled Keepalived evidence.
@@ -96,9 +90,14 @@ Available maintenance playbooks:
   qualification failure rolls back only Keepalived on every reachable member,
   verifies inactive/disabled state and VIP absence on all local interfaces, and
   reports unknown or unreachable hosts as unverified, never recovered.
-- `openbao-status.yml`: performs strict controller-side direct-node TLS health
+- `openbao-haproxy-failover.yml`: [plan, test or recover](../../docs/openbao-failover.md)
+  one controlled HAProxy stop on the current VIP owner. Requires controller
+  HTTPS access. Preserve transaction guards; recovery never repeats the stop.
+- `openbao-status.yml`: performs strict direct-node TLS health
   and authenticated Raft and audit checks for the three-node OpenBao cluster,
   including exact agreement between all active markers and runtime cluster ID.
+  The controller runs the probes by default. [SSH-local status](../../roles/openbao_status/README.md#ssh-local-active-status)
+  permits transient token use on the active member after all three health checks.
   It requires an outside-Git read-only token, does not follow token-bearing
   redirects, and never initializes, unseals, restarts, or reconfigures OpenBao.
   HAProxy, VIP, and firewall connectivity remain separate acceptance gates.
@@ -124,7 +123,8 @@ Available maintenance playbooks:
   privileged caller-selected active-maintenance mode is reserved for this fixed
   playbook, always reruns strict active preflight, and is not a general PKI or
   custody mode. It cannot change listener selection, CA, certificate, key, or
-  lifecycle active/rollback records.
+  lifecycle active/rollback records. Rolling and active-check still require
+  controller HTTPS access.
 - `openbao-active-check.yml`: requires an explicit exact three-host limit, active
   lifecycle and strict status, then runs the OpenBao role only in Ansible check
   mode. It applies the same unchanged-image and PKI guard and never enters rolling
@@ -132,6 +132,15 @@ Available maintenance playbooks:
   for this fixed playbook, always reruns strict active preflight, and is not a
   general PKI or custody mode. Ordinary `openbao.yml` explicitly rejects that
   mode.
+
+### Host and Storage
+
+- `rocky-repository-policy.yml`: [check effective DNF policy](../../docs/private-workflow.md#rocky-repository-policy)
+  on selected Rocky hosts. Validation is disabled by default and does not
+  refresh metadata or repair configuration.
+- `storage-volumes-verify.yml`: read-only mounted-state verification for one
+  host after an approved [storage apply](../../docs/storage-check.md#storage-apply).
+  The launcher selects RKE2, OpenBao or registry scope.
 - `storage-volume-test.yml`: exercises one isolated disposable storage fixture
   through the supported `scripts/storage-volume-test` boundary. It requires an
   exact host, stable by-id/by-path disk, strict SSH, and playbook-owned
@@ -141,6 +150,12 @@ Available maintenance playbooks:
   It also requires fail-closed pristine/final verification.
   It provides no cleanup path; recreate the fixture VM on partial or ambiguous
   state. See [Storage Volume Acceptance Fixture](../../docs/storage-volume-test.md).
+
+### Monitoring
+
+These are [controller-source etcd operations](../../docs/services/monitoring/README.md#controller-source-etcd).
+Do not use them to continue target-local preparation.
+
 - `monitoring-etcd-bootstrap-preflight.yml`: performs the strictly read-only
   all-three-node pristine-storage, staged-artifact, runtime-absence, image,
   firewall, SELinux, and cross-host identity gate for the dedicated Patroni etcd
@@ -161,95 +176,14 @@ Available maintenance playbooks:
 
 ## OpenBao Edge Plans
 
-Both edge activation playbooks share the schema-1 plan/action contract with a
-fixed 1800-second lifetime, clean committed source/private inventory Git identity,
-and exact environment, hosts, evidence, and lane binding. CI additionally binds
-image, project, pipeline, and plan-job identity. The `platform-tools` facade
-`platform-openbao-edge` exposes `haproxy-plan`, `haproxy-activate`,
-`keepalived-plan`, `keepalived-activate`, `smoke`, and `vip-smoke` through the fixed
-`scripts/platform-config-operation` routes. Its four plan/activation commands
-require `--plan` plus `--source`, `--inventory`, and `--controller-vars`.
-Existing Make activation targets remain direct interactive entry points.
-
-Read-only plan mode accepts readiness false; activation requires the selected
-readiness gate to be exactly boolean true on all hosts. Commit the approved
-private readiness declaration before planning an activation, leaving that
-service desired disabled/stopped. Changing readiness after planning invalidates
-the private SHA. Operator plans must be outside every Git repository, in new
-`0600` files under an existing current-owner `0700` non-symlink directory; no
-overwrite is allowed. CI uses only the fixed restricted artifact and matching
-same-pipeline protected manual job, never TTY continuation.
-
-Activation acquires target-root guards on every host and consumes the plan before
-final preflight. The fixed `/var/lib/platform-config/openbao-edge-guard` stores
-`active/owner.json` and permanent `consumed/<plan_id>` records. Only supported
-HAProxy/Keepalived activations participate; root, out-of-band operations, and
-rolling maintenance do not. Prohibit concurrent other lifecycle work. Partial
-acquisition, interruption, final-preflight failure, unknown rollback, or
-unverified release requires reviewed recovery of retained records. Success or
-per-host verified rollback releases owned active guards, never consumed records.
-There is no automatic unlock, and retries require fresh plans after recovery.
-
-CI planning, manual start, qualification, rollback, and reporting stay in CI.
-Reports must show the lifecycle handoff keys; neither lane automatically mutates
-or pushes private source. After successful HAProxy activation, review and commit
-`openbao_haproxy_service_enabled: true`, `openbao_haproxy_service_state: started`,
-and `openbao_haproxy_activation_ready: false`. The reviewed firewall lifecycle and
-policy remain prerequisites; enabling enforcement, when chosen, needs separate
-approval rather than being universally required. See the
-[plan and recovery procedure](../../docs/operator-runbook.md#openbao-edge-plans).
-
-Both edge routes require the firewall mode to match reviewed private commits and
-plan evidence. With enabled roles and `*_firewalld_manage: true`, explicit
-`firewalld_service_enabled: false` plus `firewalld_service_state: stopped` requires
-actual inactive/boot-disabled firewalld and offline permanent configuration/rule
-validation. Explicit `true` plus `started` requires actual active/boot-enabled
-firewalld and correct runtime and permanent rules. Mixed pairs, string booleans,
-and missing declarations fail closed. Keep firewall management enabled and do
-not use legacy `firewalld_enabled` or new bypass flags.
-
-Disabled mode skips only daemon-running and runtime-rule-enforcement checks.
-There is no host-firewall enforcement from stopped firewalld, and its configured
-allowlists are not operative; this is not equivalent security or production
-qualification. All cluster/quorum, approval, guard, VIP ownership, network, peer
-VRRP, anti-spoofing, and DAD gates remain mandatory. Neither route automatically
-changes source/private inventory or the firewall service lifecycle to satisfy
-these checks. See the
-[firewall contract](../../docs/firewalld.md#haproxy-and-keepalived-lifecycle).
+Use the [edge activation guide](../../docs/services/openbao/edge.md#openbao-edge-plans)
+for source and inventory bindings, explicit approval, firewall and TLS prerequisites.
+Exclude concurrent work. If interrupted, preserve every guard and consumed record;
+follow [guard recovery](../../docs/services/openbao/edge.md#openbao-edge-guard-recovery).
+Never reapply pristine staging on an initialized cluster.
 
 ## OpenBao VIP Handoff
 
-Use `make activate-openbao-keepalived ENV=dev LIMIT=openbao` only after the
-separately approved HAProxy activation and passing
-`make smoke-openbao ENV=dev LIMIT=openbao`. The latter remains direct-node plus
-all-three-HAProxy smoke only, suitable before VIP activation.
-
-After successful Keepalived activation, review and commit private desired state to
-`keepalived_vip_service_enabled: true`, `keepalived_vip_service_state: started`,
-and `openbao_keepalived_activation_ready: false`. For the operator lane, then run
-`make smoke-openbao-vip ENV=dev LIMIT=openbao`. Its `playbooks/openbao-vip-smoke.yml`
-imports the existing smoke, validates the active desired Keepalived contract and
-actual active/enabled state on all three hosts, requires repeated exact
-single-owner observations on the configured interface, and checks strict TLS
-using the service hostname both forced to the VIP and through ordinary
-service-name resolution (DNS or static host mapping), with cluster identity
-agreement. The name must resolve only to the configured VIP in the controller
-or CI job environment. DNS infrastructure is optional; certificate DNS SAN
-identity remains required. See
-[OpenBao Without DNS](../../docs/private-workflow.md#openbao-without-dns).
-A lookup alone does not qualify TLS or VIP health. Do not run VIP smoke before
-successful activation and the reviewed active desired-state handoff; it does not
-activate or repair services.
-For CI, run the fixed VIP smoke job against the reviewed active desired-state
-revision without a terminal continuation; activation's own qualification already
-runs against its immutable pre-activation source.
-
-Do not run ordinary `playbooks/openbao.yml` staging against an active or
-initialized cluster. A failed activation with any unverified rollback host needs
-separately reviewed recovery, not a blind retry or manual VIP deletion.
-
-Standalone dev acceptance has no monitoring dependency; production monitoring
-remains required. Traffic is acceptance-only until named administrator access,
-local audit rotation, and recovery gates pass and normal onboarding is separately
-authorized. Neither these entry points nor offline tests establish live
-qualification. See the [operator procedure](../../docs/operator-runbook.md#openbao-vip-acceptance).
+After Keepalived activation, [commit the private handoff](../../docs/services/openbao/edge.md#required-desired-state-handoff-before-vip-smoke)
+and run VIP smoke on that revision. Review the [standalone release criteria](../../docs/services/openbao/edge.md#standalone-dev-endpoint-release)
+before authorizing further work.

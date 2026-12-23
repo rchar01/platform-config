@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+caller_environment="${PLATFORM_CONFIG_ENVIRONMENT:-}"
+caller_inventory="${PLATFORM_CONFIG_INVENTORY:-}"
 env_file="${PLATFORM_CONFIG_ENV_FILE:-../platform-private/config/dev.ansible.env}"
 
 if [[ -f "$env_file" ]]; then
@@ -8,7 +10,10 @@ if [[ -f "$env_file" ]]; then
   source "$env_file"
 fi
 
-inventory="${PLATFORM_CONFIG_INVENTORY:-../platform-private/config/inventories/dev/hosts.yml}"
+if [[ ${PLATFORM_CONFIG_ENVIRONMENT:-dev} != dev ]]; then
+  printf 'Expected the dev environment. Check PLATFORM_CONFIG_ENV_FILE.\n' >&2
+  exit 1
+fi
 
 if [[ "${1:-}" == "-i" || "${1:-}" == "--inventory" ]]; then
   if [[ -z "${2:-}" ]]; then
@@ -17,6 +22,11 @@ if [[ "${1:-}" == "-i" || "${1:-}" == "--inventory" ]]; then
   fi
   inventory="$2"
   shift 2
+elif [[ -n $caller_inventory && ${caller_environment:-dev} != dev ]]; then
+  printf 'Inherited inventory belongs to another environment. Start a fresh shell.\n' >&2
+  exit 1
+else
+  inventory="${caller_inventory:-${PLATFORM_CONFIG_INVENTORY:-../platform-private/config/inventories/dev/hosts.yml}}"
 fi
 
 if [[ ! -f "$inventory" ]]; then
@@ -25,4 +35,5 @@ if [[ ! -f "$inventory" ]]; then
   exit 1
 fi
 
+export PLATFORM_CONFIG_INVENTORY="$inventory"
 ansible-playbook -i "$inventory" playbooks/site.yml "$@"

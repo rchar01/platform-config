@@ -135,8 +135,8 @@ trust, image pulls or Runner checkout.
 ## Focused Offline Tests
 
 ```bash
-PLATFORM_CONFIG_CONTAINER_PROFILE='test' ./scripts/in-container \
-  python -m pytest -n 0 -q tests/python/test_rocky_ca_trust_prepare.py
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
+  python -m pytest -n 0 -x --durations=10 tests/python/test_rocky_ca_trust_prepare.py
 ```
 
 These use generated certificates, real OpenSSL verification and sandboxed file

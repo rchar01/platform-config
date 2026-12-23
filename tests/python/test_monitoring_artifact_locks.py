@@ -268,6 +268,9 @@ def test_grafana_postgresql_lane_uses_published_patroni_digest(
         repo_root / "tests/integration/test-monitoring-grafana-postgresql.sh"
     ).read_text(encoding="utf-8")
     development = (repo_root / "docs/development.md").read_text(encoding="utf-8")
+    integration_guide = (repo_root / "docs/development/integration-tests.md").read_text(
+        encoding="utf-8"
+    )
 
     assert "postgres-patroni.json" in integration
     assert "POSTGRES_EXPECTED_DIGEST" in integration
@@ -284,7 +287,8 @@ def test_grafana_postgresql_lane_uses_published_patroni_digest(
     assert ".Config.Cmd'" in integration
     assert ".Config.Cmd[0]" not in integration
     assert ".image.mutable_tag_authoritative == false" in integration
-    for content in (integration, development):
+    assert "make test-monitoring-grafana-postgresql" in integration_guide
+    for content in (integration, development, integration_guide):
         assert SUPERSEDED_POSTGRES_PATRONI_DIGEST not in content
         assert "localhost/postgres-patroni:dev" not in content
 

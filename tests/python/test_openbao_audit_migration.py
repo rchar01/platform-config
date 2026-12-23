@@ -92,7 +92,7 @@ def test_openbao_audit_migration_reloads_without_restart_and_updates_marker(
 
 def test_openbao_audit_migration_has_public_entry_point(repo_root: Path) -> None:
     makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
-    runbook = (repo_root / "docs/operator-runbook.md").read_text(encoding="utf-8")
+    runbook = (repo_root / "docs/services/openbao/bootstrap.md").read_text(encoding="utf-8")
 
     assert "migrate-openbao-audit:" in makefile
     assert "PLAYBOOK=playbooks/maintenance/openbao-audit-migrate.yml" in makefile

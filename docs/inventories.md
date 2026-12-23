@@ -35,7 +35,7 @@ platform-private/
             +-- host_vars/
 ```
 
-The production-grade private workflow is described in [Private Workflow](private-workflow.md).
+See [Private Workflow](private-workflow.md) for file selection and controller paths.
 
 The `config-test` public example is a deliberately isolated storage acceptance
 fixture. It contains exactly one fictional host in only `rocky` and
@@ -62,11 +62,18 @@ groups only after the owning implementation gate passes:
 3. Add storage membership only after stable-device review, check mode, and explicit initialization approval.
 4. Add `monitoring_targets` only after authenticated ingress and the Phase 7 test collector pass.
 
+## Shared VIP Settings
+
 The OpenBao and monitoring examples include disabled Keepalived cluster maps and
 matching per-host instances. Their fictional `150`, `140`, and `130` priorities
 select the preferred order, while a 300-second preemption delay prevents immediate
 automatic failback. Real interfaces, peers, VRIDs, priorities, and VIPs belong in
 private inventory and must remain disabled until their activation gates pass.
+
+## Monitoring
+
+Identify the [certificate source and supported procedure](services/monitoring/README.md)
+first. The staging and bootstrap gates below apply to controller-source etcd.
 
 The focused `playbooks/monitoring-haproxy.yml` lane can stage only the host-native
 monitoring proxy on all three monitoring nodes. Set
@@ -105,6 +112,8 @@ mTLS health. The separate status workflow never consumes this gate. Ordinary
 staging remains an explicit deactivation path and must not be used as routine
 convergence for an active cluster.
 
+## OpenBao
+
 The focused OpenBao staging playbook owns Podman installation directly, so
 OpenBao nodes do not require `container_hosts` membership. Use the explicit
 `playbooks/maintenance/openbao-registry-remaps.yml` path to maintain Podman
@@ -119,8 +128,10 @@ Keep `openbao_bootstrap_ready`, `openbao_audit_migration_ready`,
 `openbao_bootstrap_complete_ready`, and `openbao_haproxy_activation_ready` false
 by default. Open only the gate for the current attended transition, close it
 after success, and then record the active OpenBao or HAProxy service state in
-private inventory. Keep Keepalived stopped until monitoring observer and canary
-acceptance is available.
+private inventory. Keep Keepalived stopped until its own
+[activation prerequisites](services/openbao/edge.md#openbao-vip-acceptance) pass.
+Standalone dev acceptance is independent of monitoring observers; production
+still requires monitoring.
 
 The same three OpenBao hosts also model the independent external monitoring
 observer role. `openbao_observers_orchestration_ready` gates convergence, while
@@ -138,9 +149,8 @@ initialize or activate OpenBao.
 The legacy OpenBao inventory group was `vault`. The replacement API is
 `openbao`; do not add a compatibility alias without a demonstrated consumer.
 
-Example run:
+## Check the Inventory
 
-```bash
-source ../platform-private/config/homelab.ansible.env
-ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml
-```
+Inspect the [public example](getting-started.md#inspect-an-example-inventory)
+or [validate private selection](private-workflow.md#validation) before choosing
+an operation. A matching inventory does not authorize applying a playbook.

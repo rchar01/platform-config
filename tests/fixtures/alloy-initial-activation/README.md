@@ -6,7 +6,7 @@ systemd container. Run from the repository root:
 
 ```bash
 PLATFORM_TOOLS_TEST_SOURCE=/absolute/path/to/reviewed/public/platform-tools \
-PLATFORM_ALLOY_TEST_IMAGE=sha256:<full-reviewed-local-config-dev-image-id> \
+PLATFORM_ALLOY_TEST_IMAGE="sha256:${IMAGE_ID:?set the reviewed local image ID without prefix}" \
   bash tests/integration/test-alloy-initial-activation.sh
 ```
 

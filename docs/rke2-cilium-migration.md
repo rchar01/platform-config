@@ -252,12 +252,13 @@ archive). It checks both digests before rendering. It verifies the two
 host-network workloads, complete image set and effective CNI and policy
 settings. It does not install a chart or establish issuer reachability.
 
-With the two artifacts available inside the config test container:
+Run inside an isolated test container with both reviewed artifacts mounted
+read-only at `/proof`. The standard wrapper does not mount these files:
 
 ```bash
 PLATFORM_CONFIG_TEST_HELM=/proof/helm \
 PLATFORM_CONFIG_TEST_RKE2_CILIUM_CHART=/proof/cilium.tgz \
-  python -m pytest -n 0 -x -q tests/python/test_rke2_cilium_profile.py
+  python -m pytest -n 0 -x --durations=10 tests/python/test_rke2_cilium_profile.py
 ```
 
 ### Review a BGP Configuration Blocker

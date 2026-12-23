@@ -40,7 +40,7 @@ Pattern:
 
 1. Recreate the VM with `platform-infra`.
 2. Confirm private inventory points at the new host address and SSH user.
-3. Run `playbooks/site.yml` or a focused desired-state playbook.
+3. Run the approved host and service phases for the replacement host.
 4. Run the relevant smoke or validation playbook.
 5. Remove the old VM only after validation succeeds.
 
@@ -58,7 +58,8 @@ Pattern:
 
 1. Confirm a usable backup or existing storage volume is available.
 2. Recreate the VM with `platform-infra`.
-3. Run `playbooks/site.yml` or a focused desired-state playbook.
+3. Follow the service's replacement procedure. Confirm storage identity and
+   recovery order before any initialization or configuration write.
 4. Restore or reattach data according to the service runbook.
 5. Validate service health and data integrity.
 6. Keep rollback information until the new host is accepted.
@@ -103,24 +104,20 @@ transaction state.
    Use `platform-infra` to create or replace the VM. Keep Ansible OS/service
    configuration out of `platform-infra`.
 
-3. Verify Ansible can reach the host.
+3. Authenticate the replacement host key independently and verify transport.
+   On the workstation, substitute the reviewed host alias:
 
    ```bash
-   source ../platform-private/config/dev.ansible.env
-   ansible -i "$PLATFORM_CONFIG_INVENTORY" target-host -m ping
+   make inventory ENV=dev
+   make ping ENV=dev LIMIT=target-host
    ```
 
-4. Dry-run the desired state.
+4. Select the [service procedure](operations/README.md) and review its check
+   or plan. Some procedures require the entire cluster. A single-host limit
+   cannot turn pristine-only staging into a recovery procedure.
 
-   ```bash
-   ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml --limit target-host --check --diff
-   ```
-
-5. Apply current desired state.
-
-   ```bash
-   ansible-playbook -i "$PLATFORM_CONFIG_INVENTORY" playbooks/site.yml --limit target-host
-   ```
+5. Apply only the separately approved phases. Dev `site.yml` includes blocked
+   monitoring and OpenBao staging; earlier plays can already have made changes.
 
 6. Run focused validation.
 

@@ -15,7 +15,10 @@ service qualification.
 
 - Exactly three canonical OpenBao hosts, initialized and active, with healthy
   three-voter Raft state, the reviewed status identity, and strict controller CA
-  trust and hostname resolution.
+  trust and hostname resolution. Failover requires controller HTTPS access.
+  The [SSH worker probe path](../roles/openbao_haproxy/README.md#ssh-worker-probes)
+  is unavailable for this operation. A worker-based VIP smoke alone cannot
+  qualify controller access.
 - HAProxy and Keepalived desired state explicitly enabled/started on all hosts,
   with actual boot enablement and healthy paths. Keep activation readiness false.
   Services are fixed to `haproxy.service` and `keepalived.service`.
@@ -202,7 +205,7 @@ Normal complete retained records use the fixed Ansible recovery route instead.
 ## Offline Verification
 
 ```bash
-PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container python -m pytest -n 0 -q \
+PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container python -m pytest -n 0 -x --durations=10 \
   tests/python/test_openbao_failover_plan.py \
   tests/python/test_openbao_failover_guard.py \
   tests/python/test_openbao_failover_orchestration.py \

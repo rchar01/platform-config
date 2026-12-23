@@ -28,14 +28,14 @@ host-local exchange boundaries apply.
 
 ## Request
 
-Run the request route:
+From the workstation, replace `registry-example` with the approved inventory
+alias. Use the same host for both steps. Creating a request writes target state.
 
 ```bash
-make registry-pki-request-publish ENV=dev LIMIT=<one-host> [REQUEST_TTL_SECONDS=1..604800]
+make registry-pki-request-publish ENV=dev LIMIT=registry-example
 ```
 
-Square brackets denote the optional TTL assignment and are not literal shell
-syntax. `REQUEST_TTL_SECONDS` must be a canonical integer from 1 through 604800.
+Optional `REQUEST_TTL_SECONDS` must be a canonical integer from 1 through 604800.
 The Make wrapper defaults it to 3600 and passes it as an Ansible extra variable,
 overriding `registry_pki_request_ttl_seconds` from inventory. Direct playbook and
 fixed CI invocations instead use that inventory variable, defaulting to 3600 when
@@ -78,7 +78,7 @@ The schema-2 response `artifact` has no candidate or deployment state fields.
 After GitLab response publication or completion of the filesystem upload:
 
 ```bash
-make registry-pki-response-activate ENV=dev LIMIT=<one-host>
+make registry-pki-response-activate ENV=dev LIMIT=registry-example
 ```
 
 The route derives the request and response coordinates from authenticated target
