@@ -221,8 +221,10 @@ in [OpenBao VIP Acceptance](operator-runbook.md#openbao-vip-acceptance).
 Repository files remain externally managed. Private inventory may enable the
 `rocky_repository_policy` role with the exact effective DNF release version,
 repository IDs, origins, local signing-key URLs, and signature-check settings.
-Origins require HTTPS unless private inventory explicitly enables the temporary
-HTTP `baseurl` exception; mirrorlists, metalinks, and signing keys remain strict.
+HTTPS is the default and is recommended for production. Private inventory may
+explicitly allow HTTP `baseurl` entries in development through
+[`rocky_repository_policy_allow_http`](../roles/rocky_repository_policy/README.md).
+Mirrorlists, metalinks, and signing keys remain strict.
 The policy must not contain credentials. Package-consuming roles invoke this
 read-only gate before DNF operations; they do not repair drift.
 

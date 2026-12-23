@@ -394,6 +394,13 @@
   boolean `rke2_worker_diagnostic_use_rocky_vault: true` selects the fixed 10.2
   x86_64 archive in memory after validating the stock Rocky mirrorlists and
   before metadata loading. Keep releasever, repo files and trust settings intact.
+  HTTP mirrors require explicit non-production approval in private inventory.
+  Bind the CI environment, releasever, all worker SSH destinations and every
+  enabled repository URL. Keep site names, counts, repository IDs and mirror
+  layouts out of public code and examples. Reject Vault with HTTP, redirects,
+  proxies and credentials. Bound direct reads by size and a shared deadline,
+  resolve from a fresh private cache and require signed RPM identity and
+  dependency agreement before transaction intent. Recommend HTTPS for production.
   Never substitute repositories on failure. No service actions or ordinary
   convergence inclusion. See
   [Worker Diagnostic Tools](docs/rke2-operations.md#worker-diagnostic-tools).

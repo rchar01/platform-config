@@ -27,7 +27,7 @@ The expected release version must be a nonempty string and must exactly match
 DNF's effective `releasever`. Each repository must use exactly one of `baseurl`,
 `metalink`, or `mirrorlist`. Package origins must be credential-free HTTPS by
 default. A private inventory may set `rocky_repository_policy_allow_http: true`
-for an explicit temporary HTTP `baseurl` exception; mirrorlists and metalinks
+for an internal HTTP `baseurl` in development. Mirrorlists and metalinks
 remain HTTPS-only, and local signing keys plus package signature checking remain
 mandatory. Lists are compared without regard to order; IDs and all six effective
 fields must otherwise match exactly. Failure output identifies a release
@@ -38,9 +38,10 @@ does not prove network reachability, metadata freshness, package availability,
 or immutable repository content. True content pinning requires an immutable
 snapshot or publication URL.
 
-Allowing HTTP does not authenticate repository metadata or prevent interception
-or replay. Keep the exception narrowly scoped and remove it before promotion to
-a trusted environment.
+HTTP permits interception and replay of repository metadata. Restrict it to
+reviewed development networks and use HTTPS in production. Individual operations
+may require HTTPS or additional approval, as in
+[worker diagnostics](../../docs/rke2-operations.md#http-mirrors-for-development).
 
 The role validates configured signing-key URLs, not the ownership, mode, or
 digest of the referenced key files. Environments that require key-content

@@ -4,9 +4,13 @@ See the [repository workflow](../../README.md) for inventory and deployment.
 
 For temporary `tcpdump` or `traceroute` installations, use the separate
 [worker diagnostic tools operation](../../docs/rke2-operations.md#worker-diagnostic-tools).
-Only that operation reads `rke2_worker_diagnostic_packages` and the optional
+Only that operation reads `rke2_worker_diagnostic_packages` and the optional,
+mutually exclusive source settings
 [`rke2_worker_diagnostic_use_rocky_vault`](../../docs/rke2-operations.md#diagnostic-package-sources)
-boolean (default `false`).
+(default `false`) and
+[`rke2_worker_diagnostic_http_mirror`](../../docs/rke2-operations.md#http-mirrors-for-development)
+(default empty). HTTP requires explicit non-production approval. Use HTTPS
+in production.
 
 ## Execution Batches
 

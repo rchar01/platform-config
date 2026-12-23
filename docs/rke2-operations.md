@@ -292,11 +292,74 @@ Archived RPMs receive no new security fixes. Keep the exception through the
 reviewed removal, which also needs metadata. Remove the setting after cleanup
 or when the workers have a working, reviewed repository policy.
 
+### HTTP Mirrors for Development
+
+HTTPS is the default and is recommended for production. An isolated development
+environment can use an existing internal HTTP mirror for worker diagnostics.
+HTTP exposes requests and allows metadata substitution or replay, including
+selection of older signed RPMs. Restrict network access to the approved workers
+and paths, verify mirror contents and RPM trust independently, and keep all
+other TLS checks enabled.
+
+Enable the [Rocky repository policy](../roles/rocky_repository_policy/README.md)
+with `rocky_repository_policy_allow_http: true` only for the intended scope.
+Worker diagnostics also require an independent, identical approval on every
+worker. Keep Vault off. For example, in private `group_vars/rke2_agents.yml`:
+
+```yaml
+rke2_worker_diagnostic_http_mirror:
+  environment: dev
+  non_production: true
+  releasever: "10.2"
+  workers:
+    worker-a: "192.0.2.21:22"
+    worker-b: "192.0.2.22:22"
+  baseurls:
+    os: http://10.0.0.10/snapshots/10.2/base/
+    apps: http://10.0.0.10/content/apps/
+```
+
+Replace the example with reviewed literals. `environment` must match both
+`platform_environment` and the CI inventory environment. The boolean
+`non_production: true` is mandatory. Names containing `prod` or `production`
+as a hyphen-separated word are rejected. The name alone never authorizes HTTP.
+Match `releasever` to the configured Rocky 10 release. In `workers`, map every
+agent's inventory name to its literal `ansible_host:ansible_port`, using the
+inventory name and port 22 for omitted fields. In `baseurls`, list every
+enabled repository ID and its sole configured base URL. Keep these approvals
+independent of the values they check so drift requires review.
+
+The HTTP option supports Rocky 10 x86_64 with one private IPv4 mirror on port
+80. Use distinct directory URLs ending in `/`, without credentials, queries
+or path traversal. Require `gpgcheck: true`, the local `RPM-GPG-KEY-Rocky-10`
+and an existing `repo_gpgcheck: false` policy. Do not disable metadata
+signatures to use this option. Mixed origins, mirrorlists, metalinks, proxies,
+custom headers, delta RPMs, alternate package origins and redirects are rejected.
+Remove `rke2_worker_diagnostic_http_mirror` to withdraw approval. For HTTPS,
+also disable `rocky_repository_policy_allow_http` and review the new sources.
+
+For changes, direct HTTP GETs populate a fresh private DNF cache. The helper
+checks the repository index, relative paths, sizes and SHA-256/SHA-512 checksums
+and uses DNF's `fill_sack_from_repos_in_cache` to resolve the transaction without
+following redirects. The index is limited to 1 MiB and 64 entries, with up to
+512 MiB of metadata per repository, 2 GiB across all indexes and metadata,
+and 256 MiB per file. All metadata and RPM downloads in one worker helper
+invocation share a ten-minute deadline with a 30-second socket timeout.
+Allow temporary space under `/var/tmp`.
+
+Apply verifies signatures against the system RPM trust database. Review all
+trusted keys: the configured key path alone does not pin the signer. Each RPM's
+signed name, epoch, version, release and architecture must match the preview.
+Before writing a pending record, the helper repeats the solve using only the
+installed system and verified local RPMs. A dependency added solely by unsigned
+metadata fails this check. No repository files or release selections change.
+
 ### Package and Recovery Checks
 
 Workers need Rocky 10, Python bindings for DNF 4 and RPM, native DNF history,
 plugins, and a reviewed [repository policy](../roles/rocky_repository_policy/README.md)
-with HTTPS origins, local GPG key references and package signature checks.
+with HTTPS origins (except for the approved HTTP mirror above), local GPG key references
+and package signature checks.
 Provision trusted keys in advance. Each worker runs the shared repository
 validator in memory, even when its packages already match. Only workers with
 changes load fresh metadata and resolve dependencies. They recheck sources
@@ -314,7 +377,7 @@ private. Keep debug tracing off.
 | --- | --- |
 | `input`, `rpm-state`, `receipts` | Inventory selection, worker RPM identities and protected ownership records. |
 | `policy`, `configuration`, `plugins`, `sources`, `post-metadata-sources` | Reviewed validator, DNF options, plugin configuration and effective sources before and after metadata loading. |
-| `repository-metadata` | DNF reported a repository error loading metadata. Check the release lifecycle, mirror availability, DNS and TLS from the worker network. A matching repository configuration or a successful mirrorlist request does not establish that the mirrors serve `repodata/repomd.xml`. |
+| `repository-metadata` | Check the release lifecycle, mirror availability, DNS and TLS from the worker network. Verify `repodata/repomd.xml` and its referenced files. HTTP mirror checks reject redirects, unsafe locations, oversized downloads, timeouts and checksum mismatches. |
 | `metadata`, `resolve`, `projection` | Other metadata loading failures, dependency resolution, transaction scope and agreement with the preview. |
 | `download`, `signature`, `pre-transaction` | Payload access, checksums, trusted signing keys and the final policy and state checks. |
 | `transaction`, `verification`, `cleanup` | Review native history, installed identities and retained state before considering another run. |

@@ -8,10 +8,13 @@
   vars:
     worker_tools_desired: "{{ rke2_worker_diagnostic_packages | default({}) }}"
     worker_tools_use_vault: "{{ rke2_worker_diagnostic_use_rocky_vault | default(false) }}"
+    worker_tools_http_mirror: "{{ rke2_worker_diagnostic_http_mirror | default({}) }}"
     worker_tools_program: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rke2/files/worker_diagnostic_tools.py') }}"
     worker_tools_request:
       desired: "{{ worker_tools_desired }}"
       use_rocky_vault: "{{ worker_tools_use_vault }}"
+      allow_http: "{{ rocky_repository_policy_allow_http | default(false) }}"
+      http_baseurls: "{{ worker_tools_http_mirror.baseurls | default({}) }}"
       baseline: "{{ platform_base_packages | default([]) }}"
       releasever: "{{ rocky_repository_policy_releasever }}"
       policy: "{{ rocky_repository_policy }}"
@@ -37,22 +40,47 @@
           - worker_tools_use_vault is boolean
           - worker_tools_use_vault == hostvars[groups['rke2_agents'][0]].rke2_worker_diagnostic_use_rocky_vault | default(false)
           - not worker_tools_use_vault or rocky_repository_policy_releasever | default('') == '10.2'
+          - worker_tools_http_mirror is mapping
+          - worker_tools_http_mirror == hostvars[groups['rke2_agents'][0]].rke2_worker_diagnostic_http_mirror | default({})
         quiet: true
       no_log: true
 
     - name: Admit and manage the explicitly selected tools
       when: worker_tools_desired | length > 0
       block:
-        - name: Require reviewed HTTPS repository policy on every worker
+        - name: Check the approved HTTP mirror scope before inspecting workers
+          ansible.builtin.assert:
+            that:
+              - not worker_tools_use_vault
+              - worker_tools_http_mirror.keys() | sort == ['baseurls', 'environment', 'non_production', 'releasever', 'workers']
+              - worker_tools_http_mirror.non_production is true
+              - worker_tools_http_mirror.environment == platform_environment
+              - platform_environment is string and platform_environment is match('^[a-z][a-z0-9-]{0,31}$')
+              - platform_environment.split('-') | intersect(['prod', 'production']) | length == 0
+              - platform_environment == lookup('ansible.builtin.env', 'PLATFORM_CONFIG_ENVIRONMENT')
+              - worker_tools_http_mirror.releasever == rocky_repository_policy_releasever
+              - worker_tools_http_mirror.workers is mapping
+              - worker_tools_http_mirror.workers.keys() | sort == groups['rke2_agents'] | sort
+              - >-
+                worker_tools_http_mirror.workers[inventory_hostname] ==
+                (ansible_host | default(inventory_hostname)) ~ ':' ~ (ansible_port | default(22))
+              - worker_tools_http_mirror.baseurls is mapping and worker_tools_http_mirror.baseurls | length > 0
+              - worker_tools_http_mirror.baseurls.keys() | sort == rocky_repository_policy.keys() | sort
+          when: worker_tools_http_mirror | length > 0
+          no_log: true
+
+        - name: Require reviewed repository policy on every worker
           ansible.builtin.assert:
             that:
               - rocky_repository_policy_enabled | default(false) is true
-              - rocky_repository_policy_allow_http | default(false) is false
+              - rocky_repository_policy_allow_http | default(false) is boolean
+              - rocky_repository_policy_allow_http | default(false) == (worker_tools_http_mirror | length > 0)
               - rocky_repository_policy_releasever is string
               - rocky_repository_policy_releasever is match('^10([.][0-9]{1,3})?$')
               - rocky_repository_policy is mapping and rocky_repository_policy | length > 0
             success_msg: >-
-              Diagnostic package source: {{ 'Rocky 10.2 Vault' if worker_tools_use_vault else 'configured repositories' }}
+              Diagnostic package source: {{ 'Rocky 10.2 Vault' if worker_tools_use_vault else
+              'configured repositories (HTTP mirror)' if worker_tools_http_mirror else 'configured repositories' }}
 
         - name: Resolve changes and check RPM ownership on every worker before any transaction
           ansible.builtin.command:

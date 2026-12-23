@@ -1,4 +1,7 @@
 """Disposable RPM/DNF boundary used by the actual worker play in namespace root."""
+import hashlib
+import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +14,9 @@ os.chdir(os.environ["SYNTHETIC_WORKER"])
 database = Path("rpms.json")
 rpms = json.loads(database.read_text())
 fault = Path("fault").read_text() if Path("fault").exists() else ""
+releasever = Path("releasever").read_text() if Path("releasever").exists() else "10.2"
+repositories = json.loads(Path("repos.json").read_text())
+http_urls = [url for record in repositories.values() for url in record["baseurl"] if url.startswith("http://")]
 # The synthetic target's architecture is independent of the test runner.
 worker_uname = os.uname_result((*os.uname()[:4], "aarch64" if fault == "architecture" else "x86_64"))
 os.uname = lambda: worker_uname
@@ -28,6 +34,41 @@ if fault in ("bad-output", "malformed") or (fault == "malformed-apply" and sys.a
 
 class RepoError(Exception):
     pass
+
+
+class Mirror:
+    def __init__(self, host, timeout):
+        self.host = host
+        assert timeout > 0
+
+    def request(self, method, path):
+        assert method == "GET"
+        assert any(("http://" + self.host + path).startswith(url) for url in http_urls)
+        self.path = path
+
+    def getresponse(self):
+        redirect = fault == "redirect"
+        if self.path.endswith("/repodata/repomd.xml"):
+            location = "../elsewhere" if fault == "unsafe-location" else "repodata/primary.xml.gz"
+            prefix = '<!DOCTYPE repomd>' if fault == "doctype" else ""
+            body = (prefix + '<repomd xmlns="http://linux.duke.edu/metadata/repo"><data type="primary">'
+                    f'<checksum type="sha256">{hashlib.sha256(b"data").hexdigest()}</checksum>'
+                    f'<location href="{location}"/><size>4</size></data></repomd>').encode()
+        elif self.path.endswith("/repodata/primary.xml.gz"):
+            body = b"fail" if fault == "bad-metadata" else b"data"
+        else:
+            assert self.path.endswith(".rpm") and sys.argv[1] == "apply"
+            redirect = fault == "rpm-redirect"
+            body = b"rpm!" if fault == "rpm-size" else b"rpm"
+        stream = io.BytesIO(body)
+        stream.status = 302 if redirect else 200
+        return stream
+
+    def close(self):
+        pass
+
+
+http.client.HTTPConnection = Mirror
 
 
 def matches(tag, name):
@@ -48,8 +89,9 @@ class Transaction(list):
 
 
 def configuration():
-    return Mock(installroot="/", releasever="10.2", tsflags=[], skip_broken=False, disable_excludes=[],
-                cacheonly=False, downloadonly=False, debug_solver=False, history_record=True, plugins=True)
+    return Mock(installroot="/", releasever=releasever, tsflags=[], skip_broken=False, disable_excludes=[],
+                cacheonly=False, downloadonly=False, debug_solver=False, history_record=True, plugins=True,
+                gpgkey_dns_verification=False)
 
 
 class Base:
@@ -57,16 +99,18 @@ class Base:
         self.conf = conf or configuration()
         repos = [Record(id=name, enabled=True, sslverify=True, proxy_sslverify=True, skip_if_unavailable=True,
                         username="", password="", sslclientcert="", sslclientkey="", get_http_headers=lambda: (),
+                        proxy="", proxy_username="", proxy_password="", proxy_sslclientcert="", proxy_sslclientkey="",
+                        deltarpm=False,
                         metadata=None, **record, _repo=Record(getMirrors=lambda: (),
                             getCachedir=lambda n=name: str(Path(self.conf.cachedir) / (n + "-test"))))
                  for name, record in json.loads(Path("repos.json").read_text()).items()]
-        self.repo = next(repo for repo in repos if repo.id == "baseos")
+        self.repo = next((repo for repo in repos if repo.id == "baseos"), repos[0])
         self.repos = Mock()
         self.repos.values.return_value = repos
         if conf is None and fault == "static-source":
             self.repo.baseurl = ["https://unreviewed.example.test/"]
         if conf is None and fault == "static-releasever":
-            self.conf.releasever = "10"
+            self.conf.releasever = "10.2" if releasever == "10" else "10"
         self.repos.iter_enabled.return_value = repos
         self.sack = Mock()
         self.sack.query.return_value.installed.return_value = [Record(name=name) for name in rpms]
@@ -94,20 +138,46 @@ class Base:
 
     def configure_plugins(self):
         assert self.plugins
+        if fault == "metadata-budget":
+            # Enough for either synthetic repository alone, too small for both.
+            global HTTP_METADATA_BYTES
+            HTTP_METADATA_BYTES = 400
         if fault == "source":
             self.repo.baseurl = ["https://unreviewed.example.test/"]
         if fault == "releasever":
-            self.conf.releasever = "10"
+            self.conf.releasever = "10.2" if releasever == "10" else "10"
         if fault == "tls":
             self.repo.sslverify = False
         if fault == "headers":
             self.repo.get_http_headers = lambda: ("SENSITIVE_REPO_URL",)
+        if fault in ("proxy", "username", "proxy_password", "sslclientkey"):
+            setattr(self.repo, fault, "SENSITIVE_REPO_URL")
         if fault == "preloaded":
             self.repo.metadata = object()
         if fault == "repo-cache":
             self.repo._repo.getCachedir = lambda: "/var/cache/dnf/baseos-test"
 
+    def fill_sack_from_repos_in_cache(self, load_system_repo):
+        assert http_urls
+        for repo in self.repos.iter_enabled():
+            path = Path(repo._repo.getCachedir()) / "repodata/primary.xml.gz"
+            assert path.read_bytes() == b"data"
+        self.load_metadata(load_system_repo=load_system_repo, load_available_repos=True)
+
     def fill_sack(self, **kwargs):
+        if not kwargs["load_available_repos"]:
+            assert kwargs["load_system_repo"] and http_urls and not self.conf.install_weak_deps
+            self.repos.iter_enabled.return_value = []
+            return
+        assert not http_urls
+        self.load_metadata(**kwargs)
+
+    def add_remote_rpms(self, paths, strict):
+        assert strict and paths and not self.repos.iter_enabled()
+        assert all(Path(path).read_bytes() == b"rpm" for path in paths)
+        Path("local-solve").touch()
+
+    def load_metadata(self, **kwargs):
         with Path("metadata").open("a") as log:
             print(json.dumps({r.id: [r.mirrorlist or None, r.baseurl] for r in self.repos.iter_enabled()}), file=log)
         if fault == "metadata" or (fault == "second-preview" and Path("previewed").exists()):
@@ -130,10 +200,17 @@ class Base:
             self.repos.iter_enabled.return_value = []
 
     def mark(self, name, action):
+        filename = f"{name}-1-2.x86_64.rpm"
+        path = Path(self.repo._repo.getCachedir()) / "packages" / filename
         item = Record(name=name, epoch=0, version="1", release="2", arch="x86_64",
                       nevra=name + "-1-2.x86_64", action=action, state="DONE",
+                      baseurl="http://other.test/" if fault == "alternate-base" else None,
+                      location="../other.rpm" if fault == "escape" else f"Packages/{filename}",
+                      localPkg=lambda: str(path), downloadsize=3,
+                      _header=dict(name="other" if fault == "wrong-header" else name, epoch=None,
+                                   version="1", release="2", arch="x86_64"),
                       repo=self.repo, repoid="other" if fault == "wrong-repo" else self.repo.id,
-                      verifyLocalPkg=lambda: fault != "checksum")
+                      verifyLocalPkg=lambda: fault != "checksum" and (not http_urls or path.read_bytes() == b"rpm"))
         self.transaction.append(item)
         getattr(self.transaction, action + "_set").append(item)
 
@@ -153,10 +230,12 @@ class Base:
             self.mark("rke2-agent", "remove")
         if fault == "upgrade":
             self.mark("rke2-agent", "install")
+        if fault == "extra-dependency" and self.repos.iter_enabled():
+            self.mark("unrelated", "install")
         return True
 
     def download_packages(self, packages):
-        assert packages and sys.argv[1] == "apply"
+        assert not http_urls and packages and sys.argv[1] == "apply"
 
     def package_signature_check(self, package):
         return int(fault == "bad-signature"), "SENSITIVE_REPO_URL"

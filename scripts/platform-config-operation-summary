@@ -764,6 +764,30 @@ def openbao_probe_ca_host(inventory: dict[str, Any], path: Path) -> str:
     return probe
 
 
+def validate_worker_http_mirror(approval, values, agents, host, address, port):
+    """Require explicit non-production approval and complete inventory agreement before ping."""
+    environment = values.get("platform_environment")
+    releasever = values.get("rocky_repository_policy_releasever")
+    workers = approval.get("workers")
+    urls = approval.get("baseurls")
+    policy = values.get("rocky_repository_policy")
+    if (set(approval) != {"environment", "non_production", "releasever", "workers", "baseurls"}
+            or approval["non_production"] is not True
+            or not isinstance(environment, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", environment)
+            or {"prod", "production"}.intersection(environment.split("-"))
+            or environment != os.environ.get("PLATFORM_CONFIG_ENVIRONMENT") or environment != approval["environment"]
+            or not isinstance(workers, dict) or set(workers) != agents
+            or workers[host] != f"{address}:{port}"
+            or values.get("rocky_repository_policy_enabled") is not True
+            or not isinstance(releasever, str) or not re.fullmatch(r"10(?:\.[0-9]{1,3})?", releasever)
+            or releasever != approval["releasever"]
+            or not isinstance(urls, dict) or not urls or not isinstance(policy, dict) or urls.keys() != policy.keys()
+            or any(not isinstance(url, str) or not url.startswith("http://") or "{" in url
+                   or not isinstance(policy[key], dict) or policy[key].get("baseurl") != [url]
+                   for key, url in urls.items())):
+        raise SummaryError
+
+
 def validate_worker_tools(inventory, servers, agents):
     """Validate the entire cluster's destinations before narrowing the SSH scope."""
     metadata = inventory.get("_meta")
@@ -782,29 +806,36 @@ def validate_worker_tools(inventory, servers, agents):
         port = values.get("ansible_port", 22)
         if not isinstance(address, str) or "%" in address or type(port) is not int or not 1 <= port <= 65535:
             raise SummaryError
+        # The approval and SSH key map use the literal destination. Normalize only for duplicate detection.
         try:
             ip = ipaddress.ip_address(address)
-            address = str(getattr(ip, "ipv4_mapped", None) or ip)
+            normalized = str(getattr(ip, "ipv4_mapped", None) or ip)
         except ValueError:
             labels = address.split(".")
             if (len(address) > 253 or not all(re.fullmatch(
                     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in labels)
                     or all(re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]+", label) for label in labels)):
                 raise SummaryError
-            address = address.lower()
-        if (address, port) in endpoints:
+            normalized = address.lower()
+        if (normalized, port) in endpoints:
             raise SummaryError
-        endpoints.add((address, port))
+        endpoints.add((normalized, port))
         if host in agents:
             tools = values.get("rke2_worker_diagnostic_packages", {})
             vault = values.get("rke2_worker_diagnostic_use_rocky_vault", False)
+            approval = values.get("rke2_worker_diagnostic_http_mirror", {})
+            allow_http = values.get("rocky_repository_policy_allow_http", False)
             if (not isinstance(tools, dict) or tools.keys() - {"tcpdump", "traceroute"}
                     or any(state not in ("present", "absent") for state in tools.values())
                     or type(vault) is not bool
                     or (vault and values.get("rocky_repository_policy_releasever") != "10.2")
-                    or (desired is not None and (tools, vault) != desired)):
+                    or not isinstance(approval, dict) or (vault and approval)
+                    or ((tools or approval) and allow_http is not bool(approval))
+                    or (desired is not None and (tools, vault, approval) != desired)):
                 raise SummaryError
-            desired = (tools, vault)
+            if approval:
+                validate_worker_http_mirror(approval, values, agents, host, address, port)
+            desired = (tools, vault, approval)
 
 
 def command_hosts(args: argparse.Namespace) -> None:

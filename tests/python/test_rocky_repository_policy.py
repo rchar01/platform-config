@@ -146,8 +146,8 @@ def test_requires_exact_releasever(helper: ModuleType) -> None:
 
 def test_allows_http_only_with_explicit_exception(helper: ModuleType) -> None:
     candidate = policy()
-    candidate["10_0-BaseOS-x86_64"] = candidate.pop("baseos")
-    candidate["10_0-BaseOS-x86_64"]["baseurl"] = [
+    candidate["dev_snapshot-os"] = candidate.pop("baseos")
+    candidate["dev_snapshot-os"]["baseurl"] = [
         "http://repo.example.test/rocky/10/BaseOS/x86_64/os/"
     ]
 
@@ -156,7 +156,7 @@ def test_allows_http_only_with_explicit_exception(helper: ModuleType) -> None:
 
     assert helper.decode_policy(json.dumps(candidate), allow_http=True) == candidate
 
-    candidate["10_0-BaseOS-x86_64"]["gpgkey"] = [
+    candidate["dev_snapshot-os"]["gpgkey"] = [
         "http://repo.example.test/RPM-GPG-KEY-Rocky-10"
     ]
     with pytest.raises(helper.PolicyError, match="local gpgkey"):

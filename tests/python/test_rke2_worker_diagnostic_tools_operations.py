@@ -1,8 +1,13 @@
 """Worker-only transport, evidence gates and the shipped Ansible play."""
 from functools import partial
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import runpy
+import signal
 import sys
+from threading import Event, Thread
+import time
 
 import pytest
 import yaml
@@ -17,6 +22,7 @@ PHASES = ["connectivity", "worker-tools-check", "worker-tools-apply",
           "worker-tools-idempotence", "worker-tools-post-check"]
 DESIRED = "rke2_worker_diagnostic_packages"
 USE_VAULT = "rke2_worker_diagnostic_use_rocky_vault"
+HTTP_MIRROR = "rke2_worker_diagnostic_http_mirror"
 VALIDATOR = Path("roles/rocky_repository_policy/files/platform-rocky-repository-policy")
 POLICY = {"baseos": {"baseurl": ["https://example.test/"], "gpgkey": ["file:///etc/test-key"],
                      "metalink": None, "mirrorlist": None, "gpgcheck": True, "repo_gpgcheck": False}}
@@ -33,20 +39,30 @@ VAULT_SOURCES = {
 }
 WORKERS = {"agent-b": {"ansible_host": "192.0.2.3", "ansible_port": 2222},
            "agent-a": {"ansible_host": "192.0.2.2"}}
+HTTP_WORKERS = WORKERS | {"agent-c": {"ansible_host": "192.0.2.4"}}
+LAB_WORKERS = {"agent-a": {}, "agent-b": {"ansible_host": "Worker-B.example.test", "ansible_port": 2222}}
+HTTP_URLS = {"dev-os": "http://10.0.0.10/snapshots/10.2/base/",
+             "dev-apps": "http://10.0.0.10/content/apps/"}
+HTTP_POLICY = {name: ROCKY["baseos"] | {"mirrorlist": None, "baseurl": [url]} for name, url in HTTP_URLS.items()}
+APPROVAL = {"environment": "dev", "non_production": True, "releasever": "10.2",
+            "workers": {k: f"{v['ansible_host']}:{v.get('ansible_port', 22)}" for k, v in HTTP_WORKERS.items()},
+            "baseurls": HTTP_URLS}
+HTTP_VARS = {HTTP_MIRROR: APPROVAL, "platform_environment": "dev",
+             "rocky_repository_policy_allow_http": True, "rocky_repository_policy_releasever": "10.2"}
 WORKER_STUB = STUB.replace('sorted(data["_meta"]["hostvars"])', 'sorted(data["rke2_agents"]["hosts"])').replace(
     'phase in ("cilium-migration-preflight", "calico-policy-check")', 'phase.startswith("worker-tools-")'
 ).replace("cilium-observed", "worker-tools-verified")
 
 
-def inventory():
+def inventory(workers=WORKERS):
     return {
         "rke2_cluster": {"children": ["rke2_servers", "rke2_agents"]},
         "rke2_servers": {"hosts": ["server-a"]},
-        "rke2_agents": {"hosts": list(WORKERS)},
+        "rke2_agents": {"hosts": list(workers)},
         "rocky": {"children": ["rke2_cluster"]},
         "_meta": {"hostvars": {
             "server-a": {"ansible_host": "192.0.2.1"},
-            **{name: values | {DESIRED: {"tcpdump": "present"}} for name, values in WORKERS.items()},
+            **{name: values | {DESIRED: {"tcpdump": "present"}} for name, values in workers.items()},
         }},
     }
 
@@ -88,7 +104,7 @@ def test_ci_and_inventory_admission(repo_root, isolated_test_dir, command_runner
     cases += [({}, transport, (option, "server-a"), inventory(), 0)
               for option in ("--node", "--limit", "--plan", "--completion")]
     cases += [({}, values, (), inventory(), 0) for values in (
-        {}, transport | {DESIRED: {}}, transport | {USE_VAULT: True},
+        {}, transport | {DESIRED: {}}, transport | {USE_VAULT: True}, transport | {HTTP_MIRROR: APPROVAL},
         transport | {"ansible_ssh_args": "-o StrictHostKeyChecking=no"})]
     for group, hosts in (("rke2_servers", []), ("rke2_agents", []), ("rke2_cluster", ["agent-b"]),
                          ("rke2_servers", ["server-a", "agent-a"]), ("rocky", ["agent-b"])):
@@ -126,6 +142,61 @@ def test_ci_and_inventory_admission(repo_root, isolated_test_dir, command_runner
         assert len(calls) == count, (i, calls)
 
 
+def test_http_inventory_scope(repo_root, monkeypatch):
+    summary = runpy.run_path(str(repo_root / "scripts/platform-config-operation-summary"))
+
+    def check(overrides=None, *, one=False, workers=HTTP_WORKERS):
+        data = inventory(workers)
+        for host in workers:
+            values = data["_meta"]["hostvars"][host]
+            values.update(HTTP_VARS, rocky_repository_policy=HTTP_POLICY, rocky_repository_policy_enabled=True)
+            if not one or host == "agent-a":
+                values.update(overrides or {})
+        summary["validate_worker_tools"](data, {"server-a"}, set(workers))
+
+    monkeypatch.setenv("PLATFORM_CONFIG_ENVIRONMENT", "dev")
+    check()
+    smaller = {k: APPROVAL["workers"][k] for k in WORKERS}
+    check({HTTP_MIRROR: APPROVAL | {"workers": smaller}}, workers=WORKERS)
+    ipv6 = {"agent-a": {"ansible_host": "2001:0db8:0:0:0:0:0:5"}}
+    check({HTTP_MIRROR: APPROVAL | {"workers": {"agent-a": "2001:0db8:0:0:0:0:0:5:22"}}}, workers=ipv6)
+    with pytest.raises(summary["SummaryError"]):
+        check({HTTP_MIRROR: APPROVAL | {"workers": {"agent-a": "2001:db8::5:22"}}}, workers=ipv6)
+    templated = "http://{{ mirror_address }}/base/"
+    with pytest.raises(summary["SummaryError"]):
+        check({HTTP_MIRROR: APPROVAL | {"baseurls": {"os": templated}},
+               "rocky_repository_policy": {"os": HTTP_POLICY["dev-os"] | {"baseurl": [templated]}}})
+    with pytest.raises(summary["SummaryError"]):
+        check(workers=WORKERS)
+    for bad in (None, True, {}, APPROVAL | {"environment": "other"}, APPROVAL | {"extra": True},
+                *({k: v for k, v in APPROVAL.items() if k != field} for field in APPROVAL),
+                *(APPROVAL | {"non_production": value} for value in (False, 1, "true", None)),
+                APPROVAL | {"releasever": "10"}, APPROVAL | {"workers": smaller},
+                APPROVAL | {"workers": []}, APPROVAL | {"workers": APPROVAL["workers"] | {"server-a": "192.0.2.1:22"}},
+                APPROVAL | {"workers": APPROVAL["workers"] | {"agent-b": "192.0.2.3:22"}},
+                APPROVAL | {"baseurls": {}}, APPROVAL | {"baseurls": {"dev-os": HTTP_URLS["dev-os"]}},
+                APPROVAL | {"baseurls": HTTP_URLS | {"dev-os": "http://10.0.0.11/other/"}}):
+        with pytest.raises(summary["SummaryError"]):
+            check({HTTP_MIRROR: bad})
+    for change in ({"platform_environment": "different"}, {"rocky_repository_policy_releasever": "10"},
+                   {"rocky_repository_policy_allow_http": "true"}, {"rocky_repository_policy_allow_http": False},
+                   {"rocky_repository_policy_enabled": False}, {USE_VAULT: True},
+                   {"rocky_repository_policy": POLICY}, {HTTP_MIRROR: None}):
+        with pytest.raises(summary["SummaryError"]):
+            check(change, one=True)
+    for releasever in (10, "9", "10.1/other", ""):
+        with pytest.raises(summary["SummaryError"]):
+            check({"rocky_repository_policy_releasever": releasever, HTTP_MIRROR: APPROVAL | {"releasever": releasever}})
+    for environment in ("", "other-lab", "production"):
+        monkeypatch.setenv("PLATFORM_CONFIG_ENVIRONMENT", environment)
+        with pytest.raises(summary["SummaryError"]):
+            check()
+    for environment in ("", "production", "prod", "east-prod", "production-west", "dev/bad", "x" * 33):
+        monkeypatch.setenv("PLATFORM_CONFIG_ENVIRONMENT", environment)
+        with pytest.raises(summary["SummaryError"]):
+            check({"platform_environment": environment, HTTP_MIRROR: APPROVAL | {"environment": environment}})
+
+
 @pytest.fixture
 def worker_program(repo_root):
     fake = (repo_root / "tests/python/fixtures/worker_diagnostic_dnf.py").read_text()
@@ -158,8 +229,9 @@ def test_helper_response_validation():
 
 
 @pytest.fixture
-def worker_play(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
+def worker_play(repo_root, isolated_test_dir, worker_program, namespace_root_runner, request):
     root = isolated_test_dir
+    workers = getattr(request, "param", WORKERS)
     for name in ("scripts", "plugins", "ansible.cfg"):
         (root / name).symlink_to(repo_root / name)
     playbook = Path("playbooks") / (NAME + ".yml")
@@ -176,8 +248,8 @@ def worker_play(repo_root, isolated_test_dir, worker_program, namespace_root_run
     facade.write_text(f'''#!/usr/bin/env python3
 import os, subprocess, sys
 opts = subprocess.check_output(["ssh", "-G", *sys.argv[1:]], text=True).splitlines()
-for i, (host, data) in enumerate(sorted({WORKERS!r}.items())):
-    if "hostname " + data["ansible_host"] in opts:
+for i, (host, data) in enumerate(sorted({workers!r}.items())):
+    if "hostname " + data.get("ansible_host", host).lower() in opts:
         assert "port " + str(data.get("ansible_port", 22)) in opts
         assert [v for v in opts if v.startswith("identityfile ")] == [f"identityfile {ssh}/identity-{{i}}"]
         os.environ["SYNTHETIC_WORKER"] = "{root}/" + host
@@ -186,27 +258,29 @@ raise AssertionError("non-worker access")
 ''')
     facade.chmod(0o700)
     transport = root / "controller.json"
-    transport.write_text(json.dumps(ci_transport(home, WORKERS)))
+    transport.write_text(json.dumps(ci_transport(home, workers)))
     transport.chmod(0o600)
-    for host in WORKERS:
+    for host in workers:
         (root / host).mkdir()
         (root / host / "rpms.json").write_text(json.dumps(
             {"rke2-agent": 1} | ({"tcpdump": 5} if host == "agent-b" else {})))
 
-    def run(action, tools, *, policy=POLICY, **worker_vars):
-        for host in WORKERS:
+    def run(action, tools, *, policy=POLICY, environment="dev", **worker_vars):
+        for host in workers:
             (root / host / "repos.json").write_text(json.dumps(policy))
+            (root / host / "releasever").write_text(worker_vars.get("rocky_repository_policy_releasever", "10.2"))
         inv = root / "inventory.yml"
         inv.write_text(yaml.safe_dump({"all": {"vars": {"ansible_become": False,
             "ansible_python_interpreter": sys.executable, "rocky_repository_policy_enabled": True,
             "rocky_repository_policy": policy, "rocky_repository_policy_releasever": "10.2"},
             "children": {"rocky": {"children": {"rke2_cluster": {"children": {
                 "rke2_servers": {"hosts": {"server-a": {"ansible_host": "192.0.2.1"}}},
-                "rke2_agents": {"hosts": WORKERS, "vars": {DESIRED: tools, **worker_vars}},
+                "rke2_agents": {"hosts": workers, "vars": {DESIRED: tools, **worker_vars}},
             }}}}}}}))
         return namespace_root_runner.run([root / "scripts/platform-config-operation", NAME + "-" + action,
             "--inventory", inv, "--controller-vars", transport],
-            environment=CI_ENV | {"ANSIBLE_SSH_PIPELINING": "true", "ANSIBLE_ROLES_PATH": str(root / "roles")},
+            environment=CI_ENV | {"ANSIBLE_SSH_PIPELINING": "true", "ANSIBLE_ROLES_PATH": str(root / "roles"),
+                                  "PLATFORM_CONFIG_ENVIRONMENT": environment},
             timeout=120)
 
     return run, root / "agent-a", root / "agent-b"
@@ -254,11 +328,15 @@ def test_apply_rechecks_every_preview_before_any_transaction(worker_play):
         assert "traceroute" not in json.loads((worker / "rpms.json").read_text())
 
 
-@pytest.mark.parametrize("vault", [False, True], ids=["snapshot", "vault"])
-def test_real_plays_install_and_selective_removal(worker_play, vault):
+@pytest.mark.parametrize("source,worker_play", [("snapshot", WORKERS), ("vault", WORKERS), ("http", HTTP_WORKERS)],
+                         ids=["snapshot", "vault", "http"], indirect=["worker_play"])
+def test_real_plays_install_and_selective_removal(worker_play, source):
     run, first, second = worker_play
+    vault = source == "vault"
     if vault:
         run = partial(run, policy=ROCKY, **{USE_VAULT: True})
+    if source == "http":
+        run = partial(run, policy=HTTP_POLICY, **HTTP_VARS)
     selected = {"tcpdump": "present"}
     # Even a worker with nothing to install must pass the pre-plugin source check.
     (second / "fault").write_text("static-source")
@@ -268,25 +346,31 @@ def test_real_plays_install_and_selective_removal(worker_play, vault):
     assert "apply" not in (first / "calls").read_text().splitlines()
     (second / "fault").unlink()
     preview = run("plan", selected).assert_success()
-    assert ("Rocky 10.2 Vault" in preview.stdout) is vault
+    assert ("Diagnostic package source: Rocky 10.2 Vault" in preview.stdout) is vault
+    http_message = "Diagnostic package source: configured repositories (HTTP mirror)"
+    assert (http_message in preview.stdout) is (source == "http")
     assert "agent-a agent worker-tools-check PASS 1 0 0 PASS" in " ".join(preview.stdout.split())
     assert not (first / "state").exists() and not (second / "state").exists()
     applied = run("apply", selected).assert_success()
-    for private in ("server-a", "https://example.test/", "/etc/test-key", "dl.rockylinux.org", "mirrors.rockylinux.org"):
+    for private in ("server-a", "https://example.test/", "/etc/test-key", "dl.rockylinux.org", "mirrors.rockylinux.org",
+                    "10.0.0.10"):
         assert private not in applied.stdout + applied.stderr
     summary = " ".join(applied.stdout.split())
     assert "agent-a agent worker-tools-apply PASS 1 0 0 PASS" in summary
     assert "agent-b agent worker-tools-apply PASS 0 0 0 PASS" in summary
     assert (first / "state/tcpdump").stat().st_mode & 0o777 == 0o600
     assert not (second / "state").exists()
+    assert (first / "local-solve").exists() is (source == "http")
     assert json.loads((first / "rpms.json").read_text()) == {"rke2-agent": 1, "tcpdump": 123, "libpcap": 123}
     for phase in PHASES[3:]:
-        for host in WORKERS:
+        for host in HTTP_WORKERS if source == "http" else WORKERS:
             assert f"{host} agent {phase} PASS 0 0 0 PASS" in summary
     run("apply", {}).assert_success()
     assert (first / "state/tcpdump").exists()
     metadata = first / "metadata"
     expected = VAULT_SOURCES if vault else {"baseos": [None, ["https://example.test/"]]}
+    if source == "http":
+        expected = {name: [None, [url]] for name, url in HTTP_URLS.items()}
     installation = metadata.read_text().splitlines()
     assert installation and all(json.loads(line) == expected for line in installation)
     # Exercise explicit false on removal as well as omission on snapshot installation.
@@ -301,6 +385,167 @@ def test_real_plays_install_and_selective_removal(worker_play, vault):
         assert (worker / "calls").read_text().splitlines().count("apply") == 4
     for marker in ("plugins", "metadata"):
         assert (first / marker).exists() and not (second / marker).exists()
+
+
+@pytest.mark.parametrize("worker_play", [LAB_WORKERS], indirect=True, ids=["lab"])
+def test_http_inventory_owned_mirror(worker_play):
+    run, first, second = worker_play
+    urls = {"lab_snapshot": "http://172.20.1.5/archive/current/packages/"}
+    policy = {"lab_snapshot": HTTP_POLICY["dev-os"] | {"baseurl": list(urls.values())}}
+    mirror = APPROVAL | {"environment": "integration-lab", "baseurls": urls, "releasever": "10",
+                         "workers": {"agent-a": "agent-a:22", "agent-b": "Worker-B.example.test:2222"}}
+    variables = HTTP_VARS | {"platform_environment": "integration-lab", HTTP_MIRROR: mirror,
+                             "rocky_repository_policy_releasever": "10"}
+    preview = partial(run, "plan", {"tcpdump": "present"}, environment="integration-lab", policy=policy)
+    preview(**(variables | {HTTP_MIRROR: {}})).assert_failure()
+    assert not any((host / "calls").exists() for host in (first, second))
+    result = preview(**variables).assert_success()
+    assert "HTTP mirror" in result.stdout and "172.20.1.5" not in result.stdout + result.stderr
+    assert json.loads((first / "metadata").read_text()) == {"lab_snapshot": [None, list(urls.values())]}
+    assert not (first / "state").exists() and not (second / "state").exists()
+
+
+def test_http_rejects_redirect_before_second_request(repo_root, isolated_test_dir):
+    helper = runpy.run_path(str(repo_root / "roles/rke2/files/worker_diagnostic_tools.py"))
+    requests = []
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), Redirect) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(ValueError, match="HTTP origin"):
+                helper["fetch_http"](f"https://127.0.0.1:{server.server_port}/repo/", "repodata/repomd.xml",
+                                     isolated_test_dir / "download", 1024, time.monotonic() + 5)
+            for path in ("repodata/repomd.xml", "Packages/t/tcpdump.rpm"):
+                with pytest.raises(ValueError, match="HTTP response"):
+                    helper["fetch_http"](f"http://127.0.0.1:{server.server_port}/repo/", path,
+                                         isolated_test_dir / "download", 1024, time.monotonic() + 5)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert requests == ["/repo/repodata/repomd.xml", "/repo/Packages/t/tcpdump.rpm"]
+    assert not (isolated_test_dir / "download").exists()
+
+
+def test_http_download_deadline(repo_root, isolated_test_dir):
+    fetch = runpy.run_path(str(repo_root / "roles/rke2/files/worker_diagnostic_tools.py"))["fetch_http"]
+    stop = Event()
+    requests = []
+
+    class SlowMirror(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            for _ in range(100):
+                if stop.wait(0.02):
+                    break
+                try:
+                    self.wfile.write(b"x")
+                except ConnectionError:
+                    break
+
+    previous = signal.getsignal(signal.SIGALRM)
+    with HTTPServer(("127.0.0.1", 0), SlowMirror) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/repo/"
+            deadline = time.monotonic() + 0.3
+            with pytest.raises(TimeoutError, match="deadline"):
+                fetch(url, "repodata/repomd.xml", isolated_test_dir / "index", 1024, deadline)
+            with pytest.raises(TimeoutError, match="deadline"):
+                fetch(url, "unused.rpm", isolated_test_dir / "rpm", 1024, deadline)
+        finally:
+            stop.set()
+            server.shutdown()
+            thread.join()
+    assert requests == ["/repo/repodata/repomd.xml"]
+    assert signal.getsignal(signal.SIGALRM) == previous
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+
+
+def test_http_source_guards(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
+    program = worker_program.replace("json.load(sys.stdin)", 'json.loads(os.environ["REQUEST"])')
+    request = {"desired": {"tcpdump": "present"}, "baseline": [], "policy_source": (repo_root / VALIDATOR).read_text(),
+               "releasever": "10", "policy": HTTP_POLICY, "http_baseurls": HTTP_URLS, "allow_http": True}
+    cases = [({"allow_http": value}, "", "input") for value in (False, 1, None, "true")]
+    first, second = list(HTTP_POLICY)[:2]
+    cases += [({"http_baseurls": {}}, "", "input"), ({"use_rocky_vault": True}, "", "input"),
+              ({"releasever": "9"}, "", "policy"), ({"http_baseurls": HTTP_URLS | {"extra": "x"}}, "", "policy"),
+              ({"http_baseurls": {first: HTTP_URLS[first]}}, "", "policy"),
+              ({"policy": HTTP_POLICY | {second: HTTP_POLICY[first]}}, "", "policy")]
+    for field, value in (("gpgcheck", False), ("repo_gpgcheck", True), ("gpgkey", ["file:///tmp/other"]),
+                         ("mirrorlist", "https://other.test/")):
+        cases.append(({"policy": HTTP_POLICY | {first: HTTP_POLICY[first] | {field: value}}}, "", "policy"))
+    for url in ("http://10.0.0.11/other/", "https://10.0.0.10/other/", "http://10.0.0.10:81/a/",
+                "http://10.0.0.10/../", "http://user@10.0.0.10/a/", "http://10.0.0.10/base",
+                "http://10.0.0.10/a//b/", "http://10.0.0.10/./", "http://10.0.0.10/a/%2e%2e/",
+                "http://10.0.0.10/base/?q", "http://10.0.0.10/base/#frag", "http://10.0.0.10/",
+                HTTP_URLS[second]):
+        cases.append(({"http_baseurls": HTTP_URLS | {first: url},
+                       "policy": HTTP_POLICY | {first: HTTP_POLICY[first] | {"baseurl": [url]}}}, "", "policy"))
+    for url in ("http://192.0.2.1/repo/", "http://127.0.0.1/repo/", "http://repo.example.test/repo/",
+                "https://10.0.0.10/base/"):
+        cases.append(({"http_baseurls": {first: url}, "policy": {first: HTTP_POLICY[first] | {"baseurl": [url]}}},
+                      "", "policy"))
+    for fault in ("architecture", "static-source", "static-releasever"):
+        cases.append(({}, fault, "policy"))
+    for fault in ("headers", "proxy", "username", "sslclientkey", "proxy_password", "tls", "source", "releasever", "preloaded"):
+        cases.append(({}, fault, "sources"))
+    cases += [({}, "metadata-source-drift", "post-metadata-sources"), ({}, "metadata", "repository-metadata"),
+              ({}, "alternate-base", "projection"), ({}, "escape", "projection")]
+    for i, (change, fault, stage) in enumerate(cases):
+        work = isolated_test_dir / str(i)
+        work.mkdir()
+        (work / "releasever").write_text("10")
+        (work / "rpms.json").write_text('{"rke2-agent": 1}')
+        (work / "repos.json").write_text(json.dumps(change.get("policy", HTTP_POLICY)))
+        (work / "fault").write_text(fault)
+        result = namespace_root_runner.run([sys.executable, "-I", "-c", program, "plan"],
+            environment={"SYNTHETIC_WORKER": str(work), "REQUEST": json.dumps(request | change)})
+        assert result.returncode == 1 and result.stdout == stage + "\n" and not result.stderr, (i, fault)
+        assert (work / "metadata").exists() is (stage in ("repository-metadata", "post-metadata-sources", "projection"))
+        assert not (work / "state").exists()
+
+
+def test_http_download_refusals(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
+    program = worker_program.replace("json.load(sys.stdin)", 'json.loads(os.environ["REQUEST"])')
+    request = {"desired": {"tcpdump": "present"}, "baseline": [], "policy_source": (repo_root / VALIDATOR).read_text(),
+               "releasever": "10", "policy": HTTP_POLICY, "http_baseurls": HTTP_URLS, "allow_http": True}
+    for fault, stage in (("redirect", "repository-metadata"), ("unsafe-location", "repository-metadata"),
+                         ("doctype", "repository-metadata"), ("bad-metadata", "repository-metadata"),
+                         ("metadata-budget", "repository-metadata"),
+                         ("rpm-redirect", "download"), ("rpm-size", "download"), ("checksum", "signature"),
+                         ("bad-signature", "signature"), ("wrong-header", "signature"),
+                         ("extra-dependency", "projection")):
+        work = isolated_test_dir / fault
+        work.mkdir()
+        (work / "releasever").write_text("10")
+        (work / "rpms.json").write_text('{"rke2-agent": 1}')
+        (work / "repos.json").write_text(json.dumps(HTTP_POLICY))
+        if fault == "extra-dependency":
+            (work / "fault").write_text(fault)
+        env = {"SYNTHETIC_WORKER": str(work), "REQUEST": json.dumps(request)}
+        cmd = [sys.executable, "-I", "-c", program]
+        preview = namespace_root_runner.run([*cmd, "plan"], environment=env).assert_success()
+        if fault == "extra-dependency":
+            assert "unrelated" in json.loads(preview.stdout)["packages"]
+        (work / "fault").write_text(fault)
+        env["REQUEST"] = json.dumps(request | {"expected": json.loads(preview.stdout)})
+        result = namespace_root_runner.run([*cmd, "apply"], environment=env)
+        assert result.returncode == 1 and result.stdout == stage + "\n" and not result.stderr, fault
+        assert (work / "local-solve").exists() is (fault == "extra-dependency")
+        assert not (work / "state").exists()
+        assert json.loads((work / "rpms.json").read_text()) == {"rke2-agent": 1}
 
 
 def test_vault_source_guards(repo_root, isolated_test_dir, worker_program, namespace_root_runner):
