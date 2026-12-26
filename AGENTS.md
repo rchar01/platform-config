@@ -15,7 +15,7 @@ This public repository configures existing hosts with Ansible. Start with
   `platform-tools` owns operator and CI package commands. Use the pinned
   bastion submodule; never copy runtime scripts into a role.
 - Do not run live commands, deploy, publish, change private inputs or approve
-  a lifecycle transition without explicit authorization. Preserve unrelated work.
+  a lifecycle transition without explicit authorization.
 
 ## Before Editing
 
@@ -28,10 +28,6 @@ This public repository configures existing hosts with Ansible. Start with
    validators, tasks, dependencies, handlers, callers and tests. Trace actual
    execution from Make, playbook or launcher. Investigate discrepancies;
    executable sources define current behavior. Preserve documented safeguards.
-3. Keep changes focused. Prefer local evidence and official upstream sources.
-   Use available specialist tools or agents for unclear ownership, external
-   research, nontrivial verification and review after substantial edits.
-   Summarize evidence relied on.
 
 ## Task-Specific Instructions
 
@@ -91,5 +87,4 @@ parallel checks are supplemental. Private checks require approved inputs.
 
 Update the guide that owns changed behavior and any affected skill docs.
 Update README for scope, onboarding or navigation and AGENTS for shared rules
-or routing. Keep details in linked guides. Check the diff, report commands,
-results, skipped checks and remaining risks. Never revert unrelated changes.
+or routing. Keep details in linked guides. Report the commands you ran.
