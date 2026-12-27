@@ -453,6 +453,12 @@
   out-of-band changes; do not add a migration bypass or alter ingress journals.
   See [CNI Guard](docs/rke2-operations.md#cni-convergence-guard).
 
+- [Installed Cilium](docs/rke2-cilium-migration.md#installed-profile-guard):
+  plain `cilium` requires the canonical role file, protected bootstrap handoff
+  and fresh six-member agreement before and after base convergence and in smoke.
+  Keep ordinary checks read-only. Requalify the embedded chart, native render,
+  images and active settings together when changing the supported release.
+
 - `rke2-cilium-migration-preflight.yml` is task-only and read-only in normal/check
   mode, over the complete literal RKE2 cohort. Keep the Calico predecessor,
   native none ingress, pinned Rocky/RKE2/Calico profile, all-node evidence and

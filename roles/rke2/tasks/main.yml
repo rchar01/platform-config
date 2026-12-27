@@ -12,6 +12,9 @@
 - name: Guard CNI selection before RKE2 role mutations
   ansible.builtin.import_tasks: cni_preflight.yml
 
+- name: Guard the installed Cilium profile before RKE2 role mutations
+  ansible.builtin.import_tasks: cilium_profile.yml
+
 - name: Validate RKE2 registry mirror configuration
   ansible.builtin.import_tasks: validate_registry_mirrors.yml
 

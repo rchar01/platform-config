@@ -146,7 +146,7 @@ def test_rke2_playbook_has_bounded_mode_aware_batches_and_fatal_guards(repo_root
     plays = yaml.safe_load((repo_root / "playbooks/rke2.yml").read_text())
 
     assert [play["hosts"] for play in plays] == [
-        "rke2_servers:rke2_agents", "rke2_servers", "rke2_agents", "rke2_servers",
+        "rke2_servers:rke2_agents", "rke2_servers", "rke2_agents", "rke2_servers:rke2_agents",
     ]
     assert plays[1]["name"] == "Configure RKE2 server nodes"
     assert plays[2]["name"] == "Configure RKE2 agent nodes"
@@ -160,6 +160,7 @@ def test_rke2_playbook_has_bounded_mode_aware_batches_and_fatal_guards(repo_root
     assert plays[0]["tasks"][0]["ansible.builtin.include_tasks"].endswith("execution_preflight.yml")
     assert "when" not in plays[0]["tasks"][0]
     assert plays[-1]["tasks"][0]["ansible.builtin.include_tasks"].endswith("coredns_smoke.yml")
+    assert plays[-1]["tasks"][1]["ansible.builtin.include_tasks"].endswith("cilium_profile.yml")
 
 
 def test_rke2_composes_optional_registry_trust_and_fails_closed(

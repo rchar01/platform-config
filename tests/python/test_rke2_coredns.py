@@ -109,7 +109,7 @@ def scenario(repo_root, isolated_test_dir, command_runner):
     # The fixed playbook also runs real task-only ingress and CNI validators. Their
     # namespaced defaults are supplied by the defaults directory copied above.
     for name in ("execution_preflight.yml", "ingress_preflight.yml", "ingress_validate.yml", "ingress_inspect.yml", "ingress_absence.yml",
-                 "cni_inspect.yml"):
+                 "cni_inspect.yml", "cilium_profile.yml"):
         shutil.copyfile(repo_root / "roles/rke2/tasks" / name, role / "tasks" / name)
     cni_preflight = (repo_root / "roles/rke2/tasks/cni_preflight.yml").read_text()
     cni_preflight = cni_preflight.replace("/etc/rancher/rke2/rke2.yaml", str(target / "kubeconfig"))
@@ -295,7 +295,7 @@ sys.exit(99)
             "ansible-playbook", "-i", inventory, playbook, *(["--check", "--diff"] if check else []),
         ], cwd=root, environment={
             "ANSIBLE_ROLES_PATH": str(root / "roles"),
-            "ANSIBLE_ACTION_PLUGINS": str(action_plugins),
+            "ANSIBLE_ACTION_PLUGINS": str(action_plugins) + ":" + str(repo_root / "plugins/action"),
             "ANSIBLE_CALLBACK_PLUGINS": str(callbacks), "ANSIBLE_CALLBACKS_ENABLED": "coredns_actions",
         }, timeout=85)
 
@@ -644,7 +644,7 @@ def test_real_fixed_playbook_completes_all_base_nodes_before_dns_gate(scenario):
     assert manifest.exists()
     assert "rollout status" in calls.read_text()
     assert result.stdout.index("Configure RKE2 agent nodes") < result.stdout.index(
-        "Verify CoreDNS after complete RKE2 base convergence"
+        "Verify CoreDNS and Cilium after complete RKE2 base convergence"
     )
 
 
@@ -686,6 +686,7 @@ def test_smoke_playbook_imports_tasks_without_loading_role_defaults_or_dependenc
         "../roles/rke2/tasks/coredns_preflight.yml",
         "../roles/rke2/tasks/ingress_preflight.yml",
         "../roles/rke2/tasks/cni_preflight.yml",
+        "../roles/rke2/tasks/cilium_profile.yml",
     ]
     assert "when" not in fixed[0]["tasks"][0]
     assert fixed[-1]["tasks"][0]["ansible.builtin.include_tasks"].endswith("coredns_smoke.yml")

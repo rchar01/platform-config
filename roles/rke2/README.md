@@ -37,6 +37,13 @@ Add-on phases remain ordered after base convergence; existing smoke and zero-cha
 post-check requirements remain. See [RKE2 Operations](../../docs/rke2-operations.md#execution-batches)
 for qualification and reporting limits.
 
+## CNI Selection
+
+Calico remains the default. The [CNI guard](../../docs/rke2-operations.md#cni-convergence-guard)
+blocks installed selector changes. Plain `cilium` additionally requires the
+[owned installed profile](../../docs/rke2-cilium-migration.md#installed-profile-guard)
+on all six members. Ordinary convergence cannot install it or admit a fresh join.
+
 ## Externally Managed Kong
 
 `platform_ingress_controller: none` keeps bundled Traefik and platform-managed

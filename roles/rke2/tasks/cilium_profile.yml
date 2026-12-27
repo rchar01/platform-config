@@ -1,0 +1,58 @@
+---
+# Task-only: do not run dependencies or promote defaults over inventory.
+- name: Read the ordinary RKE2 defaults for profile selection
+  ansible.builtin.include_vars:
+    file: "{{ (role_path | default(playbook_dir ~ '/../roles/rke2')) }}/defaults/main.yml"
+    name: rke2_profile_defaults
+
+- name: Require the reviewed installed profile for plain Cilium
+  when: >-
+    rke2_cni | default(rke2_profile_defaults.rke2_cni) == 'cilium' or
+    (groups.get('rke2_cluster', []) + groups.get('rke2_servers', []) + groups.get('rke2_agents', []))
+    | unique | map('extract', hostvars) | selectattr('rke2_cni', 'defined')
+    | selectattr('rke2_cni', 'equalto', 'cilium') | list | length > 0
+  block:
+    - name: Validate Cilium inventory and canonical bytes before remote inspection
+      platform_rke2_cilium_profile:
+        phase: scope
+      register: rke2_profile_scope
+      no_log: true
+
+    - name: Require supported installed Cilium intent
+      ansible.builtin.assert:
+        that: rke2_profile_scope.observed | default(false) is sameas true
+        fail_msg: "Cannot admit Cilium: {{ rke2_profile_scope.reason | default('profile-scope-unavailable') }}."
+
+    - name: Inspect Cilium on every inventory member including unselected peers
+      platform_rke2_cilium_profile:
+        phase: observe
+        host: "{{ rke2_profile_host }}"
+      loop: "{{ groups['rke2_cluster'] }}"
+      loop_control:
+        loop_var: rke2_profile_host
+      delegate_to: "{{ rke2_profile_host }}"
+      vars:
+        ansible_ssh_private_key_file: "{{ hostvars[rke2_profile_host].ansible_ssh_private_key_file | default(none) }}"
+      register: rke2_profile_reads
+      no_log: true
+
+    - name: Require complete installed Cilium evidence from every member
+      ansible.builtin.assert:
+        that: item.observed | default(false) is sameas true
+        fail_msg: >-
+          Cannot verify Cilium on {{ item.rke2_profile_host }}:
+          {{ item.reason | default('profile-observation-unavailable') }}.
+      loop: "{{ rke2_profile_reads.results }}"
+      loop_control:
+        label: "{{ item.rke2_profile_host }}"
+
+    - name: Compare all server APIs with each other and the six active agents
+      platform_rke2_cilium_profile:
+        phase: verify
+      register: rke2_profile_verification
+      no_log: true
+
+    - name: Require agreement on the installed Cilium profile
+      ansible.builtin.assert:
+        that: rke2_profile_verification.observed | default(false) is sameas true
+        fail_msg: "Cannot verify Cilium: {{ rke2_profile_verification.reason | default('profile-evidence-unavailable') }}."

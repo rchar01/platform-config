@@ -238,3 +238,14 @@
       when:
         - rke2_smoke_is_bootstrap | bool
         - (platform_ingress_controller | default('traefik')) == 'kong'
+
+- name: Verify the installed Cilium profile during standalone RKE2 smoke
+  hosts: rke2_servers:rke2_agents
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require all Cilium peers even under an agent-only limit
+      ansible.builtin.include_tasks: ../roles/rke2/tasks/cilium_profile.yml
+      when: inventory_hostname == ansible_play_hosts_all[0]

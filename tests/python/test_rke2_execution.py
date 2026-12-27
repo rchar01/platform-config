@@ -162,7 +162,7 @@ def execution_scenario(repo_root, isolated_test_dir, command_runner):
         play.update(become=False, gather_facts=False)
     playbook = root / "playbooks/rke2.yml"
     _write_yaml(playbook, plays)
-    for name in ("coredns_preflight", "ingress_preflight", "cni_preflight", "coredns_smoke"):
+    for name in ("coredns_preflight", "ingress_preflight", "cni_preflight", "coredns_smoke", "cilium_profile"):
         _write_yaml(role / f"tasks/{name}.yml", [{
             "name": f"Record synthetic {name}", "execution_io": {"event": name},
         }])
@@ -340,6 +340,9 @@ def test_apply_batches_wait_for_all_ready_and_post_check_is_zero_change(executio
         assert (root / f"config-{host}").read_text() == "synthetic RKE2 configuration\n"
     dns = next(e["time"] for e in events if e["event"] == "coredns_smoke")
     assert dns > max(end for _, end in workers.values())
+    before_roles, after_workers = [e["time"] for e in events if e["event"] == "cilium_profile"]
+    assert before_roles < min(e["time"] for e in events if e["event"] == "firewall")
+    assert after_workers > dns
     _assert_summary(result, records, check=False, worker_batches=6 // width)
     before = {host: (root / f"config-{host}").stat().st_mtime_ns for host in NODES}
     result, events, records = run(batch=batch, check=True)
