@@ -23,6 +23,10 @@
       ansible.builtin.include_tasks: ../roles/rke2/tasks/cni_preflight.yml
       when: inventory_hostname == ansible_play_hosts_all[0]
 
+    - name: Verify installed Cilium before any base-role dependency
+      ansible.builtin.include_tasks: ../roles/rke2/tasks/cilium_profile.yml
+      when: inventory_hostname == ansible_play_hosts_all[0]
+
 - name: Configure RKE2 server nodes
   hosts: rke2_servers
   become: true
@@ -46,8 +50,8 @@
     - firewalld
     - rke2
 
-- name: Verify CoreDNS after complete RKE2 base convergence
-  hosts: rke2_servers
+- name: Verify CoreDNS and Cilium after complete RKE2 base convergence
+  hosts: rke2_servers:rke2_agents
   become: true
   gather_facts: false
   any_errors_fatal: true
@@ -55,4 +59,8 @@
   tasks:
     - name: Verify current CoreDNS before returning to addon orchestration
       ansible.builtin.include_tasks: ../roles/rke2/tasks/coredns_smoke.yml
+      when: inventory_hostname == (ansible_play_hosts_all | select('in', groups['rke2_servers']) | first | default(''))
+
+    - name: Verify installed Cilium after workers and handlers before addons
+      ansible.builtin.include_tasks: ../roles/rke2/tasks/cilium_profile.yml
       when: inventory_hostname == ansible_play_hosts_all[0]

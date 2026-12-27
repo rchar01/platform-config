@@ -219,8 +219,8 @@ a separately implemented and rehearsed transition and recovery procedure.
 
 ### Pinned Cilium Configuration
 
-The [migration HelmChartConfig](../migrations/files/rke2-cilium-config.yaml) is
-an offline candidate for `v1.35.5+rke2r2`, Linux/amd64. No playbook installs it.
+The [role HelmChartConfig](../roles/rke2/files/rke2-cilium-config.yaml) is
+the single reviewed source for `v1.35.5+rke2r2`, Linux/amd64. No playbook installs it.
 It targets `kube-system/rke2-cilium`, chart `1.19.303`, Cilium `1.19.3`. It
 retains kube-proxy and uses the existing IPv4 Node PodCIDRs with Kubernetes
 IPAM and VXLAN on UDP 8472. The chart writes `05-cilium.conflist` when ready;
@@ -248,9 +248,12 @@ access and API egress on the Cilium datapath before ending the write freeze.
 [The offline render test](../tests/python/test_rke2_cilium_profile.py) takes
 `PLATFORM_CONFIG_TEST_HELM` (the Klipper image's Helm `v3.20.2`) and
 `PLATFORM_CONFIG_TEST_RKE2_CILIUM_CHART` (the decoded **embedded** chart
-archive). It checks both digests before rendering. It verifies the two
-host-network workloads, complete image set and effective CNI and policy
-settings. It does not install a chart or establish issuer reachability.
+archive). It checks both digests before rendering, compares the complete set of
+18 parsed objects with the verifier's pin and checks each regular and init
+container. Omitting the profile leaves all three images without digest pins,
+`policy-default-local-cluster: "true"` and an empty `policy-cidr-match-mode`.
+Review the source, chart, rendered objects and runtime checks together before
+an RKE2 upgrade. The render does not establish issuer reachability.
 
 Run inside an isolated test container with both reviewed artifacts mounted
 read-only at `/proof`. The standard wrapper does not mount these files:
@@ -260,6 +263,69 @@ PLATFORM_CONFIG_TEST_HELM=/proof/helm \
 PLATFORM_CONFIG_TEST_RKE2_CILIUM_CHART=/proof/cilium.tgz \
   python -m pytest -n 0 -x --durations=10 tests/python/test_rke2_cilium_profile.py
 ```
+
+### Installed Profile Guard
+
+Ordinary RKE2 only admits plain `rke2_cni: cilium` on the existing six-member
+Rocky 10/x86_64 cohort. The [task-only check](../roles/rke2/tasks/cilium_profile.yml)
+runs after the selector check, before firewalld and base dependencies in
+`rke2.yml`, then again at role entry and after the last worker and handlers.
+The last check runs even for an agent-only limit. Standalone `rke2-smoke.yml`
+and the existing base post-check repeat it. Direct role callers have already
+run meta dependencies. Both check and apply use fresh reads of every member.
+
+The [verifier](../plugins/module_utils/platform_rke2_cilium_profile.py) and
+[native reader](../roles/rke2/files/cilium_profile.py) require:
+
+- The exact installed release and inventory settings, native systemd startup
+  without overrides or drop-ins, SELinux enforcing, `cilium` on servers and
+  no selector on agents. This profile permits only `node-label` and `node-taint`
+  in `rke2_extra_config`, no disabled components, ingress `none`, the API VIP
+  in the TLS SANs and HTTPS join endpoints on port 9345. Require kube-proxy
+  on each node, Pod CIDR `10.42.0.0/16` with distinct `/24`s, Service CIDR
+  `10.43.0.0/16` and cluster DNS `10.43.0.10`.
+- One `rke2-cilium-config.yaml` under `/var/lib/rancher/rke2/server/manifests`
+  on the first inventory server. All three watched trees are scanned recursively,
+  including `.skip` files, alternate names and extra documents. Each server also
+  needs its packaged `rke2-cilium.yaml`. Both Addons must match their source
+  and checksum. The live HelmChartConfig must match the complete literal spec,
+  including `failurePolicy: abort`.
+- A bootstrap-only `/var/lib/platform-config/rke2/cilium-profile.json`.
+  The customization and record must be single regular root:root files, mode
+  `0600`, with protected parents and policy-matching SELinux labels. The
+  record has exactly `schema` (integer `1`), `bootstrap` (inventory host),
+  `cluster_uid` (`kube-system` Namespace UID), `source_sha256`, `addon_uid`
+  and `helmchartconfig_uid` for the customization. A changed UID blocks
+  adoption even when the spec matches.
+- Agreement through the three verified local APIs on ownership, the embedded
+  chart archive, injected globals, Helm-controller management, latest deployed Helm revision, release
+  values and manifest, `cilium-config`, current rollouts and Pods. Each running
+  Cilium container ID and image digest must agree with local containerd.
+- Only the `05-cilium.conflist` portmap chain. Each agent's `/v1/config` and
+  `/v1/healthz` responses must come from the containerd-reported PID via
+  `/run/cilium/cilium.sock`. Check runtime arguments, policy enforcement and
+  the [resolved configuration](https://github.com/cilium/cilium/blob/v1.19.3/pkg/option/resolver/resolver.go)
+  under `/proc/<pid>/root/tmp/cilium/config-map`. Reject ClusterMesh inputs
+  and peers, CiliumNodeConfig objects, and node label or annotation overrides.
+
+The [offline guard tests](../tests/python/test_rke2_cilium_guard.py) use
+synthetic observations. The containerd image references, socket access,
+configuration projection and API defaults still require guest qualification.
+The profile proves neither packet delivery nor issuer isolation.
+
+Keep the writer freeze in force. Only a separately reviewed migration writer
+may publish the customization and record, retain independent attempt evidence,
+and prove the Addon and HelmChartConfig existed before chart creation. The
+installed check cannot establish that ordering or qualify a fresh installer
+Job. It never writes, repairs, adopts or restarts anything. Missing evidence,
+an incomplete list or any disagreement stops further phases. Preserve earlier
+effects and review the failed stage; never create a record manually. Keep raw
+API, Helm, configuration and runtime data out of reports.
+
+After an approved handoff, review **zero predicted changes** on a fresh
+`rke2-converge-plan` even when the job succeeds. Deployment and live traffic,
+issuer and recovery checks require separate approval. The Calico preflight and
+[independent status observation](rke2-cilium-migration-status.md) stay separate.
 
 ### Review a BGP Configuration Blocker
 

@@ -47,8 +47,9 @@ def ingress_module(repo_root):
 
 
 @pytest.fixture
-def scenario(repo_root, isolated_test_dir, command_runner):
+def scenario(repo_root, isolated_test_dir, command_runner, request):
     root = isolated_test_dir
+    servers, agents = getattr(request, "param", (HOSTS[:2], HOSTS[2:]))
     role = root / "roles/rke2"
     for directory in ("tasks", "defaults", "templates", "meta"):
         shutil.copytree(repo_root / "roles/rke2" / directory, role / directory)
@@ -102,7 +103,7 @@ def scenario(repo_root, isolated_test_dir, command_runner):
     # Keep the real ordering of all preflight imports; stop before host mutation.
     (role / "tasks/main.yml").write_text(yaml.safe_dump([
         *(task for task in original_main if task.get("ansible.builtin.import_tasks") in {
-            "coredns_preflight.yml", "ingress_preflight.yml", "cni_preflight.yml",
+            "coredns_preflight.yml", "ingress_preflight.yml", "cni_preflight.yml", "cilium_profile.yml",
         }),
         {"name": "BASE MUTATION SENTINEL", "ansible.builtin.debug": {"msg": "base reached"}},
     ], sort_keys=False))
@@ -195,7 +196,7 @@ else:
                     "FIXTURE_CALLS": str(root / "calls"), "PATH": str(bin_dir) + ":" + os.environ["PATH"],
                 }
         (playbooks / name).write_text(yaml.safe_dump(plays, sort_keys=False))
-    targets = {host: root / host for host in HOSTS}
+    targets = {host: root / host for host in servers + agents}
     for target in targets.values():
         target.mkdir()
 
@@ -224,8 +225,9 @@ else:
             supplied.pop("platform_ingress_controller")
         inventory = {"all": {"vars": supplied, "children": {"rke2_cluster": {"children": {
             "rke2_servers": {"hosts": {host: {"test_root": str(targets[host]), **(peer or {}).get(host, {})}
-                                       for host in HOSTS[:2]}},
-            "rke2_agents": {"hosts": {"agent": {"test_root": str(targets["agent"]), **(peer or {}).get("agent", {})}}},
+                                       for host in servers}},
+            "rke2_agents": {"hosts": {host: {"test_root": str(targets[host]), **(peer or {}).get(host, {})}
+                                      for host in agents}},
         }}}}}
         if subset:
             supplied.update(rke2_cluster_group="subset_cluster", rke2_server_group="subset_servers", rke2_agent_group="subset_agents")

@@ -47,6 +47,11 @@ optional workflows outside ordinary convergence. Exclude concurrent changes.
   dependencies in the playbook. Role-only checks follow meta dependencies.
   Reject installed selector changes, partial or ambiguous YAML/fragments and
   path/service overrides. Protect token-bearing inputs. Never add a bypass.
+- [Installed Cilium](../rke2-cilium-migration.md#installed-profile-guard):
+  plain `cilium` requires the canonical role file, protected bootstrap handoff
+  and fresh six-member agreement before and after base convergence and in smoke.
+  Keep ordinary checks read-only. Requalify the embedded chart, native render,
+  images and active settings together when changing the supported release.
 - [Cilium preflight](../rke2-cilium-migration.md) and [policy checks](../rke2-cilium-migration.md#calico-policy-check)
   stay read-only. Keep pinned Calico and native none ingress, complete node
   evidence, server API/quorum agreement and authenticated chart ownership.

@@ -267,8 +267,15 @@ inventory server, even when a limit selects only an agent or one server. This
 task-only guard runs in both normal and check mode and resolves defaults without
 overwriting inventory. An installed server must already have the desired `cni`
 in its native configuration. A missing selector is not interpreted as the
-Ansible Calico default. Matching installed servers and fresh serial-join peers
-are permitted; partial installations require review.
+Ansible Calico default. The selector check allows matching installed servers
+and fresh serial-join peers. Partial installations require review.
+
+**Plain `cilium` also requires the [installed profile](rke2-cilium-migration.md#installed-profile-guard).**
+On `v1.35.5+rke2r2` this means three installed servers and three installed
+agents, with a protected bootstrap handoff and matching live state. An
+unsupported release, pristine bootstrap, fresh join or unowned installation
+stops before base dependencies. There is no enable switch or repair action.
+`multus,cilium` remains a separate selector outside this profile.
 
 Inspection requires the standard native RPM binary, configuration, kubeconfig,
 and data paths. It checks protected, bounded files, the fixed systemd launch
@@ -307,7 +314,7 @@ with relocated files and synthetic native observations:
 ```bash
 PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
   timeout 300s python -m pytest -n 0 -x --durations=5 \
-  tests/python/test_rke2_cni.py
+  tests/python/test_rke2_cni.py tests/python/test_rke2_cilium_guard.py
 ```
 
 ## API Audit Logging
