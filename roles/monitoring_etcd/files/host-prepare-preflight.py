@@ -19,7 +19,7 @@ import sqlite3
 import stat
 import subprocess
 import tomllib
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 
 DATA = Path('/srv/monitoring/etcd')
@@ -30,6 +30,7 @@ PACKAGES = ('policycoreutils-python-utils', 'python3-libselinux', 'container-sel
             'util-linux', 'iproute', 'xfsprogs', 'python3-dnf-plugin-versionlock',
             'openssl', 'openssh-clients')
 IMAGE = 'gcr.io/etcd-development/etcd@sha256:a491baeaa0cb0c9cd89c0062ac44ece53886e3e5bddad18d2daf36678ce665b6'
+PODMAN6 = 'podman-7:6.1.4-1.el10_3.x86_64'
 EMPTY_TABLES = ('IDNamespace', 'ContainerConfig', 'ContainerState', 'ContainerExecSession',
                 'ContainerDependency', 'ContainerVolume', 'ContainerExitCode',
                 'PodConfig', 'PodState', 'VolumeConfig', 'VolumeState')
@@ -120,10 +121,10 @@ def parents(paths, absent_paths, prepared, admitted):
 
 
 def empty_store(present):
-    """Pinned Podman 5.8.2 SQLite schema 1 / vendored storage 1.62.0.
+    """Podman 5.8.2 and 6.1.4 use the same SQLite schema 1 owner tables.
 
     See libpod/sqlite_state{,_internal}.go and vendor/go.podman.io/storage/
-    {store,containers,images}.go at the upstream v5.8.2 tag. Reject all retained
+    {store,containers,images}.go (storage 1.62.0 / 1.64.2). Reject all retained
     containers, including unrelated ones: no recovery or general DB adapter.
     Deserialize only a bounded DB snapshot into memory; never open target SQLite
     through SQLite itself. Journals/WAL and legacy databases are not admitted.
@@ -172,10 +173,12 @@ def empty_store(present):
     return True
 
 
-def image_name_present():
-    # A check-mode prediction only, not native image identity qualification.
-    data = read_file(GRAPHROOT / 'overlay-images/images.json', 16 * 1024 * 1024)
+def image_name_present(single_store=False, image_id=None):
+    # Without a native ID this is only a check-mode prediction.
+    path = GRAPHROOT / 'overlay-images/images.json'
+    data = read_file(path, 16 * 1024 * 1024)
     if data is None:
+        require(image_id is None, 'missing-local-image')
         return False
     images = json.loads(data)
     require(type(images) is list, 'image-inventory')
@@ -185,7 +188,15 @@ def image_name_present():
                 and all(type(name) is str for name in image.get('names', [])), 'image-inventory')
         names.extend(image.get('names', []))
     require(names.count(IMAGE) <= 1, 'image-inventory')
-    return IMAGE in names
+    named = IMAGE in names
+    if single_store:
+        require(len(images) == int(named), 'foreign-image')
+        if named:
+            require(type(images[0].get('id')) is str and re.fullmatch('[0-9a-f]{64}', images[0]['id']),
+                    'local-image-id')
+        if image_id is not None:
+            require(named and images[0]['id'] == image_id, 'local-image-identity')
+    return named
 
 
 def engine_config():
@@ -209,8 +220,8 @@ def engine_config():
 
 
 def package(nevra):
-    require(type(nevra) is str and re.fullmatch(
-        r'podman-[0-9]+:5\.8\.2-[A-Za-z0-9._+~]+\.x86_64', nevra), 'podman-pin')
+    require(type(nevra) is str and (nevra == PODMAN6 or re.fullmatch(
+        r'podman-[0-9]+:5\.8\.2-[A-Za-z0-9._+~]+\.x86_64', nevra)), 'podman-pin')
     result = run(['/usr/bin/rpm', '-q', '--qf',
                   '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}', 'podman'])
     require(not result.stderr, 'rpm-observation')
@@ -227,12 +238,16 @@ def package(nevra):
     return present
 
 
-def storage(present):
+def storage(present, single_store=False):
     require(protected(STORAGE) and STORAGE.is_dir(), 'containers-directory')
-    mounts = json.loads(command(['/usr/bin/findmnt', '--evaluate', '--json', '--mountpoint', str(STORAGE),
+    subtree = ['--submounts'] if single_store else []
+    mounts = json.loads(command(['/usr/bin/findmnt', '--evaluate', '--json', *subtree, '--mountpoint', str(STORAGE),
                                  '--output', 'TARGET,SOURCE,FSTYPE,OPTIONS,FSROOT']))['filesystems']
     require(type(mounts) is list and len(mounts) == 1, 'containers-mount')
     mount = mounts[0]
+    if single_store:
+        # Bind both the image metadata and layer directories to the dedicated mount.
+        require(mount.get('children', []) == [], 'containers-submount')
     require(mount['target'] == str(STORAGE) and mount['source'].startswith('/dev/')
             and mount['fstype'] == 'xfs' and mount['fsroot'] == '/'
             and 'rw' in mount['options'].split(',')
@@ -263,13 +278,21 @@ def storage(present):
     engine_config()
 
 
-def native_storage():
+def native_storage(expected_images=None):
     info = json.loads(command(['/usr/bin/podman', 'info', '--format', 'json']))
     require(info['host']['security']['rootless'] is False
             and info['store']['graphRoot'] == str(GRAPHROOT)
             and info['store']['graphDriverName'] == 'overlay'
             and info['store']['graphStatus']['Backing Filesystem'] == 'xfs'
             and str(info['store']['graphStatus']['Supports d_type']).lower() == 'true', 'effective-storage')
+    if expected_images is not None:
+        store = info['store']
+        require(info['host']['serviceIsRemote'] is False and store['transientStore'] is False
+                and store['runRoot'] == '/run/containers/storage'
+                and store['graphStatus']['Supports d_type'] == 'true'
+                and store['graphOptions'] == {'overlay.mountopt': 'nodev,metacopy=on'}
+                and type(store['imageStore']['number']) is int
+                and store['imageStore']['number'] == expected_images, 'effective-single-store')
 
 
 def stopped(unit, allow_absent=False):
@@ -284,9 +307,44 @@ def stopped(unit, allow_absent=False):
                                                SubState='dead', UnitFileState='')), 'stopped-disabled')
 
 
+def fixed_module(source, name):
+    require(type(source) is str and len(source) <= 1024 * 1024, 'fixed-source')
+    result = ModuleType(name)
+    exec(compile(source, name, 'exec'), result.__dict__)
+    return result
+
+
+def podman6_admission(readers):
+    # Check every required observation tool before invoking any of them.
+    inspect = fixed_module(readers['inspect_source'], '_initial_static_reader')
+    host = SimpleNamespace(protected=protected, read_file=read_file)
+    require(all(inspect.executable(host, path) for path in inspect.TOOLS.values()), 'missing-tools')
+    inspect.process_owners()
+    inspect.source_observation(host, readers)
+    path = Path('/etc/os-release')
+    require(protected(path.parent) and path.parent.is_dir(), 'os-release-parent')
+    if path.is_symlink():
+        info = path.lstat()
+        require(info.st_uid == info.st_gid == 0 and info.st_nlink == 1
+                and os.readlink(path) in ('../usr/lib/os-release', '/usr/lib/os-release'), 'os-release-link')
+        path = Path('/usr/lib/os-release')
+    data = read_file(path, 16384)
+    require(data is not None, 'os-release')
+    require(command(['/usr/bin/rpm', '-q', '--qf', '%{NAME}', 'firewalld']) == 'firewalld', 'missing-firewalld')
+    return data.decode()
+
+
 def preflight(values):
-    require(type(values) is dict and set(values) == {
-        'source', 'address', 'mount_source', 'podman_nevra', 'pki_roots', 'prepared', 'parents'}, 'input-shape')
+    require(type(values) is dict, 'input-shape')
+    single_store = values.get('podman_nevra') == PODMAN6
+    keys = {'source', 'address', 'mount_source', 'podman_nevra', 'pki_roots', 'prepared', 'parents'}
+    if single_store:
+        keys.add('podman6')
+        if 'image_id' in values:
+            keys.add('image_id')
+            require(values['prepared'] is True and type(values['image_id']) is str
+                    and re.fullmatch('[0-9a-f]{64}', values['image_id']), 'native-image-id')
+    require(set(values) == keys, 'input-shape')
     require(type(values['prepared']) is bool and os.geteuid() == os.getegid() == 0, 'target-root')
     require(os.environ.get('HOME', '/root') == '/root' and not any(os.environ.get(key) for key in (
         'XDG_CONFIG_HOME', 'CONTAINERS_CONF', 'CONTAINERS_CONF_OVERRIDE', 'CONTAINERS_STORAGE_CONF',
@@ -295,9 +353,7 @@ def preflight(values):
     address = ipaddress.IPv4Address(values['address'])
     require(str(address) == values['address'] and not (address.is_unspecified or address.is_loopback
                                                      or address.is_multicast), 'address')
-    require(type(values['source']) is str and len(values['source']) <= 1024 * 1024, 'fixed-source')
-    old = ModuleType('_initial_etcd_pki_observer')
-    exec(compile(values['source'], '<fixed-pki-preflight>', 'exec'), old.__dict__)
+    old = fixed_module(values['source'], '_initial_etcd_pki_observer')
     # Restrict native command environment and output for all reused observations.
     old.command = command
     roots = values['pki_roots']
@@ -316,7 +372,7 @@ def preflight(values):
     for path in absent_paths:
         protected(path, absent=True)
     admitted_parents = parents(paths, [*paths, *absent_paths], values['prepared'], values['parents'])
-    release = Path('/etc/os-release').read_text()
+    release = podman6_admission(values['podman6']) if single_store else Path('/etc/os-release').read_text()
     require(re.search(r'^ID="?rocky"?$', release, re.M)
             and re.search(r'^VERSION_ID="?10(?:\.[0-9]+)?"?$', release, re.M), 'target-os')
     interfaces = json.loads(command(['/usr/sbin/ip', '-j', '-4', 'address', 'show']))
@@ -331,9 +387,11 @@ def preflight(values):
     require((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, 0, 0o755), 'fresh-data-owner')
     old.artifacts()
     present = package(values['podman_nevra'])
-    storage(present)
+    if single_store:
+        fixed_module(values['podman6']['store_source'], '_initial_single_store').check(installed=present)
+    storage(present, single_store)
     initialized = empty_store(present)
-    image_named = image_name_present()
+    image_named = image_name_present(single_store, values.get('image_id'))
     stopped('firewalld.service')
     stopped('podman.socket', allow_absent=not present)
 
@@ -354,7 +412,7 @@ def preflight(values):
             require(read_file(path, 16 * 1024 * 1024) is not None and os.access(path, os.X_OK), 'missing-pki-binary')
         # Normal apply only, after the all-host barrier and full role. Check mode
         # uses filesystem observations exclusively, even for installed Podman.
-        native_storage()
+        native_storage(int(image_named) if single_store else None)
         old.command = command
         old.runtime(roots)
     return dict(schema=1, ready=True, podman_present=present, initialized=initialized,

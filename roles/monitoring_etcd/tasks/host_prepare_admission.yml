@@ -1,0 +1,129 @@
+---
+- name: Read optional etcd host defaults separately from inventory
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../roles/monitoring_etcd/defaults/main.yml"
+    name: monitoring_etcd_host_defaults
+
+- name: Resolve only absent etcd host inputs
+  ansible.builtin.set_fact:
+    "{{ item }}": "{{ monitoring_etcd_host_defaults[item] }}"
+  loop: "{{ monitoring_etcd_host_defaults.keys() | list }}"
+  when: item not in vars
+
+- name: Read fixed etcd image identity
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir }}/../roles/monitoring_etcd/vars/main.yml"
+
+- name: Validate the existing cluster and member contract
+  ansible.builtin.import_tasks: validate_cluster.yml
+
+- name: Require coherent initial host preparation intent
+  ansible.builtin.assert:
+    that:
+      - monitoring_etcd_enabled is boolean
+      - monitoring_etcd_contract_ready is boolean
+      - monitoring_etcd_converge is sameas false
+      - monitoring_etcd_service_enabled is sameas false
+      - monitoring_etcd_service_state == 'stopped'
+      - monitoring_etcd_bootstrap_ready is sameas false
+      - monitoring_etcd_activation_ready is sameas false
+      - monitoring_etcd_image_repository == 'gcr.io/etcd-development/etcd'
+      - monitoring_etcd_image_digest == 'sha256:a491baeaa0cb0c9cd89c0062ac44ece53886e3e5bddad18d2daf36678ce665b6'
+      - monitoring_etcd_image == monitoring_etcd_image_repository ~ '@' ~ monitoring_etcd_image_digest
+      - monitoring_etcd_image_architecture == 'amd64'
+      - monitoring_etcd_image_declared_user == '0'
+      - hostvars[item].monitoring_etcd_cluster_members == monitoring_etcd_cluster_members
+      - hostvars[item].monitoring_etcd_enabled == monitoring_etcd_enabled
+      - hostvars[item].monitoring_etcd_contract_ready == monitoring_etcd_contract_ready
+      - groups.monitoring | map('extract', hostvars, 'monitoring_etcd_node_name') | unique | length == 3
+      - firewalld_service_enabled | default(none) is sameas false
+      - firewalld_service_state | default('') == 'stopped'
+      - podman_host_package_nevra | default(none) is string
+      - >-
+        podman_host_package_nevra == 'podman-7:6.1.4-1.el10_3.x86_64'
+        or podman_host_package_nevra is match('^podman-[0-9]+:5[.]8[.]2-[A-Za-z0-9._+~]+[.]x86_64\Z')
+      - hostvars[item].podman_host_package_nevra == podman_host_package_nevra
+      - podman_host_package_name | default('podman') == 'podman'
+      - podman_host_versionlock_package | default('python3-dnf-plugin-versionlock') == 'python3-dnf-plugin-versionlock'
+      - podman_host_versionlock_path | default('/etc/dnf/plugins/versionlock.list') == '/etc/dnf/plugins/versionlock.list'
+      - podman_host_socket_manage | default(true) is sameas true
+      - podman_host_socket_enabled | default(false) is sameas false
+      - podman_host_socket_name | default('podman.socket') == 'podman.socket'
+      - podman_host_storage_contract_enabled | default(false) is sameas true
+      - podman_host_storage_mountpoint | default('/var/lib/containers') == '/var/lib/containers'
+      - podman_host_graphroot | default('/var/lib/containers/storage') == '/var/lib/containers/storage'
+      - podman_host_quadlet_dir | default('/etc/containers/systemd') == '/etc/containers/systemd'
+      - podman_host_quadlet_dir_owner | default('root') == 'root'
+      - podman_host_quadlet_dir_group | default('root') == 'root'
+      - podman_host_quadlet_dir_mode | default('0755') == '0755'
+      - monitoring_etcd_data_dir == '/srv/monitoring/etcd'
+      - monitoring_etcd_data_mount_source is match('^/dev/[A-Za-z0-9_+./-]+$')
+      - monitoring_etcd_data_mount_source is not search('(^|/)[.][.]?(/|$)|//|/$')
+      - monitoring_etcd_config_dir == '/etc/monitoring/etcd'
+      - monitoring_etcd_service_name == 'monitoring-etcd.service'
+      - monitoring_etcd_container_name == 'monitoring-etcd'
+      - monitoring_etcd_quadlet_path == '/etc/containers/systemd/monitoring-etcd.container'
+      - monitoring_etcd_tls_ca_src == ''
+      - monitoring_etcd_tls_cert_src == ''
+      - monitoring_etcd_tls_key_src == ''
+    fail_msg: Initial host preparation requires coherent inactive etcd intent, dedicated Podman storage and stopped disabled firewalld.
+  loop: "{{ groups.monitoring }}"
+
+- name: Require the dedicated inactive Podman 6 monitoring cohort
+  ansible.builtin.assert:
+    that:
+      - groups.monitoring | difference(groups.get('rocky', [])) | length == 0
+      - >-
+        groups.monitoring | intersect(groups | dict2items
+          | selectattr('key', 'in', ['rke2_cluster', 'rke2_servers', 'rke2_agents',
+              'registry', 'registry_clients', 'gitlab', 'gitlab_runners', 'openbao',
+              'bastion', 'k8s_bastion', 'load_balancers', 'haproxy', 'openbao_storage'])
+          | map(attribute='value') | flatten) | length == 0
+      - monitoring_etcd_orchestration_ready | default(false) is sameas false
+      - monitoring_etcd_data_mount_source is match('^/dev/mapper/[A-Za-z0-9_+.-]+\Z')
+      - monitoring_etcd_node_address.split('.')[0] | int not in [0, 127]
+      - monitoring_etcd_node_address.split('.')[0] | int < 224
+      - monitoring_etcd_node_name is not search('\s')
+      - monitoring_etcd_node_dns is not search('\s')
+      - monitoring_etcd_data_fstype == 'xfs'
+      - monitoring_etcd_data_required_mount_options == ['rw', 'nosuid', 'nodev']
+      - monitoring_etcd_bootstrap_marker_path == '/var/lib/platform-config/monitoring-etcd-bootstrap.json'
+      - rocky_repository_policy_enabled | default(false) is sameas true
+      - rocky_repository_policy_allow_http | default(false) is sameas false
+      - rocky_repository_policy_releasever | default(none) is string
+    fail_msg: Podman 6 initial preparation requires dedicated Rocky hosts with inactive monitoring intent.
+  when: podman_host_package_nevra == 'podman-7:6.1.4-1.el10_3.x86_64'
+
+- name: Bind initial host admission without issuer or trust inputs
+  ansible.builtin.set_fact:
+    monitoring_etcd_host_parents: []
+    monitoring_etcd_host_inputs:
+      source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/pki-preflight.py') }}"
+      address: "{{ monitoring_etcd_node_address }}"
+      mount_source: "{{ monitoring_etcd_data_mount_source }}"
+      podman_nevra: "{{ podman_host_package_nevra }}"
+      pki_roots:
+        - "{{ pki_host_local_certificate_state_root }}"
+        - "{{ pki_host_local_certificate_pending_root }}"
+        - "{{ pki_host_local_certificate_versions_root }}"
+  no_log: true
+
+- name: Bind the fixed Podman 6 single-store and static prerequisite readers
+  ansible.builtin.set_fact:
+    monitoring_etcd_host_inputs: "{{ monitoring_etcd_host_inputs | combine({'podman6': readers}) }}"
+  vars:
+    readers:
+      store_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/podman_host/files/initial-single-store.py') }}"
+      inspect_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/monitoring_etcd/files/host-inspect.py') }}"
+      policy_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/rocky_repository_policy/files/platform-rocky-repository-policy') }}"
+      policy: "{{ rocky_repository_policy | default({}) }}"
+      policy_enabled: "{{ rocky_repository_policy_enabled | default(false) }}"
+      releasever: "{{ rocky_repository_policy_releasever | default(none) }}"
+      allow_http: "{{ rocky_repository_policy_allow_http | default(false) }}"
+  no_log: true
+  when: podman_host_package_nevra == 'podman-7:6.1.4-1.el10_3.x86_64'
+
+- name: Admit every host before any Podman role dependency writes
+  ansible.builtin.import_tasks: host_prepare_inspect.yml
+  vars:
+    monitoring_etcd_host_require_prepared: false

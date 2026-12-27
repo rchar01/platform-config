@@ -55,8 +55,11 @@ REVIEW_KINDS = {
 # Fixed disclosure vocabulary, not a schema or a list of permitted settings.
 BGP_REVIEW_FIELDS = (
     "asNumber", "communities", "logSeverityScreen", "nodeToNodeMeshEnabled", "prefixAdvertisements",
-    "programClusterRoutes", "serviceClusterIPs", "serviceExternalIPs", "serviceLoadBalancerIPs",
+    "programClusterRoutes", "serviceClusterIPs", "serviceExternalIPs", "serviceLoadBalancerAggregation", "serviceLoadBalancerIPs",
 )
+# All top-level spec defaults in the pinned rke2-calico-crd archive above.
+BGP_CRD = "bgpconfigurations." + CALICO
+BGP_PACKAGED_DEFAULTS = {"logSeverityScreen": "Info", "serviceLoadBalancerAggregation": "Enabled"}
 
 
 def network(config):
@@ -267,7 +270,28 @@ def one(resources, group, kind, name):
     return matches[0]
 
 
-def bgp_configuration_review(configs):
+def bgp_packaged_defaults(spec, crd):
+    # custom_resources already checked ownership and the sole served/storage v1.
+    try:
+        root = crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]
+        spec_schema = root["properties"]["spec"]
+        properties = spec_schema["properties"]
+    except (KeyError, TypeError):
+        raise Invalid("invalid-calico-bgp-default-schema") from None
+    need(isinstance(properties, dict) and all(isinstance(prop, dict) for prop in properties.values()),
+         "invalid-calico-bgp-default-schema")
+    defaults = {key: (prop.get("type"), prop["default"]) for key, prop in properties.items() if "default" in prop}
+
+    differences = [key for key, value in BGP_PACKAGED_DEFAULTS.items() if spec.get(key) != value]
+    if spec.keys() - BGP_PACKAGED_DEFAULTS.keys():
+        differences.append("extra-spec-fields")
+    if (root.get("type") != "object" or spec_schema.get("type") != "object" or "default" in root or "default" in spec_schema
+            or defaults != {key: ("string", value) for key, value in BGP_PACKAGED_DEFAULTS.items()}):
+        differences.append("served-schema-defaults")
+    return {"exact_match": not differences, "differences": differences}
+
+
+def bgp_configuration_review(configs, crd):
     """Describe the validated list; even an empty default retains its presence blocker."""
     if not configs:
         return {"shape": "absent"}
@@ -286,7 +310,8 @@ def bgp_configuration_review(configs):
     if not spec:
         return {"shape": "default-empty-spec"}
     fields = [field for field in BGP_REVIEW_FIELDS if field in spec]
-    return {"shape": "default-with-settings", "review_fields": fields, "other_fields_present": len(spec) != len(fields)}
+    return {"shape": "default-with-settings", "review_fields": fields, "other_fields_present": len(spec) != len(fields),
+            "packaged_defaults": bgp_packaged_defaults(spec, crd)}
 
 
 def conditions(obj, expected, *, generation=False):
@@ -426,13 +451,19 @@ def observation(obs, member, cohort, expected):
     summary = addressing(objects, resources, installation, cohort, expected)
     counts = {kind: len(resources[plural(kind) + "." + group])
               for group, kinds in RESOURCE_KINDS.items() for kind in kinds}
-    blockers += ["calico-" + kind.lower() + "-requires-review" for kind in sorted(REVIEW_KINDS) if counts[kind]]
+    bgp = bgp_configuration_review(resources[BGP_CRD], get(objects, "CustomResourceDefinition", BGP_CRD))
+    review = {kind for kind in REVIEW_KINDS if counts[kind]}
+    # addressing() already required computed BGP Disabled and pool VXLAN Always.
+    if (counts["BGPConfiguration"] == 1 and counts["BGPPeer"] == counts["BGPFilter"] == 0
+            and bgp["shape"] == "default-with-settings" and bgp["packaged_defaults"]["exact_match"] is True):
+        review.remove("BGPConfiguration")
+    blockers += ["calico-" + kind.lower() + "-requires-review" for kind in sorted(review)]
     policies = snapshot["kubernetes_policies"]
     need(isinstance(policies, list), "incomplete-kubernetes-policies")
     policy_ipblocks = sum(any("ipBlock" in peer for direction, peers in (("ingress", "from"), ("egress", "to"))
                              for rule in obj.get("spec", {}).get(direction, []) for peer in rule.get(peers, [])) for obj in policies)
     summary.update(resource_counts=counts, kubernetes_network_policies=len(policies), ipblock_network_policies=policy_ipblocks,
-                   bgp_configuration=bgp_configuration_review(resources["bgpconfigurations." + CALICO]))
+                   bgp_configuration=bgp)
     # Retain only health inputs and hashes. Raw configs, policy specs, workload
     # environment and chart payloads never become host facts or report fields.
     nodes = [{"kind": "Node", "metadata": {"name": obj["metadata"]["name"]}, "status": {

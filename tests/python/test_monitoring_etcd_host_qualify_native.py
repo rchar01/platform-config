@@ -378,6 +378,57 @@ def test_policy_and_lock_paths_reject_unsafe_metadata(helper, monkeypatch, unsaf
         helper.protected(target)
 
 
+def test_configuration_scan_binds_stock_yum_aliases(helper, monkeypatch):
+    yum, dnf = Path('/etc/yum'), Path('/etc/dnf')
+    names = ('vars', 'protected.d')
+    link = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=0, st_gid=0, st_nlink=1)
+    directory = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0, st_gid=0, st_nlink=2)
+    metadata = {path: directory for path in (Path('/'), Path('/etc'), yum, dnf, *(dnf / n for n in names))}
+    targets = {yum / n: '../dnf/' + n for n in names}
+    metadata.update(dict.fromkeys(targets, link))
+
+    def lstat(path):
+        if path not in metadata:
+            raise FileNotFoundError
+        return metadata[path]
+
+    visited = []
+    monkeypatch.setattr(Path, 'lstat', lstat)
+    monkeypatch.setattr(helper.os, 'readlink', targets.__getitem__)
+    monkeypatch.setattr(Path, 'iterdir', lambda path: visited.append(path) or [])
+    monkeypatch.setattr(helper, 'text', lambda path, **kwargs: '[main]\n' if path == '/etc/dnf/dnf.conf' else '')
+    assert helper.configuration_files() == ''
+    assert set(visited) == {dnf / n for n in names}
+
+    # Direct YUM directories and missing optional entries still use their own paths.
+    del metadata[yum / 'vars']
+    metadata[yum / 'protected.d'] = directory
+    visited.clear()
+    helper.configuration_files()
+    assert set(visited) == {dnf / n for n in names} | {yum / 'protected.d'}
+
+    # No resolution by equivalent spelling and no adoption of untrusted links or targets.
+    alias, canonical = yum / 'vars', dnf / 'vars'
+    for target, attrs, bad_path, bad_info in (
+            ('/etc/dnf/vars', {}, None, None),
+            ('../dnf/protected.d', {}, None, None),
+            ('../dnf/vars', {'st_uid': 1000}, None, None),
+            ('../dnf/vars', {'st_nlink': 2}, None, None),
+            ('../dnf/vars', {}, canonical, None),
+            ('../dnf/vars', {}, canonical, link),
+            ('../dnf/vars', {}, yum, SimpleNamespace(**(vars(directory) | {'st_mode': stat.S_IFDIR | 0o777})))):
+        with monkeypatch.context() as patch:
+            patch.setitem(metadata, alias, SimpleNamespace(**(vars(link) | attrs)))
+            patch.setitem(targets, alias, target)
+            if bad_path is not None:
+                if bad_info is None:
+                    patch.delitem(metadata, bad_path)
+                else:
+                    patch.setitem(metadata, bad_path, bad_info)
+            with pytest.raises(ValueError):
+                helper.configuration_files()
+
+
 def test_native_swallowed_plugin_diagnostics_are_fatal(helper):
     import logging
     record = logging.LogRecord('dnf', logging.ERROR, '', 0, 'PRIVATE_NATIVE', (), None)

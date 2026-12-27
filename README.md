@@ -84,6 +84,9 @@ Confirm the environment, selected hosts, lifecycle phase and approvals in the
 | <a id="openbao"></a>Stage, bootstrap or operate OpenBao | [OpenBao lifecycle](docs/operations/README.md#openbao) |
 | <a id="monitoring"></a>Check monitoring support | [Monitoring status and paths](docs/services/monitoring/README.md) |
 
+For [Podman 6.1.4](docs/monitoring-etcd-host-preparation.md#podman-6-single-image-store)
+apply verifies the etcd image in the dedicated XFS store.
+
 ## Repository Family
 
 | Repository | Responsibility |

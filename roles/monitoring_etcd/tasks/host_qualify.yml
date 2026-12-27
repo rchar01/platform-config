@@ -1,12 +1,25 @@
 ---
 - name: Admit pristine custody through the existing inspection boundary
   ansible.builtin.import_tasks: host_inspect.yml
+  when: podman_host_package_nevra | default('') != 'podman-7:6.1.4-1.el10_3.x86_64'
 
-- name: Require complete custody and reviewed cohort-equal package sources before native qualification
+- name: Require complete legacy custody and tools before native qualification
   ansible.builtin.assert:
     that:
       - observation.custody == 'observed'
       - observation.tools.values() | list | unique == ['present']
+  vars:
+    observation: "{{ monitoring_etcd_inspect_capture.stdout | from_json }}"
+  when: podman_host_package_nevra | default('') != 'podman-7:6.1.4-1.el10_3.x86_64'
+  no_log: true
+
+- name: Admit the exact Podman 6 cohort through the read-only preparation boundary
+  ansible.builtin.import_tasks: host_prepare_admission.yml
+  when: podman_host_package_nevra | default('') == 'podman-7:6.1.4-1.el10_3.x86_64'
+
+- name: Require reviewed cohort-equal package sources before native qualification
+  ansible.builtin.assert:
+    that:
       - rocky_repository_policy_enabled | default(false) is sameas true
       - rocky_repository_policy_allow_http | default(false) is sameas false
       - rocky_repository_policy | default({}) is mapping
@@ -26,8 +39,6 @@
       - hostvars[item].container_runtime_kernel_packages | default(['kmod']) == container_runtime_kernel_packages | default(['kmod'])
       - ansible_package_use | default('auto') in ['auto', 'dnf', 'dnf4']
     fail_msg: Qualification requires complete static admission and explicit coherent strict-TLS repository policy.
-  vars:
-    observation: "{{ monitoring_etcd_inspect_capture.stdout | from_json }}"
   loop: "{{ groups.monitoring }}"
   no_log: true
 

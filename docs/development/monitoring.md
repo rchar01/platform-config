@@ -41,8 +41,11 @@ transport-only inputs before inventory. Require complete phase evidence.
   data and dedicated container storage. Supporting OverlayFS service start/reload
   is permitted only before etcd artifacts exist. Reuse image preload/inspection
   without running etcd; preserve root data ownership and disabled firewalld.
-  Admission/check never invoke Podman; inspect only the pinned 5.8.2 empty-owner
-  SQLite/storage layout offline, refusing unknown state without cleanup. Check's
+  Admission/check never invoke Podman; inspect the 5.8.2 or exact Rocky
+  `7:6.1.4-1.el10_3` empty-owner SQLite/storage layout offline. For 6.1.4,
+  admit only the reviewed rootful configuration and fixed single-store drop-in,
+  recheck after RPM installation before Podman, and bind the native image ID to
+  the record on the dedicated mount. Refuse unknown state without cleanup. Check's
   image-name observation is prediction only; normal replay validates the image.
   Keep later runtime-preparation's active-firewall guard unchanged. No ordinary
   etcd convergence, PKI installation or service bootstrap; native qualification
@@ -58,7 +61,10 @@ transport-only inputs before inventory. Require complete phase evidence.
   effective repository policy; publication and private live handoff are separate.
   Qualification is task-only DNF 4.20.0 with all-host native admission before
   fresh private metadata, source-pinned policy validation, preserved plugins/locks
-  and exact projected goals. Missing-provider results remain provisional; never
+  and exact projected goals. Its configuration scan may traverse only the two
+  exact stock YUM vars/protected.d aliases via their protected DNF destinations;
+  validate the links and parents without changing native search order or globs.
+  Missing-provider results remain provisional; never
   claim RPM payload/signature/scriptlet or sequential-transaction qualification.
   Bound/reap owned workers, clean only owned temporary workspaces and expose only
   validated stages/counts. Keep the original no-DNF inspection byte-unchanged.

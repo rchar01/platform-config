@@ -55,6 +55,10 @@ effective rootful Podman storage to use `overlay` at `podman_host_graphroot`.
 The role validates storage created by another role; it does not partition,
 format, mount, migrate, or remove container state.
 
+Initial [monitoring preparation](../../docs/monitoring-etcd-host-preparation.md#podman-6-single-image-store)
+also requires a single image store for its exact 6.1.4 RPM. For that caller
+the storage task verifies the installed configuration before `podman info`.
+
 This role does not deploy application containers. Service roles such as
 `zot_registry`, `openbao`, and `gitlab_runner` own their own configuration,
 environment files, Quadlet unit templates, firewall rules, and service lifecycle.

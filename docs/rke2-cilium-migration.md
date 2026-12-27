@@ -125,7 +125,9 @@ The preflight checks:
   the report counts blocks outside their owner's Kubernetes PodCIDR for review.
 - **Review blockers:** competing fixed CNI artifacts, HelmChartConfig
   customization, and Calico-specific policy, BGP, host-endpoint, network-set,
-  reservation, staged-policy and optional operator-feature resources.
+  reservation, staged-policy and optional operator-feature resources. The
+  [BGP defaults rule](#review-a-bgp-configuration-blocker) admits one specific
+  configuration on the pinned network profile.
 
 Kubernetes NetworkPolicies are counted separately, including policies with
 `ipBlock` peers. Their existence is not automatically a blocker, and successful
@@ -329,11 +331,14 @@ issuer and recovery checks require separate approval. The Calico preflight and
 
 ### Review a BGP Configuration Blocker
 
-When `calico-bgpconfiguration-requires-review` appears, read
-`addressing.bgp_configuration` in **Report sanitized observations and remaining
-migration review**, immediately before the final assertion. The report is
-available after all nodes were observed and the servers agreed. Every observed
-BGP configuration still blocks, including a single empty `default`.
+Read `addressing.bgp_configuration` in **Report sanitized observations and
+remaining migration review**, immediately before the final assertion. The
+report is available after all nodes were observed and the servers agreed.
+On the pinned profile (computed BGP `Disabled`, pool VXLAN `Always`), one
+cluster-scoped `default` passes the BGP check only if `packaged_defaults.exact_match`
+is `true` and both the `BGPPeer` and `BGPFilter` lists are empty. Any other
+present configuration retains `calico-bgpconfiguration-requires-review`,
+including an empty or omitted spec. An absent configuration remains acceptable.
 
 | `shape` | What the servers observed |
 | --- | --- |
@@ -348,9 +353,31 @@ For `default-with-settings`, `review_fields` lists only fixed, recognized
 field names present (for example `programClusterRoutes` or `serviceClusterIPs`).
 `other_fields_present: true` means at least one key is outside that list.
 Neither values nor unrecognized keys are disclosed.
+
+For this shape, read `packaged_defaults.exact_match`. It is `true` only
+when the **entire** spec contains just `logSeverityScreen: Info` and
+`serviceLoadBalancerAggregation: Enabled`, and the served v1 CRD has the
+same two top-level string defaults as the [packaged schema](https://github.com/rancher/rke2-charts/blob/bc30727a56141bd1bdc16607655136129382635a/charts/rke2-calico-crd/rke2-calico-crd/v3.32.003/templates/calico/crd.projectcalico.org_bgpconfigurations.yaml#L70-L138).
+Both the spec and CRD are compared across servers. Other shapes do not
+report a match.
+
+On a mismatch, `packaged_defaults.differences` contains only fixed labels:
+
+- `logSeverityScreen` or `serviceLoadBalancerAggregation`: the field is
+  missing or its value differs in type, case or content.
+- `extra-spec-fields`: at least one other spec key exists, even if its value
+  is false, empty or null.
+- `served-schema-defaults`: the served schema's object types or top-level
+  defaults differ. Nested defaults are not top-level defaults.
+
+Missing or malformed schema evidence cannot produce a match. The comparison
+describes the returned spec and served schema; a peer, filter or independent
+review blocker still prevents `status: observed`. The report retains the
+actual resource counts even when the defaults are accepted.
 [Calico v3.32.0 node startup](https://github.com/projectcalico/calico/blob/v3.32.0/node/pkg/lifecycle/startup/startup.go#L1364-L1391)
-can create the empty `default`. A matching shape does not establish who
-created it or whether any routes are advertised.
+can create the empty `default`, and the API can supply the defaults. The
+comparison does not establish who created the object or whether any routes
+are advertised.
 
 ## Offline Verification
 

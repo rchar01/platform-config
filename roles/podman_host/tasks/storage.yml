@@ -43,10 +43,20 @@
       - podman_host_storage_xfs_info.stdout is search('ftype=1')
     fail_msg: Podman storage XFS must use ftype=1 for OverlayFS.
 
+- name: Verify installed single-store inputs before the first Podman command
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/initial-single-store.py') }}"
+  changed_when: false
+  check_mode: false
+  when: _podman_host_initial_single_store | default(false) is sameas true
+
 - name: Inspect effective rootful Podman storage
   ansible.builtin.command:
     argv:
-      - podman
+      - "{{ '/usr/bin/podman' if _podman_host_initial_single_store | default(false) is sameas true else 'podman' }}"
       - info
       - --format
       - json

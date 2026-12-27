@@ -57,8 +57,12 @@ optional workflows outside ordinary convergence. Exclude concurrent changes.
   evidence, server API/quorum agreement and authenticated chart ownership.
   Failed, missing or paginated reads cannot prove absence. Preserve exact
   HelmChart UID and both native false flags for install Job ownership without
-  changing workload checks. BGP presence blocks even empty defaults. Preserve
-  fixed path layouts, bounded labels and allowlisted failures at both ends.
+  changing workload checks. On the pinned profile (BGP disabled, VXLAN always),
+  the only admissible [BGP configuration](../rke2-cilium-migration.md#review-a-bgp-configuration-blocker)
+  is one cluster-scoped `default` with the exact two-field spec, matching
+  served v1 CRD defaults and no BGP peers or filters. Empty or omitted specs
+  still block. Preserve actual counts, independent blockers, fixed path
+  layouts, bounded labels and allowlisted failures at both ends.
   Keep four typed policy reads, exact private specs and issuer order. Never
   equate Calico IPAM with PodCIDRs. Require per-host final assertions.
 - [Status](../rke2-cilium-migration-status.md) collects independent service,
