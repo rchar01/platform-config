@@ -79,7 +79,7 @@ def test_incomplete_or_conflicting_evidence_remains_unknown():
     assert ACTION.policy.observe(io, request) == {"policies": None, "issuer_sources": ["pod", "tunnel", "neither"]}
 
 
-def setup_case(root, inventory, hostvars, case):
+def setup_case(root, inventory, hostvars, case, *, inputs_only=False):
     config = root / "private/config"
     directory = config / "inventories/test"
     directory.mkdir(parents=True)
@@ -140,6 +140,8 @@ def setup_case(root, inventory, hostvars, case):
         policies[1]["spec"]["podSelector"] = {"matchLabels": {"private-label": "private-value"}}
         api["/api/v1/pods"]["metadata"]["continue"] = "next"
     api[POLICIES] = typed("NetworkPolicy", policies, "networking.k8s.io/v1")
+    if inputs_only:
+        return directory / "hosts.yml", policies
     (root / "api.json").write_text(json.dumps(api))
     kubectl = root / "kubectl"
     kubectl.write_text(f'''#!{sys.executable}

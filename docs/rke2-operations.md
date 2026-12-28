@@ -302,7 +302,9 @@ out-of-band configuration and lifecycle changes during inspection and convergenc
 
 The separate [Calico-to-Cilium preparation preflight](rke2-cilium-migration.md)
 adds full-cohort native health, artifact, addressing/IPAM and policy observations.
-Its successful `observed` result is not migration authorization.
+[Passive qualification](rke2-cilium-migration.md#passive-qualification) checks
+the six-node predecessor for bootstrap dependencies and records issuer tunnel
+ownership. Neither job authorizes a migration.
 
 The role repeats the guard before its own tasks, but role-only callers have
 already run meta dependencies. The strong pre-role barrier belongs to

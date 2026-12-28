@@ -69,8 +69,8 @@ has a separate second-apply procedure.
 
 ### Network Changes
 
-Use the entire declared cluster for admission. Read-only preflight and status
-do not authorize migration or prove completion.
+Use the entire declared cluster for admission. Read-only CNI observations
+cannot authorize migration or prove completion.
 
 | Plan or observation | Action | Scope and effect |
 | --- | --- | --- |
@@ -80,6 +80,7 @@ do not authorize migration or prove completion.
 | `rke2-cilium-migration-preflight` | — | Full [Calico predecessor](../rke2-cilium-migration.md) and server quorum inspection. |
 | `rke2-calico-policy-check` | — | All nodes: ping and inventory checks, then [live policy comparison](../rke2-cilium-migration.md#calico-policy-check) through the first server. |
 | `rke2-cilium-migration-status` | — | [Three servers and three agents](../rke2-cilium-migration-status.md): independent observations, possibly partial. |
+| `rke2-cilium-migration-qualify` | — | [Passive Cilium prerequisites](../rke2-cilium-migration.md#passive-qualification) on all six Calico nodes, including admission dependencies and tunnel ownership. |
 | `rke2-calico-mtu-canary-plan` | `rke2-calico-mtu-canary-apply` | One selected server: [MTU file SELinux policy](../rke2-calico-mtu-canary.md) and protected transaction evidence. |
 | `rke2-calico-mtu-canary-rollback-plan` | `rke2-calico-mtu-canary-rollback` | Same server and pipeline, only after completed successful apply. |
 

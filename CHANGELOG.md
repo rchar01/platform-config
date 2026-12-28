@@ -9,6 +9,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Added `rke2-cilium-migration-qualify` for passive checks of six Calico
+  nodes, Cilium bootstrap dependencies, issuer tunnel ownership and workload
+  disruption risks. It cannot authorize or perform migration.
 - Added an isolated GitLab plan and manual apply for temporary `tcpdump` and
   `traceroute` installations on RKE2 workers. Cleanup preserves preinstalled
   tools and dependencies. Failed previews and transactions report a fixed

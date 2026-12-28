@@ -89,6 +89,76 @@ The [Calico 3.32 Node conversion](https://github.com/projectcalico/calico/blob/v
 and [IPAM allocation model](https://github.com/projectcalico/calico/blob/v3.32.0/libcalico-go/lib/backend/model/block.go)
 define the fields used here.
 
+## Passive Qualification
+
+Select **`rke2-cilium-migration-qualify`** in a protected default-branch web
+pipeline after separate approval and binding of published component and config
+commits. Use a dedicated GitLab environment with the SSH bundle, known hosts
+and source CA. Run Runner observation first. Exclude concurrent writers. Keep
+Calico selected and use the same reviewed private inputs as the
+[policy check](#calico-policy-check). The job needs no prior job artifacts.
+
+The [fixed play](../playbooks/rke2-cilium-migration-qualify.yml) requires
+`--check`, the literal cluster limit, three servers and three agents. It checks
+the current inventory and tests only the proposed selector change in memory
+against the [installed profile](#installed-profile-guard). Each server reads
+its own local API with certificate verification. Lists are limited to 500 items
+each and combined evidence to 32 MiB per node. Missing or partial lists,
+unreadable prerequisites and disagreement across the three API views stop the
+job. The complete [predecessor preflight](#run-the-preflight), including its
+quorum and CRD checks, remains a separate requirement.
+
+Read **Report bounded node observations and bootstrap dependency counts** in
+the protected job log. The first inventory server also reports cluster results:
+
+| Section | Interpretation |
+| --- | --- |
+| `host` | Running kernel configuration for BPF, networking and VXLAN; cgroup v2, bpffs and chart mount state; enforcing SELinux and current Calico MTU file label. The chart can mount bpffs and its own cgroup tree. A non-`container_file_t` or absent MTU file needs [Calico recovery review](rke2-calico-mtu-canary.md). |
+| `host` networking | IPv4 forwarding, one active node interface and five local route lookups with the expected device and source. `min_mtu_bytes` is the minimum interface or route MTU; below 1500 triggers review (1450 after IPv4 VXLAN overhead). Zero means incomplete routes. Review firewalld and nftables base-chain policies and conflicts on UDP 8472 and TCP 9879, 9234 and 9963. |
+| `host` image cache | All nodes check local CRI repository digests for the three [canonical profile](#pinned-cilium-configuration) images. The bootstrap Job selects `docker.io/rancher/klipper-helm:v0.10.0-build20260513` by tag. One CRI record must bind that tag to the Linux/amd64 manifest `sha256:25e559f85ec31a9414dfb95ad6d22229ab3f9dd1cb5049be4d4b62f2ac6efa6d`. An index digest alone needs review. No pull is attempted. |
+| `network` | Installed Calico chart sources and controllers, IPv4 ranges, distinct Node `/24`s, Calico `/26` blocks, ready kube-proxy Pods, kube-vip configuration and rollout, DNS and API Service addresses. Retained ingress resources block qualification. |
+| `ownership` | Seven exact NetworkPolicy specs, six unique Node tunnels, Pod owners, allocation slots, free lists, block affinities and handle counts. No allocation is inferred from a Kubernetes PodCIDR. |
+| `scheduling` | Require six uncordoned Linux nodes and two distinct operator hostname domains after hard taints and chart tolerations. Both existing bootstrap Jobs must select at least one common control-plane node and tolerate its hard taints. Check host networking and Klipper tag on both Jobs. These checks cannot predict scheduler capacity or future Job specs. |
+| `admission` | Kyverno admission rollout, Service and EndpointSlice ports, ready Pod ownership through the ReplicaSet and Deployment, and policy validation rules for creating and updating Policies and ClusterPolicies. Review fail-closed webhook rules and denying admission policy bindings that may affect bootstrap or retirement. |
+| `workloads` | Host- and Pod-network Pods, readiness, controller ownership, active Job Pods, `emptyDir` and other storage use, StatefulSets, claims, volumes, attachments, disruption budgets and current headroom. Resolve a retained traffic-test namespace separately. |
+
+`issuer_tunnel_owners` lists **one-based positions in the six inventory names
+sorted lexically**, in the order of the three Pod-range issuer `/32`s. Keep the
+private revision and protected job link together. `tunnel_ownership_sha256`
+binds the cluster and issuer UIDs, cohort, all six tunnel assignments and
+ordered issuer addresses. Reassigning two tunnels changes the evidence even
+when the policy check still reports three `tunnel` entries. The digest cannot
+restore an address. A future writer must independently retain and verify
+pre-retirement ownership before any destructive action.
+
+Qualification expects each `IPAMHandle.spec.block` key to be the canonical
+block CIDR and each count to match the allocated slots for that handle.
+The packaged CRD specifies integer counts but leaves the key format open.
+An unfamiliar representation leaves ownership unknown.
+
+Treat `unknown` as missing evidence and `blockers` as reasons to stop. A
+failed read can identify the stage (`host-image-cache`) or resource kind
+(`server-api-ipamhandle`). A failed host read still allows server API
+observations. The MTU, file label and all-node cache thresholds are conservative
+review gates for this rehearsal. Resolve findings separately; a missing cached
+digest alone says nothing about registry availability. Require
+`status: observed`, `observations_complete: true`, `migration_authorized: false`
+and all 18 inventory, connectivity and qualification rows passing with zero
+changes. The job never writes a recovery record, deploys a workload, runs an
+admission dry-run, sends test traffic, changes a label or repairs a host.
+
+Webhook matching conservatively considers resource groups, operations, scope
+and namespace selectors in `kube-system`, `tigera-operator`, `calico-system`
+and the proposed `cilium-secrets` namespace. The pinned chart creates that
+namespace and installs RBAC there. A pre-existing namespace blocks the check.
+Object selectors, match conditions, exclusions and CEL decisions still require
+review. A Ready endpoint today cannot demonstrate availability during Pod
+network loss. Likewise, passive checks leave effective path MTU, firewall
+rules and UDP delivery, SELinux access under the real workload identities,
+image pulls, hook DNS and Service routing, issuer isolation, traffic recovery
+and independent rollback untested. Keep the [traffic suite](rke2-operations.md#workload-network-smoke)
+and [independent status](rke2-cilium-migration-status.md) separate.
+
 ## What Is Observed
 
 The initial profile is deliberately narrow: Rocky 10, x86_64, native RPM
@@ -386,7 +456,9 @@ PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
   timeout 600s python -m pytest -n 0 -x --durations=10 \
   tests/python/test_rke2_cilium_preflight_operation.py \
   tests/python/test_rke2_cilium_preflight.py \
-  tests/python/test_rke2_cilium_preflight_target.py
+  tests/python/test_rke2_cilium_preflight_target.py \
+  tests/python/test_rke2_cilium_qualify.py \
+  tests/python/test_rke2_cilium_qualify_host.py
 ```
 
 These tests exercise the shipped playbook, existing guards, all-host barriers,
@@ -400,3 +472,7 @@ rollout qualification.
 The Job ownership matrix covers both Calico charts, strict native boolean flags,
 foreign UID/name/GVK, incomplete or additional references, and the shipped
 playbook's sanitized rejection of a foreign Job on the final server.
+The qualification tests also cover the six possible issuer tunnel-owner
+permutations, the local GET allowlist, host evidence types, admission and
+storage blockers, conflicting server observations and suppression of addresses
+and private ingress inventory values.

@@ -1109,6 +1109,15 @@ try:
         if state.get("malformed_observation") == host:
             module.exit_json(changed=False, rc=0, stdout=TOKEN_LITERAL, stderr="")
         output = observation
+    elif (CASE / "qualify.py").exists() and argv == ["/usr/bin/python3", "-c", (CASE / "qualify.py").read_text()]:
+        request, output = json.loads((CASE / (host + ".json")).read_text())
+        assert json.loads(module.params["stdin"]) == request
+        assert module.params["stdin_add_newline"] is False and module.params["expand_argument_vars"] is False
+        if request["role"] == "server":
+            native = helper((ROOT / "plugins/module_utils/platform_rke2_ingress.py").read_text())
+            assert native["inspect_local"](host) == {"fresh": False, "configs": [observation["config"]]}
+        event("qualify")
+        module.exit_json(changed=False, rc=0, stdout=json.dumps(output), stderr=TOKEN_LITERAL)
     elif argv == ["/usr/bin/python3", "-c", (ROOT / "plugins/module_utils/platform_rke2_cni.py").read_text()]:
         assert module.params["stdin"] is None and module.params["expand_argument_vars"] is False
         event("cni")
@@ -1193,13 +1202,13 @@ def shipped(evidence, isolated_test_dir, namespace_root_runner):
         inventory = {"all": {"vars": {"ansible_connection": "ssh" if via_launcher else "local", "ansible_become": False}, "children": {"rke2_cluster": {"children": {
             "rke2_servers": {"hosts": {}}, "rke2_agents": {"hosts": {}},
         }}}}}
-        hostvars = {h: {**evidence[0][h], **(variables or {}).get(h, {})} for h in HOSTS}
+        hostvars = {h: {**values, **(variables or {}).get(h, {})} for h, values in evidence[0].items()}
         if via_launcher:
             # Shared management address, distinct ports and unchanged Kubernetes node IPs.
             for i, host in enumerate(SERVERS):
                 hostvars[host].update(rke2_node_ip=hostvars[host]["ansible_host"], ansible_host="198.51.100.7",
                                       ansible_port=2201 + i)
-        for host in HOSTS:
+        for host in hostvars:
             interpreter = root / "bin" / host
             verify_target = f'test "${{CILIUM_SSH_TARGET:-}}" = {shlex.quote(host)} || exit 1\n' if via_launcher else ""
             interpreter.write_text("#!/bin/sh\n" + verify_target + "export CILIUM_TEST_HOST=" + shlex.quote(host)
@@ -1239,7 +1248,7 @@ def shipped(evidence, isolated_test_dir, namespace_root_runner):
             # All target commands/modules operate on the existing synthetic fixture.
             transport = ci_transport(home, hostvars)
             destinations = {(hostvars[h]["ansible_host"], str(hostvars[h].get("ansible_port", 22))):
-                            (h, str(ssh_dir / f"identity-{i}")) for i, h in enumerate(sorted(HOSTS))}
+                             (h, str(ssh_dir / f"identity-{i}")) for i, h in enumerate(sorted(hostvars))}
             facade = ssh_dir / "job-ssh"
             facade.write_text(f'''#!/usr/bin/env python3
 import os, subprocess, sys
@@ -1270,6 +1279,8 @@ os.execl("/bin/sh", "sh", "-c", sys.argv[-1])
         allowed = {"ansible.builtin.include_vars", "ansible.builtin.include_tasks", "ansible.builtin.set_fact",
                    "ansible.builtin.assert", "ansible.builtin.command", "ansible.builtin.debug",
                    "platform_rke2_cni", "platform_rke2_cilium_preflight", "platform_rke2_calico_policy_check"}
+        if route == "rke2-cilium-migration-qualify":
+            allowed.add("platform_rke2_cilium_qualify")
         assert all(not event["changed"] and event["role"] is None and event["action"] in allowed
                    for event in events if event["type"] == "task"), events
         assert all(event["result"]["changed"] is False for event in events if event["type"] == "action-result"), events

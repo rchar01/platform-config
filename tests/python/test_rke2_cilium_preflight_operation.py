@@ -57,7 +57,7 @@ with open(os.environ["PLATFORM_CONFIG_OPERATION_SUMMARY_PATH"], "a") as out:
         out.write(json.dumps(dict(schema=1, kind=kind, phase=phase, host=host, **values)) + "\n")
     for host in hosts:
         issue = fault if host == hosts[-1] else ""
-        if phase in ("cilium-migration-preflight", "calico-policy-check") and issue != "no-assessment":
+        if phase in ("cilium-migration-preflight", "calico-policy-check", "cilium-migration-qualify") and issue != "no-assessment":
             emit("cilium-observed", host)
         if issue == "duplicate":
             emit("cilium-observed", host)
@@ -80,12 +80,15 @@ def test_launcher_contract_and_evidence(repo_root, isolated_test_dir, command_ru
     cases += [(ROUTE, "connectivity", fault) for fault in ("no-recap", "ok", "changed", "unreachable", "exit")]
     policy_check = "rke2-calico-policy-check"
     cases += [(policy_check, "calico-policy-check", "no-assessment"), (policy_check, "connectivity", "unreachable")]
+    qualify = "rke2-cilium-migration-qualify"
+    cases += [(qualify, "cilium-migration-qualify", issue) for issue in ("", "no-assessment", "changed", "ignored", "duplicate")]
+    cases.append((qualify, "connectivity", "unreachable"))
     for index, (route, phase, fault) in enumerate(cases):
         root = isolated_test_dir / str(index)
         root.mkdir()
         result, calls = run_launcher(repo_root, root, command_runner, route, fake=STUB, values=transport,
             environment=CI | {"INVENTORY": json.dumps(inventory), "TRANSPORT": json.dumps(transport),
-                              "FAULT": fault, "FAULT_PHASE": phase, "PRIVATE_DIAGNOSTICS": "1" if route == policy_check else ""})
+                              "FAULT": fault, "FAULT_PHASE": phase, "PRIVATE_DIAGNOSTICS": "1" if route != ROUTE else ""})
         inv = str(root / "hosts.yml")
         common = ["--extra-vars", calls[0][-1]]
         expected = [
@@ -96,7 +99,7 @@ def test_launcher_contract_and_evidence(repo_root, isolated_test_dir, command_ru
         ]
         assert calls == (expected[:2] if phase == "connectivity" else expected)
         assert not Path(common[-1][1:]).exists()
-        if route == policy_check:
+        if route != ROUTE:
             assert "192.0.2.219" not in result.stdout + result.stderr
         if fault:
             result.assert_failure()
@@ -105,10 +108,11 @@ def test_launcher_contract_and_evidence(repo_root, isolated_test_dir, command_ru
                 assert result.returncode == 7
         else:
             result.assert_success()
-            assert "Predecessor status: observed; migration_authorized: false" in result.stdout
+            assert ("Predecessor status: observed; migration_authorized: false" if route == ROUTE
+                    else "Passive observations only; traffic and recovery untested; migration_authorized: false") in result.stdout
             for host in HOSTS:
                 rows = [line.split() for line in result.stdout.splitlines() if line.startswith(host + " ")]
-                assert [row[2] for row in rows] == ["inventory", "connectivity", PHASE]
+                assert [row[2] for row in rows] == ["inventory", "connectivity", phase]
                 assert all(row[3:] == ["PASS", "0", "0", "0", "PASS"] for row in rows)
 
 

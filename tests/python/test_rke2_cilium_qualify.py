@@ -1,0 +1,513 @@
+"""Passive qualification with synthetic API, inventory and native evidence only."""
+
+from copy import deepcopy
+from contextlib import redirect_stdout
+from io import StringIO
+from itertools import permutations
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+import test_rke2_calico_policy_check as policies
+import test_rke2_cilium_preflight as predecessor
+from test_rke2_calico_mtu_operations import HOSTS, cohort
+from test_rke2_cilium_guard import daemon_status
+from test_rke2_cilium_preflight import (  # noqa: F401 -- shipped launcher fixtures
+    ROOT, SERVERS, SYNTHETIC_DIGESTS, evidence, load, native_example, resource, shipped, validation,
+)
+from test_rke2_cilium_preflight_operation import CI, STUB, ci_transport
+from test_rke2_cilium_preflight_target import KUBECTL, snapshot, target  # noqa: F401
+from test_rke2_cilium_qualify_host import CRI, GOOD, IMAGES, guest  # noqa: F401
+from test_rke2_deployment_runner_operations import run_launcher
+from test_rke2_ingress import EXTERNAL_KONG
+
+
+ROUTE = "rke2-cilium-migration-qualify"
+ACTION = load("qualify", ROOT / "plugins/action/platform_rke2_cilium_qualify.py")
+check = ACTION.check
+VIP = "192.0.2.20"
+TUNNELS = [f"10.42.{i}.1" for i in range(6)]
+NODES = {host: f"192.0.2.{i}" for i, host in enumerate(HOSTS, 1)}
+MEMBERS = [{"host": h, "node": h, "address": NODES[h], "role": "server" if h in SERVERS else "agent"}
+           for h in sorted(HOSTS)]
+READY = {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+POD_RULE = {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE"], "resources": ["pods"]}
+
+
+def add(api, kind, name, spec=None, namespace="", **kwargs):
+    obj = resource(kind, name, spec, namespace, **kwargs)
+    obj["apiVersion"] = ACTION.reader.PATHS[kind].rsplit("/", 1)[0].split("/", 2)[2]
+    api[kind].append(obj)
+    return obj
+
+
+def allocations(api, order):
+    for kind in ("IPAMBlock", "IPAMHandle", "BlockAffinity", "Node"):
+        api[kind] = []
+    for i, name in enumerate(order):
+        subnet = f"10.42.{HOSTS.index(name)}.0/24"
+        node = add(api, "Node", name, {"podCIDR": subnet, "podCIDRs": [subnet]}, status={
+            "conditions": READY["conditions"], "nodeInfo": {"kubeletVersion": check.preflight.VERSION, "architecture": "amd64"},
+            "addresses": [{"type": "InternalIP", "address": NODES[name]}]})
+        labels = {"kubernetes.io/hostname": name, "kubernetes.io/os": "linux"}
+        if name in SERVERS:
+            labels[check.CONTROL] = "true"
+        node["metadata"].update(annotations={policies.TUNNEL: TUNNELS[i]}, labels=labels)
+        cidr = f"10.42.{i}.0/26"
+        attrs = [{"handle_id": "vxlan-tunnel-addr-" + name, "secondary": {"type": "vxlanTunnelAddress", "node": name}}]
+        if name == HOSTS[-1]:
+            attrs.append({"handle_id": "cni-handle", "secondary": {"node": name, "namespace": "kyverno", "pod": "admission"}})
+        for attr in attrs:
+            handle = attr["handle_id"]
+            add(api, "IPAMHandle", handle, {"handleID": handle, "block": {cidr: 1}})
+        slots = [None] * 64
+        slots[1:1 + len(attrs)] = range(len(attrs))
+        add(api, "IPAMBlock", name, {"cidr": cidr, "affinity": "host:" + name, "strictAffinity": False,
+                                     "allocations": slots, "attributes": attrs,
+                                     "unallocated": [j for j, slot in enumerate(slots) if slot is None]})
+        add(api, "BlockAffinity", name, {"cidr": cidr, "node": name, "state": "confirmed", "deleted": "false"})
+
+
+@pytest.fixture
+def api(evidence, monkeypatch):
+    monkeypatch.setattr(policies, "CANDIDATES", TUNNELS[:3])
+    monkeypatch.setattr(check.preflight, "CHARTS", SYNTHETIC_DIGESTS)
+    snapshot = evidence[1][SERVERS[0]]["cluster"]
+    api = {kind: [] for kind in ACTION.reader.PATHS}
+    for obj in snapshot["objects"] + [o for rows in snapshot["custom_resources"].values() for o in rows]:
+        if obj["kind"] in api and obj["kind"] not in ("Pod", "Node", "IPAMBlock"):
+            api[obj["kind"]].append(obj)
+    for job in api["Job"]:
+        pod = job["spec"]["template"]["spec"]
+        pod.update(hostNetwork=True, nodeSelector={"kubernetes.io/os": "linux"},
+                   tolerations=[{"key": check.CONTROL, "operator": "Exists"}])
+        pod["containers"][0]["image"] = check.KLIPPER.split("@")[0]
+    api["DaemonSet"][0]["status"] = daemon_status(6)
+    allocations(api, HOSTS)
+    for ns in ("calico-system", "tigera-operator", "kyverno"):
+        add(api, "Namespace", ns)
+    for ns in api["Namespace"]:
+        ns["metadata"]["labels"] = {"kubernetes.io/metadata.name": ns["metadata"]["name"]}
+    for name in HOSTS:
+        add(api, "Pod", "kube-proxy-" + name, {"nodeName": name, "hostNetwork": True, "containers": [{"name": "kube-proxy"}]},
+            "kube-system", status=dict(READY, podIP=NODES[name], podIPs=[{"ip": NODES[name]}]))
+    add(api, "HelmChart", "kube-vip", {"valuesContent": f"config: {{address: {VIP}}}\nenv: {{cp_enable: 'true'}}"}, "kube-system")
+    container = {"name": "kube-vip", "env": [{"name": "vip_address", "value": VIP}, {"name": "cp_enable", "value": "true"}]}
+    vip = add(api, "DaemonSet", "kube-vip", {"template": {"spec": {"containers": [container]}}}, "kube-system",
+              status=daemon_status(3))
+    vip["metadata"]["generation"] = 1
+    for ns, name, ip in (("kube-system", "rke2-coredns-rke2-coredns", "10.43.0.10"), ("kyverno", "kyverno-svc", "10.43.0.20")):
+        add(api, "Service", name, {"clusterIP": ip, "clusterIPs": [ip], "ports": [{"port": 443}]}, ns)
+    service = api["Service"][-1]
+    service["spec"].update(selector={"app": "kyverno"}, ports=[{"name": "https", "port": 443, "targetPort": "webhook"}])
+    dep = add(api, "Deployment", "kyverno-admission-controller", {"replicas": 1, "template": {"spec": {}}}, "kyverno",
+              status=dict.fromkeys(("observedGeneration", "replicas", "updatedReplicas", "readyReplicas", "availableReplicas"), 1))
+    dep["metadata"]["generation"] = 1
+    rs = add(api, "ReplicaSet", "replica", {}, "kyverno")
+    rs["metadata"]["ownerReferences"] = [{"kind": "Deployment", "apiVersion": "apps/v1", "controller": True,
+                                           "name": dep["metadata"]["name"], "uid": dep["metadata"]["uid"]}]
+    pod = add(api, "Pod", "admission", {"nodeName": HOSTS[-1], "containers": [{"name": "controller",
+              "ports": [{"name": "webhook", "containerPort": 9443}],
+              "env": [{"name": "PASSWORD", "value": predecessor.WORKLOAD}]}]}, "kyverno",
+              status=dict(READY, podIP="10.42.5.2", podIPs=[{"ip": "10.42.5.2"}]))
+    pod["metadata"]["labels"] = {"app": "kyverno"}
+    pod["metadata"]["ownerReferences"] = [{"kind": "ReplicaSet", "apiVersion": "apps/v1", "controller": True,
+                                           "name": "replica", "uid": rs["metadata"]["uid"]}]
+    endpoint = {"addresses": ["10.42.5.2"], "conditions": {"ready": True},
+                "targetRef": {"kind": "Pod", "name": "admission", "namespace": "kyverno", "uid": pod["metadata"]["uid"]}}
+    item = add(api, "EndpointSlice", "admission", namespace="kyverno", endpoints=[endpoint], addressType="IPv4",
+               ports=[{"name": "https", "port": 9443, "protocol": "TCP"}])
+    item["metadata"]["labels"] = {"kubernetes.io/service-name": "kyverno-svc"}
+    item["metadata"]["ownerReferences"] = [{"kind": "Service", "apiVersion": "v1", "name": "kyverno-svc",
+                                            "uid": service["metadata"]["uid"], "controller": True}]
+    client = {"service": {"name": "kyverno-svc", "namespace": "kyverno", "path": "/policyvalidate", "port": 443},
+              "caBundle": predecessor.POLICY}
+    hook = {"name": "validate-policy.kyverno.svc", "failurePolicy": "Fail", "clientConfig": client,
+            "rules": [dict(POD_RULE, apiGroups=["kyverno.io"], resources=["policies", "clusterpolicies"],
+                           operations=["CREATE", "UPDATE"])]}
+    add(api, "ValidatingWebhookConfiguration", "kyverno-policy-validating-webhook-cfg", webhooks=[hook])
+    return api
+
+
+def indexed(api):
+    return check.index(api, ACTION.reader.PATHS)
+
+
+def test_network_and_ingress(api, evidence):
+    local = evidence[1][SERVERS[0]]
+    blockers = []
+    summary = check.network(api, indexed(api), local, MEMBERS, predecessor.NETWORK, VIP, blockers)
+    assert not blockers and summary["kube_proxy"] == 6 and summary["calico_blocks"] == 6
+    check.ingress_absence(api, {})
+    add(api, "IngressClass", "traefik")
+    with pytest.raises(ValueError):
+        check.ingress_absence(api, {})
+    api["Pod"][0]["status"]["conditions"] = []
+    with pytest.raises(ValueError):
+        check.network(api, indexed(api), local, MEMBERS, predecessor.NETWORK, VIP, [])
+
+
+def test_only_allowlisted_failure_stages_cross_action_boundary(api, evidence):
+    member = next(m for m in MEMBERS if m["host"] == SERVERS[0])
+    for fields, expected in (
+        ({"host_error": "image-cache", "api_error": "IPAMHandle"}, ["host-image-cache", "server-api-ipamhandle"]),
+        ({"host_error": predecessor.TOKEN, "api_error": [predecessor.WORKLOAD]}, ["host-prerequisites", "server-api"]),
+        ({"host": GOOD, "api": api, "api_error": "Node"}, ["server-api-node"]),
+    ):
+        row = ACTION.assess(dict(fields, local=evidence[1][SERVERS[0]]), member, MEMBERS, predecessor.NETWORK, {}, None)
+        assert row["observed"] is False and row["blocked"] is True
+        assert row["summary"]["unknown"] == expected
+        predecessor.assert_sanitized(row)
+    api["Namespace"][0]["metadata"]["namespace"] = "invalid"
+    with pytest.raises(ValueError):
+        indexed(api)
+
+
+def test_six_consistent_owner_permutations_remain_distinguishable(api):
+    for i in range(7):
+        add(api, "NetworkPolicy", "bastion-token-issuer" if not i else f"other-{i}", {}, "bastion-system")
+    reference = {"nodes": NODES, "pool": "10.42.0.0/16", "candidates": TUNNELS[:3], "policies": {
+        "bastion-system/" + o["metadata"]["name"]: policies.ACTION.policy.spec_digest({}) for o in api["NetworkPolicy"]}}
+    seen = set()
+    for owners in permutations(SERVERS):
+        allocations(api, [*owners, *HOSTS[3:]])
+        previous = policies.ACTION.policy.observe(SimpleNamespace(listing=lambda path, kind: api[kind], Rejected=ValueError),
+                                                  reference)
+        assert previous["issuer_sources"] == ["tunnel"] * 3
+        blockers = []
+        current = check.ownership(api, indexed(api), MEMBERS, reference, blockers)
+        assert not blockers and current["issuer_tunnel_owners"] == [sorted(HOSTS).index(n) + 1 for n in owners]
+        assert current["allocated_tunnels"] == 6 and current["allocated_pods"] == 1
+        assert not any(v in json.dumps(current) for v in (*TUNNELS, *HOSTS, *NODES.values(), "cni-handle"))
+        seen.add(current["tunnel_ownership_sha256"])
+    assert len(seen) == 6
+    for fault in ("annotation", "affinity", "affinity-type", "slot", "handle", "handle-key", "orphan", "free", "duplicate-pod"):
+        bad = deepcopy(api)
+        if fault == "annotation":
+            bad["Node"][0]["metadata"]["annotations"][policies.TUNNEL] = TUNNELS[2]
+        elif fault == "affinity":
+            bad["BlockAffinity"][0]["spec"]["state"] = "pending"
+        elif fault == "affinity-type":
+            bad["BlockAffinity"][0]["spec"]["type"] = "virtual"
+        elif fault == "slot":
+            bad["IPAMBlock"][-1]["spec"]["allocations"][2] = True
+        elif fault == "handle":
+            bad["IPAMHandle"][0]["spec"]["block"] = {"10.42.0.0/26": True}
+        elif fault == "handle-key":
+            bad["IPAMHandle"][0]["spec"]["block"] = {"10-42-0-0-26": 1}
+        elif fault == "orphan":
+            bad["Pod"].pop()
+        elif fault == "duplicate-pod":
+            duplicate = deepcopy(bad["Pod"][-1])
+            duplicate["metadata"].update(name="second", uid="second")
+            bad["Pod"].append(duplicate)
+            bad["IPAMBlock"][-1]["spec"]["allocations"][2] = None
+            bad["IPAMBlock"][-1]["spec"]["unallocated"].append(2)
+            bad["IPAMHandle"].pop()
+        else:
+            bad["IPAMBlock"][-1]["spec"]["unallocated"].pop()
+        with pytest.raises(ValueError):
+            check.ownership(bad, indexed(bad), MEMBERS, reference, [])
+
+
+def test_dependency_review_and_unknowns(api):
+    def assess(data):
+        objects, blockers = indexed(data), []
+        results = [check.admission(data, objects, blockers), check.workloads(data, objects, blockers),
+                   check.scheduling(objects, MEMBERS, blockers)]
+        predecessor.assert_sanitized(results)
+        return results, blockers
+
+    assert assess(api)[1] == []
+    hook = deepcopy(api["ValidatingWebhookConfiguration"][0]["webhooks"][0])
+    hook.update(name="sensitive", rules=[POD_RULE], objectSelector={"matchLabels": {"x": "y"}})
+    add(api, "MutatingWebhookConfiguration", "private", webhooks=[hook])
+    results, blockers = assess(api)
+    assert results[0]["kyverno_fail_closed_candidates"] == 1 and blockers == ["bootstrap-admission-review"]
+    hook["namespaceSelector"] = {"matchExpressions": [{"key": "kubernetes.io/metadata.name", "operator": "NotIn",
+                                                       "values": [*check.BOOTSTRAP_NAMESPACES, check.CHART_NAMESPACE]}]}
+    assert assess(api)[1] == []
+    add(api, "ValidatingAdmissionPolicy", "policy", {"matchConstraints": {"resourceRules": [POD_RULE]}})
+    binding = add(api, "ValidatingAdmissionPolicyBinding", "binding", {"policyName": "policy", "validationActions": ["Deny"]})
+    assert assess(api)[1] == ["bootstrap-admission-review"]
+    binding["spec"]["matchResources"] = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "apps-job"}}}
+    assert assess(api)[1] == []
+    add(api, "PersistentVolumeClaim", "claim", {}, "other")
+    add(api, "Namespace", "platform-network-smoke")
+    pdb = add(api, "PodDisruptionBudget", "budget", {}, "kyverno", status={"observedGeneration": 1, "disruptionsAllowed": 0})
+    pdb["metadata"]["generation"] = 1
+    api["EndpointSlice"][0]["endpoints"][0]["conditions"]["ready"] = False
+    for node in api["Node"][1:]:
+        node["spec"]["taints"] = [{"key": "foreign", "effect": "NoSchedule"}]
+    assert set(assess(api)[1]) == {"kyverno-endpoints", "workload-disruption", "storage-or-stateful-workloads",
+                                  "retained-smoke-namespace", "bootstrap-placement"}
+    for field in ("observedGeneration", "disruptionsAllowed"):
+        broken = deepcopy(api)
+        broken["PodDisruptionBudget"][0]["status"][field] = False
+        with pytest.raises(ValueError):
+            assess(broken)
+
+
+def test_bootstrap_jobs_and_operator_have_separate_placement_constraints(api):
+    def placement():
+        blockers = []
+        counts = check.scheduling(indexed(api), MEMBERS, blockers)
+        return counts["operator_hostname_domains"], counts["control_plane_candidates"], blockers
+
+    for node in api["Node"][:3]:
+        node["spec"]["taints"] = [{"key": "reserved", "effect": "NoSchedule", "value": "helm"}]
+    assert placement() == (3, 0, ["bootstrap-placement"])
+    job, other = (j["spec"]["template"]["spec"] for j in api["Job"])
+    job["tolerations"].append({"operator": "Exists", "effect": "NoSchedule"})
+    other["tolerations"].append({"key": "reserved", "value": "helm", "effect": "NoExecute"})
+    assert placement() == (3, 0, ["bootstrap-placement"])
+    other["tolerations"][-1]["effect"] = "NoSchedule"
+    assert placement() == (3, 3, [])
+    job["nodeSelector"][check.CONTROL] = "different"
+    assert placement() == (3, 0, ["bootstrap-placement"])
+
+
+def test_namespaced_cilium_admission_and_kyverno_rule_coverage(api):
+    config = api["ValidatingWebhookConfiguration"][0]
+    hook, = config["webhooks"]
+    rule, = hook["rules"]
+    for change in ({"apiGroups": ["unrelated"]}, {"apiVersions": ["v2"]}, {"resources": ["policies"]},
+                   {"operations": ["UPDATE"]}, {"scope": "Cluster"}):
+        hook["rules"] = [dict(rule, **change)]
+        blockers = []
+        check.admission(api, indexed(api), blockers)
+        assert blockers == ["kyverno-validation-webhook"]
+    hook["rules"] = [rule]
+    targets = [dict(POD_RULE, apiGroups=["cilium.io"], apiVersions=["v2"], resources=["ciliumendpoints"],
+                    scope="Namespaced")]
+    add(api, "MutatingWebhookConfiguration", "private", webhooks=[dict(hook, rules=targets)])
+    blockers = []
+    counts = check.admission(api, indexed(api), blockers)
+    assert counts["fail_closed_candidates"] == 1 and blockers == ["bootstrap-admission-review"]
+
+
+def test_admission_covers_rendered_namespace_rbac_and_operator_updates(api):
+    base, = api["ValidatingWebhookConfiguration"][0]["webhooks"]
+    hook = dict(base, namespaceSelector={"matchLabels": {"kubernetes.io/metadata.name": "cilium-secrets"}})
+    config = add(api, "MutatingWebhookConfiguration", "example", webhooks=[hook])
+    for group, resource, action in (("rbac.authorization.k8s.io", "roles", "CREATE"),
+                                    ("coordination.k8s.io", "leases", "UPDATE"), ("", "nodes/status", "UPDATE")):
+        hook["rules"] = [dict(POD_RULE, apiGroups=[group], resources=[resource], operations=[action])]
+        blockers = []
+        check.admission(api, indexed(api), blockers)
+        assert blockers == ["bootstrap-admission-review"]
+        hook["namespaceSelector"] = {}
+    api["MutatingWebhookConfiguration"].remove(config)
+    add(api, "Namespace", "cilium-secrets")
+    blockers = []
+    check.admission(api, indexed(api), blockers)
+    assert blockers == ["retained-cilium-namespace"]
+
+
+def test_kyverno_endpoints_require_deployment_and_service_port_identity(api):
+    service = api["Service"][-1]["spec"]
+    service["ports"][0]["targetPort"] = 9443
+    assert check.admission(api, indexed(api), [])["kyverno_ready_endpoints"] == 1
+    for change in (
+        lambda a: a["EndpointSlice"][0]["metadata"]["ownerReferences"][0].update(uid="foreign"),
+        lambda a: a["EndpointSlice"][0]["ports"][0].update(port=8443),
+        lambda a: a["EndpointSlice"][0]["ports"][0].update(protocol="UDP"),
+        lambda a: a["Service"][-1]["spec"]["ports"][0].update(targetPort="unknown"),
+        lambda a: a["Service"][-1]["spec"]["selector"].update(app="unrelated"),
+        lambda a: a["ReplicaSet"][-1]["metadata"]["ownerReferences"][0].update(uid="foreign"),
+        lambda a: a["Pod"][-1]["metadata"]["ownerReferences"][0].update(uid="foreign"),
+    ):
+        bad = deepcopy(api)
+        change(bad)
+        with pytest.raises(ValueError):
+            check.admission(bad, indexed(bad), [])
+
+
+def test_qualification_requires_all_rows_and_matching_server_views(api):
+    digest = check.server_view(indexed(api), "absent")
+    api["Deployment"][-1]["status"]["readyReplicas"] = 0
+    assert digest != check.server_view(indexed(api), "absent")
+    api["Deployment"][-1]["status"]["readyReplicas"] = 1
+    rows = {h: {"member": h, "observed": True, "blocked": False, "view": digest} for h in HOSTS}
+    assert check.report(MEMBERS, rows)["status"] == "observed"
+    api["IPAMBlock"][0]["spec"]["allocations"][1] = None
+    changed = check.server_view(indexed(api), "absent")
+    assert digest != changed
+    for row in ({"view": changed}, {"observed": 1}, {"member": HOSTS[-1]}, {"blocked": 0}, {"blocked": True}):
+        assessment = check.report(MEMBERS, rows | {"server3": rows["server3"] | row})
+        assert assessment["status"] == "blocked" and assessment["migration_authorized"] is False
+        assert assessment["observations_complete"] is (row == {"blocked": True})
+    del rows[HOSTS[-1]]
+    assert check.report(MEMBERS, rows)["observations_complete"] is False
+
+
+def test_refuse_before_connectivity(repo_root, isolated_test_dir, command_runner):
+    for i, fault in enumerate(("not-ci", "extra", "missing-agent", "five-servers", "transport-override")):
+        inventory = cohort()
+        if fault == "missing-agent":
+            inventory["rke2_agents"]["hosts"].pop()
+            del inventory["_meta"]["hostvars"][HOSTS[-1]]
+        if fault == "five-servers":
+            inventory.update(rke2_servers={"hosts": HOSTS[:5]}, rke2_agents={"hosts": HOSTS[5:]})
+        transport = ci_transport(command_runner.environment["HOME"], inventory["_meta"]["hostvars"])
+        if fault == "transport-override":
+            transport["rke2_cni"] = "cilium"
+        root = isolated_test_dir / str(i)
+        root.mkdir()
+        result, calls = run_launcher(repo_root, root, command_runner, ROUTE, fake=STUB, values=transport,
+                                     args=("--node", "server1") if fault == "extra" else (),
+                                     environment=CI | {"GITLAB_CI": "false" if fault == "not-ci" else "true",
+                                                       "INVENTORY": json.dumps(inventory), "TRANSPORT": json.dumps(transport)})
+        result.assert_failure()
+        assert [c[0] for c in calls] == (["ansible-inventory"] if fault in ("missing-agent", "five-servers") else [])
+
+
+def test_generated_reader_uses_only_complete_local_gets(api, target, guest, monkeypatch):
+    source = ACTION.probe_source()
+    assert len(source.encode()) < 128 * 1024
+    target.write("/etc/rancher/rke2/rke2.yaml", predecessor.TOKEN, 0o600)
+    before = snapshot(target.root)
+    reads = []
+    allowed = {
+        "": "Namespace Node Pod Service ServiceAccount PersistentVolume PersistentVolumeClaim",
+        "rbac.authorization.k8s.io": "Role RoleBinding ClusterRole ClusterRoleBinding",
+        "networking.k8s.io": "IngressClass ServiceCIDR NetworkPolicy",
+        "discovery.k8s.io": "EndpointSlice", "storage.k8s.io": "VolumeAttachment",
+        "apps": "Deployment DaemonSet StatefulSet ReplicaSet", "batch": "Job CronJob", "policy": "PodDisruptionBudget",
+        "helm.cattle.io": "HelmChart HelmChartConfig", "k3s.cattle.io": "Addon",
+        "operator.tigera.io": "Installation TigeraStatus",
+        "crd.projectcalico.org": "IPPool IPAMConfig IPAMBlock BlockAffinity IPAMHandle",
+        "admissionregistration.k8s.io": ("ValidatingWebhookConfiguration MutatingWebhookConfiguration "
+                                        "ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding"),
+    }
+    paths = {}
+    for group, kinds in allowed.items():
+        for kind in kinds.split():
+            plural = "ingressclasses" if kind == "IngressClass" else check.preflight.plural(kind)
+            paths[(f"/apis/{group}" if group else "/api") + "/v1/" + plural + "?limit=500"] = kind
+    assert set(paths.values()) == ACTION.reader.PATHS.keys()
+    settings = {"server": "https://127.0.0.1:6443", "certificate-authority-data": "test"}
+
+    def call(argv, **kwargs):
+        if tuple(argv) in guest.responses:
+            return target.io.call(argv, **kwargs)
+        if argv[:1] == ["systemctl"] or argv == ["/usr/bin/rke2", "--version"]:
+            return target.call(argv, **kwargs)
+        if argv == KUBECTL + ["config", "view", "--minify", "-o=json"]:
+            return json.dumps({"clusters": [{"cluster": settings}]})
+        assert argv[:-1] == KUBECTL + ["--certificate-authority=/var/lib/rancher/rke2/server/tls/server-ca.crt",
+                                       "--insecure-skip-tls-verify=false", "get"]
+        assert argv[-1].startswith("--raw=")
+        path = argv[-1].removeprefix("--raw=")
+        if path == "/readyz":
+            return "ok"
+        kind = paths[path]
+        reads.append(kind)
+        version = path.rsplit("/", 1)[0].split("/", 2)[2]
+        document = policies.typed(kind, api[kind], version)
+        if kind == "ValidatingAdmissionPolicyBinding":
+            document.update(fault)
+        return json.dumps(document)
+
+    def relocate(code, namespace):
+        exec(code, namespace)
+        name = namespace["__name__"]
+        if name == "ingress_none_target":
+            namespace.update(os=target.native_os, call=call, open=target.io.open)
+        elif name == "cilium_qualify_host":
+            namespace.update(os=guest.host.os, open=guest.host.open)
+        elif name in ("cilium_preflight", "cilium_profile"):
+            namespace.update(os=target.native_os)
+        elif name == "ingress":
+            namespace["inspect_local"] = lambda host: {"fresh": False, "configs": [target.location(target.io.CONFIG).read_text()]}
+
+    for role, fault in (("agent", {}), ("server", {}), ("server", {"metadata": {"continue": "private"}}),
+                        ("server", {"metadata": {"remainingItemCount": 1}}), ("server", {"items": [{}] * 501}),
+                        ("server", {"kind": "List"}), ("server", {"apiVersion": "foreign"}), ("server", {"insecure": True}),
+                        ("server", {"cache": True})):
+        reads.clear()
+        settings["insecure-skip-tls-verify"] = fault.get("insecure", False)
+        if fault.get("cache"):
+            guest.responses[CRI] = OSError(predecessor.TOKEN)
+        request = {"role": role, "host": "server1", "address": NODES["server1"], "peers": list(NODES.values())[1:], "images": IMAGES}
+        monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(request)))
+        with redirect_stdout(StringIO()) as output:
+            exec(source, {"exec": relocate})
+        result = json.loads(output.getvalue())
+        if fault.get("cache"):
+            assert "host" not in result and result["host_error"] == "image-cache"
+        else:
+            assert result["host"] == GOOD
+        assert ("local" in result) == (not fault.get("insecure"))
+        assert reads == (list(ACTION.reader.PATHS) if role == "server" and not fault.get("insecure") else [])
+        assert ("api" in result) == (role == "server" and (not fault or "cache" in fault))
+        if "api" in result:
+            assert result["local"]["api_ready"] is True
+            assert indexed(result["api"]) == indexed(api)
+        elif reads:
+            assert result["api_error"] == "ValidatingAdmissionPolicyBinding"
+        assert predecessor.TOKEN not in output.getvalue()
+    assert snapshot(target.root) == before
+
+
+@pytest.mark.parametrize("case", ["observed", "late-disagreement", "blocked", "incomplete", "policy-input-drift"])
+def test_shipped_qualification(shipped, api, case):
+    run, (variables, observations) = shipped
+    for name in HOSTS[4:]:
+        variables[name] = dict(variables["agent1"], ansible_host=NODES[name])
+        obs = observations[name] = deepcopy(observations["agent1"])
+        obs["config"] = obs["config"].replace("agent1", name).replace(NODES["agent1"], NODES[name])
+    for row in variables.values():
+        row.update(rke2_rpm_el_major="10", rke2_kube_vip_enabled=True, rke2_kube_vip_api_vip=VIP, rke2_tls_sans=[VIP])
+
+    def setup(root, inventory, hostvars):
+        if case == "observed":
+            inventory["all"]["vars"]["rke2_external_kong"] = dict(
+                EXTERNAL_KONG, release="private-release", namespace="private-namespace")
+        path, specs = policies.setup_case(root, inventory, hostvars,
+                                          "changed-chart-input" if case == "policy-input-drift" else "matches", inputs_only=True)
+        for obj in specs:
+            add(api, "NetworkPolicy", obj["metadata"]["name"], obj["spec"], obj["metadata"]["namespace"])
+        for name, local in observations.items():
+            obs = {"host": GOOD, "local": {k: v for k, v in local.items() if k != "cluster"}}
+            if name in SERVERS:
+                obs["api"] = deepcopy(api)
+                if name == SERVERS[-1] and case == "late-disagreement":
+                    obs["api"]["NetworkPolicy"][-1]["metadata"]["uid"] = "foreign-private-uid"
+            if name == HOSTS[-1] and case == "blocked":
+                obs["host"] = dict(GOOD, agent_cached=False)
+            if name == HOSTS[-1] and case == "incomplete":
+                del obs["host"]
+            request = dict(host=name, address=NODES[name], peers=[NODES[k] for k in sorted(NODES) if k != name],
+                           images=check.images(), role="server" if name in SERVERS else "agent")
+            (root / f"{name}.json").write_text(json.dumps([request, obs]))
+        (root / "qualify.py").write_text(ACTION.probe_source())
+        (root / "plugins/action/platform_rke2_cilium_qualify.py").write_text(
+            predecessor.ACTION_WRAPPER.replace("SOURCE", repr(ACTION.__file__)).replace("DIGESTS", repr(SYNTHETIC_DIGESTS))
+            .replace("production.validation.CHARTS", "production.check.preflight.CHARTS"))
+        return path
+
+    result, events = run(via_launcher=True, route=ROUTE, inventory_setup=setup)
+    reads = [e["host"] for e in events if e.get("kind") == "qualify"]
+    assert not any(word in result.stdout + result.stderr for word in (
+        *TUNNELS, *NODES.values(), "198.51.100.7", "foreign-private-uid", "cni-handle",
+        "private-release", "private-namespace"))
+    if case == "policy-input-drift":
+        result.assert_failure()
+        assert not reads and "reviewed-policy-inputs" in result.stdout
+        return
+    assert sorted(reads) == sorted(HOSTS), result.diagnostics()
+    assert "issuer_tunnel_owners" in result.stdout and "migration_authorized: false" in result.stdout, result.diagnostics()
+    if case == "observed":
+        result.assert_success()
+        for host in HOSTS:
+            role = "server" if host in SERVERS else "agent"
+            rows = [line.split()[2:] for line in result.stdout.splitlines() if line.split()[:2] == [host, role]]
+            assert rows == [[phase, "PASS", "0", "0", "0", "PASS"] for phase in ("inventory", "connectivity", ROUTE[5:])]
+    else:
+        result.assert_failure()
+        assert "Overall: FAIL" in result.stdout
+        assert {"late-disagreement": "server-evidence-disagreement", "blocked": "agent-image-cache-review",
+                "incomplete": "incomplete-cohort-evidence"}[case] in result.stdout

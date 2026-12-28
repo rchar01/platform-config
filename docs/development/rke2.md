@@ -69,6 +69,11 @@ optional workflows outside ordinary convergence. Exclude concurrent changes.
   selector, file and local strict-TLS evidence across three servers and three
   agents without up-front ping. Report partial evidence before final gates.
   Unknown SSH state says nothing about power. Never authorize migration.
+- [Qualification](../rke2-cilium-migration.md#passive-qualification) requires
+  the six-node Calico inventory, strict local API reads, agreement on all three
+  servers and zero changes. Inspect servers directly: delegated task labels can
+  disclose SSH addresses. Preserve the canonical image pins, issuer source
+  order and exact allocation owners. Keep active tests and recovery separate.
 - [MTU canary](../rke2-calico-mtu-canary.md): only one selected server does
   target I/O. Preserve complete cohort, identical paths, clean source/private/
   image/project/pipeline identity, 1800-second plans and original UUID.

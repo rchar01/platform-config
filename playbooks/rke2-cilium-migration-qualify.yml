@@ -1,0 +1,84 @@
+---
+- name: Inspect Cilium prerequisites on the installed Calico cluster
+  hosts: rke2_cluster
+  become: true
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  tasks:
+    - name: Require the GitLab check-mode qualification route
+      ansible.builtin.assert:
+        that:
+          - ansible_check_mode
+          - lookup('ansible.builtin.env', 'CI') == 'true'
+          - lookup('ansible.builtin.env', 'GITLAB_CI') == 'true'
+        fail_msg: Select rke2-cilium-migration-qualify through the GitLab component.
+
+    - name: Resolve RKE2 defaults without overwriting inventory
+      ansible.builtin.include_vars:
+        file: ../roles/rke2/defaults/main.yml
+        name: rke2_cilium_defaults
+
+    - name: Check both network profiles and reviewed policy inputs before inspection
+      platform_rke2_cilium_qualify:
+        phase: scope
+      register: rke2_qualification_scope
+      no_log: true
+
+    - name: Require the complete pinned predecessor and supported successor
+      ansible.builtin.assert:
+        that: rke2_qualification_scope.observed is sameas true
+        fail_msg: "Qualification refused: {{ rke2_qualification_scope.reason | default('unknown-scope') }}"
+
+    - name: Validate the inventory ingress declarations without delegation
+      ansible.builtin.include_tasks:
+        file: ../roles/rke2/tasks/ingress_validate.yml
+        apply:
+          # The ownership validation loops over private namespace and release names.
+          no_log: true
+      when: inventory_hostname == groups.rke2_servers[0]
+
+    - name: Inspect the native selector directly on each server
+      platform_rke2_cni:
+        desired: calico
+      when: inventory_hostname in groups.rke2_servers
+      register: rke2_qualification_cni
+      no_log: true
+
+    - name: Require installed Calico on all three servers
+      ansible.builtin.assert:
+        that:
+          - rke2_qualification_cni.allowed is sameas true
+          - rke2_qualification_cni.fresh is sameas false
+      when: inventory_hostname in groups.rke2_servers
+
+    - name: Read local prerequisites and server API evidence without mutation
+      platform_rke2_cilium_qualify:
+        phase: observe
+      register: rke2_qualification
+      timeout: 240
+      no_log: true
+
+    - name: Report bounded node observations and bootstrap dependency counts
+      ansible.builtin.debug:
+        msg: "{{ rke2_qualification.summary }}"
+
+    - name: Compare all six observations and the three server views
+      platform_rke2_cilium_qualify:
+        phase: report
+      register: rke2_qualification_result
+      no_log: true
+
+    - name: Report the passive assessment and untested requirements
+      ansible.builtin.debug:
+        msg: "{{ rke2_qualification_result.summary }}"
+      when: inventory_hostname == groups.rke2_servers[0]
+
+    - name: Require all six passive observations and no qualification blockers
+      ansible.builtin.assert:
+        that:
+          - rke2_qualification.observed is sameas true
+          - rke2_qualification_result.summary.observations_complete is sameas true
+          - rke2_qualification_result.summary.status == 'observed'
+          - rke2_qualification_result.summary.migration_authorized is sameas false
+        fail_msg: Review qualification blockers or unknown evidence. No migration is authorized.

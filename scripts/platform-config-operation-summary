@@ -17,7 +17,8 @@ from typing import Any
 CILIUM_PREFLIGHT = "rke2-cilium-migration-preflight"
 CALICO_POLICY_CHECK = "rke2-calico-policy-check"
 CILIUM_STATUS = "rke2-cilium-migration-status"
-CNI_READ_CHECKS = {CILIUM_PREFLIGHT, CALICO_POLICY_CHECK, CILIUM_STATUS}
+CILIUM_QUALIFY = "rke2-cilium-migration-qualify"
+CNI_READ_CHECKS = {CILIUM_PREFLIGHT, CALICO_POLICY_CHECK, CILIUM_STATUS, CILIUM_QUALIFY}
 NETWORK_SMOKE = "rke2-network-smoke"
 NETWORK_SMOKE_TASK = "Run the traffic checks and verify owned namespace removal"
 WORKER_TOOLS = {"rke2-worker-diagnostic-tools-plan", "rke2-worker-diagnostic-tools-apply"}
@@ -25,6 +26,7 @@ OPERATIONS = {
     CILIUM_PREFLIGHT: ("inventory", "connectivity", "cilium-migration-preflight"),
     CALICO_POLICY_CHECK: ("inventory", "connectivity", "calico-policy-check"),
     CILIUM_STATUS: ("inventory", "cilium-migration-status"),
+    CILIUM_QUALIFY: ("inventory", "connectivity", "cilium-migration-qualify"),
     NETWORK_SMOKE: ("inventory", "connectivity", "network-smoke"),
     "rke2-worker-diagnostic-tools-plan": ("inventory", "connectivity", "worker-tools-check"),
     "rke2-worker-diagnostic-tools-apply": (
@@ -1159,7 +1161,7 @@ def command_hosts(args: argparse.Namespace) -> None:
             validate_target_keys(values, hostvars, selected)
             if operation in STRICT_SSH_OPERATIONS and (
                 (operation in CNI_READ_CHECKS and len(servers) not in (3, 5, 7, 9))
-                or (operation == CILIUM_STATUS and (len(servers), len(agents)) != (3, 3))
+                or (operation in {CILIUM_STATUS, CILIUM_QUALIFY} and (len(servers), len(agents)) != (3, 3))
                 or set(values["platform_ci_ssh_private_key_files"]) != selected
                 or any(host in {"all", "ungrouped"} or re.fullmatch(r"[0-9.]+", host)
                        or hostvars[host].get("ansible_connection", "ssh") not in ("ssh", "ansible.builtin.ssh")
@@ -1394,7 +1396,7 @@ def command_render(args: argparse.Namespace) -> int:
                 raise SummaryError
             if operation in EVIDENCE_GATED_OPERATIONS and host not in hosts:
                 raise SummaryError
-            if operation in {CILIUM_PREFLIGHT, CILIUM_STATUS} and args.status == 0:
+            if operation in {CILIUM_PREFLIGHT, CILIUM_STATUS, CILIUM_QUALIFY} and args.status == 0:
                 # No changed, failed or unreachable task can belong to a successful read.
                 invalid = True
             if operation == NETWORK_SMOKE and args.status == 0 and (
@@ -1553,7 +1555,8 @@ def command_render(args: argparse.Namespace) -> int:
         and (operation not in OPENBAO_OPERATIONS or len(hosts) == (1 if operation in OPENBAO_PKI_OPERATIONS | OPENBAO_PROBE_CA_OPERATIONS else 3))
         and (operation != "storage-apply" or len(hosts) == 1)
         and (operation != NETWORK_SMOKE or len(hosts) == 1)
-        and (operation != CILIUM_STATUS or all(list(hosts.values()).count(role) == 3 for role in ("server", "agent")))
+        and (operation not in {CILIUM_STATUS, CILIUM_QUALIFY}
+             or all(list(hosts.values()).count(role) == 3 for role in ("server", "agent")))
         and (operation not in OPENBAO_STORAGE_OPERATIONS or len(hosts) == 1)
         and (operation not in KUBE_BENCH_OPERATIONS or "server" in hosts.values())
         and (not any(phase.startswith("rke2-deployment-runners-") for phase in phases)
@@ -1592,6 +1595,8 @@ def command_render(args: argparse.Namespace) -> int:
         print(f"Canary node: {canary_node}")
     if operation == CILIUM_PREFLIGHT and complete and "cilium-migration-preflight" in phases:
         print("Predecessor status: observed; migration_authorized: false")
+    if operation == CILIUM_QUALIFY:
+        print("Passive observations only; traffic and recovery untested; migration_authorized: false")
     if operation == CILIUM_STATUS:
         print("Status PASS means six complete observations. Unreachable SSH leaves node power state unknown.")
         print("Selectors and filenames do not verify the pinned HelmChartConfig or live Cilium; "

@@ -16,7 +16,7 @@ usage() {
     'CI-only stopped OpenBao HAProxy local preparation: openbao-haproxy-local-prepare-plan, openbao-haproxy-local-prepare' \
     'CI-only RKE2 ingress chart preparation: rke2-ingress-none-prepare-plan, rke2-ingress-none-prepare-apply' \
     'CI-only RKE2 ingress removal: rke2-ingress-none-plan, rke2-ingress-none-apply, rke2-ingress-none-status, rke2-ingress-none-recover' \
-    'CI-only read-only CNI checks: rke2-cilium-migration-preflight, rke2-calico-policy-check, rke2-cilium-migration-status' \
+    'CI-only read-only CNI checks: rke2-cilium-migration-preflight, rke2-calico-policy-check, rke2-cilium-migration-status, rke2-cilium-migration-qualify' \
     'Manual GitLab workload traffic and policy check: rke2-network-smoke' \
     'CI-only RKE2 worker diagnostic tools: rke2-worker-diagnostic-tools-plan, rke2-worker-diagnostic-tools-apply' \
     'CI-only RKE2 Calico MTU canary (--node and --plan required): rke2-calico-mtu-canary-plan, rke2-calico-mtu-canary-apply, rke2-calico-mtu-canary-rollback-plan, rke2-calico-mtu-canary-rollback' \
@@ -114,7 +114,7 @@ case "$operation" in
   rke2-kube-bench-prepare-plan | rke2-kube-bench-prepare | rke2-kube-bench-assess) ;;
   rke2-ingress-none-prepare-plan | rke2-ingress-none-prepare-apply) ;;
   rke2-ingress-none-plan | rke2-ingress-none-apply | rke2-ingress-none-status | rke2-ingress-none-recover) ;;
-  rke2-cilium-migration-preflight | rke2-calico-policy-check | rke2-cilium-migration-status | rke2-network-smoke) ;;
+  rke2-cilium-migration-preflight | rke2-calico-policy-check | rke2-cilium-migration-status | rke2-cilium-migration-qualify | rke2-network-smoke) ;;
   rke2-calico-mtu-canary-plan | rke2-calico-mtu-canary-apply | rke2-calico-mtu-canary-rollback-plan | rke2-calico-mtu-canary-rollback) ;;
   rke2-deployment-runners-plan | rke2-deployment-runners-apply | rke2-deployment-runners-smoke) ;;
   openbao-haproxy-failover-plan | openbao-haproxy-failover | openbao-haproxy-failover-recover) ;;
@@ -310,7 +310,7 @@ case "$operation" in
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true && ${CI_JOB_MANUAL:-} == true ]] ||
       fail "Network smoke requires a manual GitLab job"
     ;;
-  rke2-cilium-migration-preflight | rke2-calico-policy-check | rke2-cilium-migration-status)
+  rke2-cilium-migration-preflight | rke2-calico-policy-check | rke2-cilium-migration-status | rke2-cilium-migration-qualify)
     [[ ${CI:-} == true && ${GITLAB_CI:-} == true ]] || fail "$operation requires the GitLab CI lane"
     cni_read_check=true
     ;;
@@ -501,10 +501,13 @@ run_command() {
       # Only the play's validated rows may be displayed, never SSH diagnostics.
       export ANSIBLE_VERBOSITY=0 ANSIBLE_DISPLAY_ARGS_TO_STDOUT=False
       exec 2>/dev/null
-    elif [[ $operation == rke2-calico-policy-check ]]; then
+    elif [[ $operation == rke2-calico-policy-check || $operation == rke2-cilium-migration-qualify ]]; then
       # Inventory/SSH diagnostics can contain private values. The callback
       # records connectivity failures; the playbook prints the validated report.
       exec 2>/dev/null
+      if [[ $operation == rke2-cilium-migration-qualify ]]; then
+        export ANSIBLE_VERBOSITY=0 ANSIBLE_DISPLAY_ARGS_TO_STDOUT=False
+      fi
       if [[ $1 == ansible ]]; then
         stdout_file=/dev/null
       fi
@@ -695,7 +698,7 @@ case "$operation" in
     run_playbook network-smoke playbooks/rke2-network-smoke.yml 'rke2_servers[0]'
     require_phase_evidence network-smoke
     ;;
-  rke2-cilium-migration-preflight | rke2-calico-policy-check)
+  rke2-cilium-migration-preflight | rke2-calico-policy-check | rke2-cilium-migration-qualify)
     require_phase_evidence inventory
     ping_group connectivity rke2_cluster
     require_phase_evidence connectivity

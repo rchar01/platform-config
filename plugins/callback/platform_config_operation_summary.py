@@ -25,6 +25,7 @@ CNI_ASSERTIONS = {
     "cilium-migration-preflight": "Require complete unblocked observations without authorizing migration",
     "calico-policy-check": "Require matching policies and complete issuer address evidence",
     "cilium-migration-status": "Require complete node status observations without accepting migration",
+    "cilium-migration-qualify": "Require all six passive observations and no qualification blockers",
 }
 WORKER_TOOLS_PHASES = {"worker-tools-check", "worker-tools-apply", "worker-tools-idempotence", "worker-tools-post-check"}
 FAILOVER_RESULTS = {
