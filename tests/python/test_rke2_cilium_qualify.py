@@ -19,7 +19,7 @@ from test_rke2_cilium_preflight import (  # noqa: F401 -- shipped launcher fixtu
 )
 from test_rke2_cilium_preflight_operation import CI, STUB, ci_transport
 from test_rke2_cilium_preflight_target import KUBECTL, snapshot, target  # noqa: F401
-from test_rke2_cilium_qualify_host import CRI, GOOD, IMAGES, guest  # noqa: F401
+from test_rke2_cilium_qualify_host import CRI, GOOD, IMAGES, IP, guest  # noqa: F401
 from test_rke2_deployment_runner_operations import run_launcher
 from test_rke2_ingress import EXTERNAL_KONG
 
@@ -160,6 +160,14 @@ def test_only_allowlisted_failure_stages_cross_action_boundary(api, evidence):
         assert row["observed"] is False and row["blocked"] is True
         assert row["summary"]["unknown"] == expected
         predecessor.assert_sanitized(row)
+    for peer in (1, 5, True, 0, 6, predecessor.TOKEN, [predecessor.WORKLOAD]):
+        data = {"host_error": "peer-result", "route_peer": peer, "local": evidence[1][SERVERS[0]], "api": api}
+        row = ACTION.assess(data, member, MEMBERS, predecessor.NETWORK, {"rke2_kube_vip_api_vip": VIP}, None)
+        assert row["observed"] is False and row["blocked"] is True
+        assert row["summary"]["unknown"] == ["host-routes"]
+        assert row["summary"]["route_failure"] == "peer-result"
+        assert row["summary"].get("route_peer") == (peer if type(peer) is int and peer in (1, 5) else None)
+        predecessor.assert_sanitized(row)
     api["Namespace"][0]["metadata"]["namespace"] = "invalid"
     with pytest.raises(ValueError):
         indexed(api)
@@ -248,6 +256,76 @@ def test_dependency_review_and_unknowns(api):
         broken["PodDisruptionBudget"][0]["status"][field] = False
         with pytest.raises(ValueError):
             assess(broken)
+
+
+def test_pdb_review_only_reports_bounded_hints_for_blocked_budgets(api):
+    labels = {"app": predecessor.WORKLOAD}
+    api["Deployment"][-1]["spec"]["template"]["metadata"] = {"labels": labels}
+    status = {"observedGeneration": 1, "disruptionsAllowed": 0, "currentHealthy": 1, "desiredHealthy": 1,
+              "expectedPods": 1, "conditions": [{"type": "DisruptionAllowed", "status": "False",
+                                                "reason": "InsufficientPods", "message": predecessor.TOKEN}]}
+
+    def budget(ns, name, **updates):
+        obj = add(api, "PodDisruptionBudget", name, {"selector": {"matchLabels": labels}}, ns,
+                  status=dict(status, **updates))
+        obj["metadata"]["generation"] = 1
+        return obj
+
+    budget("kyverno", "available", disruptionsAllowed=1)
+    blocked = budget("kyverno", predecessor.POLICY)
+    budget("private-namespace", "private-budget", currentHealthy=True, desiredHealthy=-1,
+           expectedPods=predecessor.TOKEN, conditions=[{"type": "DisruptionAllowed", "reason": predecessor.TOKEN}])
+    blockers = []
+    summary = check.workloads(api, indexed(api), blockers)
+    assert blockers == ["workload-disruption"] and summary["pdbs"] == 3 and summary["pdbs_without_headroom"] == 2
+    assert summary["pdb_review"] == [
+        {"name_sha256": check.core.sha("kyverno/" + predecessor.POLICY), "deployment_candidates": ["kyverno-admission"],
+         "current_healthy": 1, "desired_healthy": 1, "expected_pods": 1, "reason": "InsufficientPods"},
+        {"name_sha256": check.core.sha("private-namespace/private-budget"), "deployment_candidates": [],
+         "current_healthy": None, "desired_healthy": None, "expected_pods": None, "reason": "unknown"},
+    ]
+    predecessor.assert_sanitized(summary)
+    blocked["spec"]["selector"] = {"matchLabels": {"app": "different"}}
+    malformed = budget("kyverno", "zz-malformed")
+    malformed["spec"]["selector"] = {"matchExpressions": [predecessor.TOKEN]}
+    for i in range(7):
+        budget("z", str(i))
+    api["PodDisruptionBudget"].reverse()
+    summary = check.workloads(api, indexed(api), [])
+    assert summary["pdbs_without_headroom"] == 10 and len(summary["pdb_review"]) == 8
+    assert summary["pdb_review"][0]["deployment_candidates"] == []
+    assert summary["pdb_review"][1]["deployment_candidates"] is None
+    predecessor.assert_sanitized(summary)
+
+
+def test_admission_failures_preserve_the_unknown_and_hide_object_data(api, evidence):
+    member = next(m for m in MEMBERS if m["host"] == SERVERS[0])
+    for stage, change in (
+        ("bootstrap-namespaces", lambda a: a["Namespace"][0]["metadata"].pop("labels")),
+        ("kyverno-rollout", lambda a: a["Deployment"][-1]["status"].update(readyReplicas=0)),
+        ("kyverno-service", lambda a: a["Service"][-1]["spec"].update(ports=[])),
+        ("endpoint-slice", lambda a: a["EndpointSlice"][0]["metadata"]["ownerReferences"][0].update(uid=predecessor.TOKEN)),
+        ("endpoint-pod", lambda a: a["EndpointSlice"][0]["endpoints"][0]["targetRef"].update(uid=predecessor.TOKEN)),
+        ("endpoint-controller", lambda a: a["ReplicaSet"][-1]["metadata"]["ownerReferences"][0].update(uid=predecessor.TOKEN)),
+        ("endpoint-port", lambda a: a["Service"][-1]["spec"]["ports"][0].update(targetPort=predecessor.TOKEN)),
+        ("webhook-list", lambda a: add(a, "MutatingWebhookConfiguration", predecessor.TOKEN)),
+        ("webhook-list", lambda a: a["ValidatingWebhookConfiguration"][0].update(webhooks=[])),
+        ("webhook-client", lambda a: a["ValidatingWebhookConfiguration"][0]["webhooks"][0].pop("clientConfig")),
+        ("webhook-rules", lambda a: a["ValidatingWebhookConfiguration"][0]["webhooks"][0].pop("rules")),
+        ("webhook-rules", lambda a: a["ValidatingWebhookConfiguration"][0]["webhooks"][0].update(rules=[])),
+        ("webhook-match", lambda a: a["ValidatingWebhookConfiguration"][0]["webhooks"][0].update(namespaceSelector=False)),
+        ("policy-binding", lambda a: add(a, "ValidatingAdmissionPolicyBinding", predecessor.POLICY,
+                                         {"policyName": predecessor.TOKEN, "validationActions": ["Deny"]})),
+    ):
+        bad = deepcopy(api)
+        change(bad)
+        data = {"host": GOOD, "local": evidence[1][SERVERS[0]], "api": bad}
+        row = ACTION.assess(data, member, MEMBERS, predecessor.NETWORK, {"rke2_kube_vip_api_vip": VIP}, {})
+        assert row["observed"] is False and row["blocked"] is True
+        assert "admission" in row["summary"]["unknown"] and "admission" not in row["summary"]
+        assert row["summary"]["admission_failure"] == stage
+        assert "workloads" in row["summary"]
+        predecessor.assert_sanitized(row)
 
 
 def test_bootstrap_jobs_and_operator_have_separate_placement_constraints(api):
@@ -426,11 +504,13 @@ def test_generated_reader_uses_only_complete_local_gets(api, target, guest, monk
     for role, fault in (("agent", {}), ("server", {}), ("server", {"metadata": {"continue": "private"}}),
                         ("server", {"metadata": {"remainingItemCount": 1}}), ("server", {"items": [{}] * 501}),
                         ("server", {"kind": "List"}), ("server", {"apiVersion": "foreign"}), ("server", {"insecure": True}),
-                        ("server", {"cache": True})):
+                        ("server", {"route": True}), ("server", {"cache": True})):
         reads.clear()
         settings["insecure-skip-tls-verify"] = fault.get("insecure", False)
         if fault.get("cache"):
             guest.responses[CRI] = OSError(predecessor.TOKEN)
+        if fault.get("route"):
+            guest.responses[IP + ("route", "get", NODES[HOSTS[-1]])] = OSError(predecessor.TOKEN)
         request = {"role": role, "host": "server1", "address": NODES["server1"], "peers": list(NODES.values())[1:], "images": IMAGES}
         monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(request)))
         with redirect_stdout(StringIO()) as output:
@@ -438,11 +518,14 @@ def test_generated_reader_uses_only_complete_local_gets(api, target, guest, monk
         result = json.loads(output.getvalue())
         if fault.get("cache"):
             assert "host" not in result and result["host_error"] == "image-cache"
+        elif fault.get("route"):
+            assert "host" not in result and result["host_error"] == "peer-command" and result["route_peer"] == 5
+            guest.responses[IP + ("route", "get", NODES[HOSTS[-1]])] = [guest.routes[NODES[HOSTS[-1]]]]
         else:
             assert result["host"] == GOOD
         assert ("local" in result) == (not fault.get("insecure"))
         assert reads == (list(ACTION.reader.PATHS) if role == "server" and not fault.get("insecure") else [])
-        assert ("api" in result) == (role == "server" and (not fault or "cache" in fault))
+        assert ("api" in result) == (role == "server" and (not fault or "cache" in fault or "route" in fault))
         if "api" in result:
             assert result["local"]["api_ready"] is True
             assert indexed(result["api"]) == indexed(api)
@@ -452,7 +535,7 @@ def test_generated_reader_uses_only_complete_local_gets(api, target, guest, monk
     assert snapshot(target.root) == before
 
 
-@pytest.mark.parametrize("case", ["observed", "late-disagreement", "blocked", "incomplete", "policy-input-drift"])
+@pytest.mark.parametrize("case", ["observed", "late-disagreement", "blocked", "incomplete", "diagnostics", "policy-input-drift"])
 def test_shipped_qualification(shipped, api, case):
     run, (variables, observations) = shipped
     for name in HOSTS[4:]:
@@ -470,6 +553,11 @@ def test_shipped_qualification(shipped, api, case):
                                           "changed-chart-input" if case == "policy-input-drift" else "matches", inputs_only=True)
         for obj in specs:
             add(api, "NetworkPolicy", obj["metadata"]["name"], obj["spec"], obj["metadata"]["namespace"])
+        if case == "diagnostics":
+            add(api, "MutatingWebhookConfiguration", predecessor.TOKEN, webhooks=[])
+            pdb = add(api, "PodDisruptionBudget", "private-budget", {"selector": {}}, "kyverno",
+                      status={"observedGeneration": 1, "disruptionsAllowed": 0})
+            pdb["metadata"]["generation"] = 1
         for name, local in observations.items():
             obs = {"host": GOOD, "local": {k: v for k, v in local.items() if k != "cluster"}}
             if name in SERVERS:
@@ -480,6 +568,9 @@ def test_shipped_qualification(shipped, api, case):
                 obs["host"] = dict(GOOD, agent_cached=False)
             if name == HOSTS[-1] and case == "incomplete":
                 del obs["host"]
+            if case == "diagnostics":
+                del obs["host"]
+                obs.update(host_error="peer-json", route_peer=3)
             request = dict(host=name, address=NODES[name], peers=[NODES[k] for k in sorted(NODES) if k != name],
                            images=check.images(), role="server" if name in SERVERS else "agent")
             (root / f"{name}.json").write_text(json.dumps([request, obs]))
@@ -493,7 +584,7 @@ def test_shipped_qualification(shipped, api, case):
     reads = [e["host"] for e in events if e.get("kind") == "qualify"]
     assert not any(word in result.stdout + result.stderr for word in (
         *TUNNELS, *NODES.values(), "198.51.100.7", "foreign-private-uid", "cni-handle",
-        "private-release", "private-namespace"))
+        "private-release", "private-namespace", "private-budget"))
     if case == "policy-input-drift":
         result.assert_failure()
         assert not reads and "reviewed-policy-inputs" in result.stdout
@@ -509,5 +600,9 @@ def test_shipped_qualification(shipped, api, case):
     else:
         result.assert_failure()
         assert "Overall: FAIL" in result.stdout
+        if case == "diagnostics":
+            assert result.stdout.count("route_failure: peer-json") == result.stdout.count("route_peer: 3") == 6
+            assert result.stdout.count("admission_failure: webhook-list") == result.stdout.count("pdb_review:") == 1
+            assert "kyverno-admission" in result.stdout and "workload-disruption" in result.stdout
         assert {"late-disagreement": "server-evidence-disagreement", "blocked": "agent-image-cache-review",
-                "incomplete": "incomplete-cohort-evidence"}[case] in result.stdout
+                "incomplete": "incomplete-cohort-evidence", "diagnostics": "incomplete-cohort-evidence"}[case] in result.stdout

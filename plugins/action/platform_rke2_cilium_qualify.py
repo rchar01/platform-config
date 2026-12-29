@@ -58,6 +58,12 @@ def assess(evidence, member, cohort, network, leader, reference):
         summary["blockers"].extend(blockers)
     except ERRORS:
         stage = evidence.get("host_error")
+        if stage in host.ROUTE_STAGES:
+            summary["route_failure"] = stage
+            peer = evidence.get("route_peer")
+            if stage.startswith("peer-") and type(peer) is int and 1 <= peer <= 5:
+                summary["route_peer"] = peer
+            stage = "routes"
         summary["unknown"].append("host-" + stage if stage in host.STAGES else "host-prerequisites")
     try:
         local = evidence["local"]
@@ -93,8 +99,10 @@ def assess(evidence, member, cohort, network, leader, reference):
                 details = validate(*args, summary["blockers"])
                 if reference is not None:
                     summary[name] = details
-            except ERRORS:
+            except ERRORS as error:
                 summary["unknown"].append(name)
+                if isinstance(error, check.AdmissionError):
+                    summary["admission_failure"] = error.stage
     summary["blockers"] = sorted(set(summary["blockers"]))
     result.update(observed=not summary["unknown"], blocked=bool(summary["blockers"] or summary["unknown"]))
     return result

@@ -167,6 +167,35 @@ def test_ipv4_interface_and_all_five_preferred_routes_required(guest):
     assert guest.assess()[0]["ipv4_interface"] is False
 
 
+def test_route_failures_locate_the_read_or_validation_step(guest, target, monkeypatch):
+    addresses = IP + ("address", "show")
+    peer = IP + ("route", "get", PEERS[-1])
+    for stage, source, key, value in (
+        ("forwarding-read", guest.files, "/proc/sys/net/ipv4/ip_forward", None),
+        ("address-command", guest.responses, addresses, FileNotFoundError(PRIVATE)),
+        ("address-json", guest.responses, addresses, PRIVATE),
+        ("address-records", guest.responses, addresses, [{"ifname": PRIVATE}]),
+        ("interface-state", guest.link, "flags", PRIVATE),
+        ("interface-mtu", guest.link, "mtu", None),
+        ("peer-command", guest.responses, peer, target.io.Rejected("native-timeout")),
+        ("peer-json", guest.responses, peer, '{"dst":"one","dst":"two"}'),
+        ("peer-result", guest.responses, peer, []),
+        ("peer-metrics", guest.routes[PEERS[-1]], "metrics", PRIVATE),
+        ("peer-mtu", guest.routes[PEERS[-1]], "mtu", True),
+    ):
+        with monkeypatch.context() as patch:
+            if value is None:
+                patch.delitem(source, key)
+            else:
+                patch.setitem(source, key, value)
+            with pytest.raises((KeyError, ValueError, OSError, target.io.Rejected)):
+                guest.collect()
+            assert target.io.host_stage == stage and stage in guest.host.ROUTE_STAGES
+            if stage.startswith("peer-"):
+                assert target.io.route_peer == 5
+    assert FIREWALL not in target.calls
+
+
 def test_mtu_includes_interface_and_lower_route_metrics(guest):
     guest.link["mtu"] = 9000
     guest.routes[PEERS[0]]["mtu"] = 1500

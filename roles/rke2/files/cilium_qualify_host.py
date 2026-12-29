@@ -32,7 +32,9 @@ _ENUMS = {
     "nft_filter_policy": ("none", "accept", "drop", "unavailable"),
 }
 _COUNTS = {"peer_routes": 5, "min_mtu_bytes": 65535}
-STAGES = ("kernel", "mounts", "selinux", "routes", "firewall", "ports", "image-cache")
+ROUTE_STAGES = ("forwarding-read", "address-command", "address-json", "address-records", "interface-state",
+                "interface-mtu", "peer-command", "peer-json", "peer-result", "peer-metrics", "peer-mtu")
+STAGES = ("kernel", "mounts", "selinux", "routes", *ROUTE_STAGES, "firewall", "ports", "image-cache")
 
 
 def _require(ok):
@@ -71,8 +73,13 @@ def _unique(pairs):
     return result
 
 
-def _json(io, argv):
-    return json.loads(io.call(argv, timeout=5), object_pairs_hook=_unique)
+def _json(io, argv, *, route=None):
+    if route:
+        io.host_stage = route + "-command"
+    output = io.call(argv, timeout=5)
+    if route:
+        io.host_stage = route + "-json"
+    return json.loads(output, object_pairs_hook=_unique)
 
 
 def _virtual(path):
@@ -140,7 +147,8 @@ def _label(io):
 
 def _network(io, address, peers):
     ip = ["ip", "-j", "-4"]
-    links = _json(io, ip + ["address", "show"])
+    links = _json(io, ip + ["address", "show"], route="address")
+    io.host_stage = "address-records"
     _require(type(links) is list and 0 < len(links) <= 1024)
     matches = [(link, addr) for link in links for addr in link["addr_info"]
                if addr["family"] == "inet" and addr["local"] == address]
@@ -148,27 +156,37 @@ def _network(io, address, peers):
     if len(matches) != 1:
         return missing
     link, addr = matches[0]
+    io.host_stage = "interface-state"
     _require(type(link["flags"]) is list and type(link["ifname"]) is str and link["ifname"])
     if (addr["scope"] != "global" or not {"UP", "LOWER_UP"} <= set(link["flags"])
             or "LOOPBACK" in link["flags"]):
         return missing
-    mtus = [link["mtu"]]
+    io.host_stage = "interface-mtu"
+    mtu = link["mtu"]
+    _require(type(mtu) is int and 0 < mtu <= 65535)
     count = 0
-    for peer in peers:
+    for index, peer in enumerate(peers, 1):
         # Local route lookup only; let the kernel choose the preferred source.
-        route, = _json(io, ip + ["route", "get", peer])
+        io.route_peer = index
+        routes = _json(io, ip + ["route", "get", peer], route="peer")
+        io.host_stage = "peer-result"
+        route, = routes
         if (route.get("type", "unicast") != "unicast" or route.get("dst") != peer
                 or route.get("prefsrc") != address or route.get("dev") != link["ifname"]
                 or route.get("flags", []) != []):
             continue
         count += 1
+        io.host_stage = "peer-metrics"
         metrics = route.get("metrics", [])
         if type(metrics) is dict:
             metrics = [metrics]
         _require(type(metrics) is list and all(type(m) is dict for m in metrics))
-        mtus.extend(m["mtu"] for m in [route, *metrics] if "mtu" in m)
-    _require(all(type(mtu) is int and 0 < mtu <= 65535 for mtu in mtus))
-    return {"ipv4_interface": True, "peer_routes": count, "min_mtu_bytes": min(mtus) if count == 5 else 0}
+        io.host_stage = "peer-mtu"
+        for item in [route, *metrics]:
+            if "mtu" in item:
+                _require(type(item["mtu"]) is int and 0 < item["mtu"] <= 65535)
+                mtu = min(mtu, item["mtu"])
+    return {"ipv4_interface": True, "peer_routes": count, "min_mtu_bytes": mtu if count == 5 else 0}
 
 
 def _nft(io):
@@ -250,7 +268,7 @@ def collect(io, address, peers, images):
     result.update(_mounts())
     io.host_stage = "selinux"
     result.update(selinux_enforcing=_virtual("/sys/fs/selinux/enforce") == ["1"], calico_mtu_label=_label(io))
-    io.host_stage = "routes"
+    io.host_stage = "forwarding-read"
     result.update(ipv4_forwarding=_virtual("/proc/sys/net/ipv4/ip_forward") == ["1"], **_network(io, address, peers))
     io.host_stage = "firewall"
     service = io.call(["systemctl", "show", "firewalld.service",

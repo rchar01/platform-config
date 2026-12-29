@@ -65,6 +65,8 @@ def collect(io, preflight, profile, host, ingress, request):
         stage = getattr(io, "host_stage", None)
         if stage in host.STAGES:
             result["host_error"] = stage
+            if stage.startswith("peer-"):
+                result["route_peer"] = io.route_peer
     kind = None
     try:
         if role == "server":

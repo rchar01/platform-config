@@ -147,6 +147,33 @@ and all 18 inventory, connectivity and qualification rows passing with zero
 changes. The job never writes a recovery record, deploys a workload, runs an
 admission dry-run, sends test traffic, changes a label or repairs a host.
 
+For a blocked run, read the node summaries before the final assertion:
+
+- **`unknown: host-routes`**: `route_failure` locates the failed step. Check
+  `forwarding-read` for the kernel setting, `address-command` or `address-json`
+  for interface discovery, and `address-records`, `interface-state` or
+  `interface-mtu` for the returned fields. `peer-command`, `peer-json`,
+  `peer-result`, `peer-metrics` and `peer-mtu` refer to one route lookup.
+  `route_peer` counts from 1 through 5 in sorted inventory order with the
+  reporting host removed. JSON checks reject duplicate keys. A completed
+  lookup with the wrong source or device produces `incomplete-peer-routes`.
+- **`unknown: admission`**: `admission_failure` identifies the first incomplete
+  check: bootstrap namespace labels, Kyverno rollout or Service, EndpointSlice,
+  Pod, controller or port checks, webhook list, client, rules or matching,
+  or a policy binding. Missing or empty webhook lists and rules still stop
+  qualification. The job makes no admission request.
+- **`workload-disruption`**: check `pdbs_without_headroom` alongside the Pod
+  counts. `workloads.pdb_review` shows the first eight zero-allowance budgets
+  in namespace/name order. All budgets count toward the gate. Compare
+  `name_sha256` privately with the SHA-256 of UTF-8 `namespace/name` without
+  a trailing newline. Review current and desired healthy counts, expected
+  Pods and the `DisruptionAllowed` condition reason (`InsufficientPods`,
+  `SyncFailed` or `unknown`). `deployment_candidates` lists same-namespace
+  template label matches for the issuer, Typha, Calico controllers, CoreDNS,
+  Kyverno admission and Tigera operator. An empty list means no known match;
+  `null` means a detail was unavailable. Confirm actual Pod selection and
+  headroom before any disruption. Keep the budget in force.
+
 Webhook matching conservatively considers resource groups, operations, scope
 and namespace selectors in `kube-system`, `tigera-operator`, `calico-system`
 and the proposed `cilium-secrets` namespace. The pinned chart creates that

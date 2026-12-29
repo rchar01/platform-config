@@ -27,6 +27,14 @@ OPERATOR_TOLERATIONS = {
 KYVERNO = "kyverno/kyverno-svc"
 BOOTSTRAP_NAMESPACES = ("kube-system", "tigera-operator", "calico-system")
 CHART_NAMESPACE = "cilium-secrets"
+PDB_DEPLOYMENTS = {
+    "Deployment/bastion-system/bastion-token-issuer": "issuer",
+    "Deployment/calico-system/calico-kube-controllers": "calico-controllers",
+    "Deployment/calico-system/calico-typha": "typha",
+    "Deployment/kube-system/rke2-coredns-rke2-coredns": "coredns",
+    "Deployment/kyverno/kyverno-admission-controller": "kyverno-admission",
+    "Deployment/tigera-operator/tigera-operator": "tigera-operator",
+}
 NAMESPACED = {
     "Pod", "Service", "ServiceAccount", "Role", "RoleBinding", "PersistentVolumeClaim", "EndpointSlice",
     "Deployment", "DaemonSet", "StatefulSet", "ReplicaSet", "Job", "CronJob", "PodDisruptionBudget",
@@ -223,6 +231,37 @@ def scheduling(objects, cohort, blockers):
             "control_plane_candidates": eligible_servers}
 
 
+def pdb_review(obj, objects):
+    """Hints only: a template match cannot establish which Pods an eviction would affect."""
+    meta, status = obj["metadata"], obj["status"]
+
+    def count(field):
+        value = status.get(field)
+        return value if type(value) is int and 0 <= value < 2**31 else None
+
+    reason = "unknown"
+    conditions = status.get("conditions")
+    if isinstance(conditions, list):
+        denied = [c.get("reason") for c in conditions if isinstance(c, dict)
+                  and c.get("type") == "DisruptionAllowed" and c.get("status") == "False"]
+        if len(denied) == 1 and denied[0] in ("InsufficientPods", "SyncFailed"):
+            reason = denied[0]
+    matches = []
+    try:
+        selector = obj["spec"].get("selector")
+        for key, label in PDB_DEPLOYMENTS.items():
+            dep = objects.get(key)
+            if selector is not None and dep and dep["metadata"]["namespace"] == meta["namespace"]:
+                labels = dep["spec"]["template"].get("metadata", {}).get("labels", {})
+                if selects(selector, labels):
+                    matches.append(label)
+    except ERRORS:
+        matches = None  # An unreadable hint must not hide a confirmed zero allowance.
+    return {"name_sha256": core.sha(meta["namespace"] + "/" + meta["name"]), "deployment_candidates": matches,
+            "current_healthy": count("currentHealthy"), "desired_healthy": count("desiredHealthy"),
+            "expected_pods": count("expectedPods"), "reason": reason}
+
+
 def workloads(api, objects, blockers):
     summary = {"deployments": len(api["Deployment"]), "daemonsets": len(api["DaemonSet"]),
                "statefulsets": len(api["StatefulSet"]), "cronjobs": len(api["CronJob"]),
@@ -230,12 +269,15 @@ def workloads(api, objects, blockers):
                "attachments": len(api["VolumeAttachment"]), "pdbs": len(api["PodDisruptionBudget"]),
                "pdbs_without_headroom": 0, "host_network": 0, "pod_network": 0, "unready": 0,
                "unmanaged": 0, "job_pods": 0, "empty_dir": 0, "storage_dependent": 0}
-    for obj in api["PodDisruptionBudget"]:
+    for obj in sorted(api["PodDisruptionBudget"], key=core.key):
         status = obj["status"]
         require(type(status["observedGeneration"]) is int and type(obj["metadata"]["generation"]) is int
                 and status["observedGeneration"] == obj["metadata"]["generation"]
                 and type(status["disruptionsAllowed"]) is int and status["disruptionsAllowed"] >= 0)
-        summary["pdbs_without_headroom"] += status["disruptionsAllowed"] == 0
+        if status["disruptionsAllowed"] == 0:
+            summary["pdbs_without_headroom"] += 1
+            if summary["pdbs_without_headroom"] <= 8:
+                summary.setdefault("pdb_review", []).append(pdb_review(obj, objects))
     for pod in api["Pod"]:
         meta, spec, status = pod["metadata"], pod["spec"], pod["status"]
         require(type(spec.get("hostNetwork", False)) is bool)
@@ -327,7 +369,8 @@ def candidates(match, namespaces, field):
     return possible
 
 
-def kyverno_endpoints(api, objects, deployment):
+def kyverno_endpoints(api, objects, deployment, progress):
+    progress.stage = "kyverno-service"
     service = preflight.get(objects, "Service", "kyverno-svc", "kyverno")
     selector = service["spec"]["selector"]
     require(isinstance(selector, dict) and selector and service["spec"]["clusterIP"] != "None")
@@ -335,6 +378,7 @@ def kyverno_endpoints(api, objects, deployment):
     target = port.get("targetPort", port["port"])
     ready = set()
     for item in api["EndpointSlice"]:
+        progress.stage = "endpoint-slice"
         meta = item["metadata"]
         if meta["namespace"] != "kyverno" or meta.get("labels", {}).get("kubernetes.io/service-name") != "kyverno-svc":
             continue
@@ -346,6 +390,7 @@ def kyverno_endpoints(api, objects, deployment):
                     and p.get("protocol", "TCP") == "TCP"]
         require(type(backend) is int and 0 < backend <= 65535)
         for endpoint in item["endpoints"]:
+            progress.stage = "endpoint-pod"
             if endpoint["conditions"].get("ready") is not True:
                 continue
             ref = endpoint["targetRef"]
@@ -357,9 +402,11 @@ def kyverno_endpoints(api, objects, deployment):
                     and pod["spec"].get("hostNetwork", False) is deployment["spec"]["template"]["spec"].get("hostNetwork", False)
                     and pod["status"]["phase"] == "Running"
                     and [c["status"] for c in pod["status"]["conditions"] if c["type"] == "Ready"] == ["True"])
+            progress.stage = "endpoint-controller"
             rs = preflight.get(objects, "ReplicaSet", pod["metadata"]["ownerReferences"][0]["name"], "kyverno")
             profile.controller(pod, rs)
             profile.controller(rs, deployment)
+            progress.stage = "endpoint-port"
             number = target
             if isinstance(target, str):
                 number, = [p["containerPort"] for c in pod["spec"]["containers"] for p in c.get("ports", [])
@@ -382,7 +429,23 @@ def policy_coverage(rules):
     return True
 
 
+class AdmissionError(ValueError):
+    """Only a fixed local stage may reach the report."""
+
+    def __init__(self, stage):
+        super().__init__(stage)
+        self.stage = stage
+
+
 def admission(api, objects, blockers):
+    progress = SimpleNamespace(stage="bootstrap-namespaces")
+    try:
+        return _admission(api, objects, blockers, progress)
+    except ERRORS:
+        raise AdmissionError(progress.stage) from None
+
+
+def _admission(api, objects, blockers, progress):
     namespaces = [preflight.get(objects, "Namespace", ns)["metadata"]["labels"] for ns in BOOTSTRAP_NAMESPACES]
     for ns, labels in zip(BOOTSTRAP_NAMESPACES, namespaces):
         require(labels["kubernetes.io/metadata.name"] == ns)
@@ -390,13 +453,15 @@ def admission(api, objects, blockers):
     if "Namespace//" + CHART_NAMESPACE in objects:
         blockers.append("retained-cilium-namespace")
     namespaces.append({"kubernetes.io/metadata.name": CHART_NAMESPACE, "app.kubernetes.io/part-of": "cilium"})
+    progress.stage = "kyverno-rollout"
     deployment = preflight.get(objects, "Deployment", "kyverno-admission-controller", "kyverno")
     replicas = deployment["spec"]["replicas"]
     require(type(replicas) is int and 0 < replicas <= 500)
     profile.rollout(deployment, replicas)
-    ready = kyverno_endpoints(api, objects, deployment)
+    ready = kyverno_endpoints(api, objects, deployment, progress)
     if ready != replicas:
         blockers.append("kyverno-endpoints")
+    progress.stage = "kyverno-rollout"
     counts = {"kyverno_replicas": replicas, "kyverno_ready_endpoints": ready,
               "kyverno_host_network": deployment["spec"]["template"]["spec"].get("hostNetwork", False),
               "webhooks": 0, "kyverno_webhooks": 0, "bootstrap_candidates": 0, "fail_closed_candidates": 0,
@@ -404,12 +469,15 @@ def admission(api, objects, blockers):
     require(type(counts["kyverno_host_network"]) is bool)
     validation = False
     for config in api["ValidatingWebhookConfiguration"] + api["MutatingWebhookConfiguration"]:
+        progress.stage = "webhook-list"
         require(isinstance(config["webhooks"], list) and 0 < len(config["webhooks"]) <= 500)
         for hook in config["webhooks"]:
+            progress.stage = "webhook-client"
             client = hook["clientConfig"]
             require(("url" in client) != ("service" in client) and hook["failurePolicy"] in ("Fail", "Ignore"))
             kyverno = "service" in client and client["service"]["namespace"] + "/" + client["service"]["name"] == KYVERNO
             closed = hook["failurePolicy"] == "Fail"
+            progress.stage = "webhook-rules"
             if (config["kind"] == "ValidatingWebhookConfiguration"
                     and config["metadata"]["name"] == "kyverno-policy-validating-webhook-cfg"
                     and not config["metadata"].get("deletionTimestamp") and len(config["webhooks"]) == 1
@@ -421,12 +489,14 @@ def admission(api, objects, blockers):
             require(hook["rules"])
             counts["webhooks"] += 1
             counts["kyverno_webhooks"] += kyverno
+            progress.stage = "webhook-match"
             if candidates(hook, namespaces, "rules"):
                 counts["bootstrap_candidates"] += 1
                 counts["fail_closed_candidates"] += closed
                 counts["kyverno_fail_closed_candidates"] += kyverno and closed
     if not validation:
         blockers.append("kyverno-validation-webhook")
+    progress.stage = "policy-binding"
     for binding in api["ValidatingAdmissionPolicyBinding"]:
         spec = binding["spec"]
         actions = spec["validationActions"]
