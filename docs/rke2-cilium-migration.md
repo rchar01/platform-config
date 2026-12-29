@@ -149,9 +149,11 @@ admission dry-run, sends test traffic, changes a label or repairs a host.
 
 For a blocked run, read the node summaries before the final assertion:
 
-- **`unknown: host-routes`**: `route_failure` locates the failed step. Check
-  `forwarding-read` for the kernel setting, `address-command` or `address-json`
-  for interface discovery, and `address-records`, `interface-state` or
+- **`unknown: host-routes`**: `route_failure` locates the failed step.
+  `forwarding-read` means the collector could not read or validate the
+  two-byte `ip_forward` setting. A valid `0` reports `ipv4-forwarding-disabled`.
+  Check `address-command` or `address-json` for interface discovery,
+  and `address-records`, `interface-state` or
   `interface-mtu` for the returned fields. `peer-command`, `peer-json`,
   `peer-result`, `peer-metrics` and `peer-mtu` refer to one route lookup.
   `route_peer` counts from 1 through 5 in sorted inventory order with the
@@ -160,8 +162,12 @@ For a blocked run, read the node summaries before the final assertion:
 - **`unknown: admission`**: `admission_failure` identifies the first incomplete
   check: bootstrap namespace labels, Kyverno rollout or Service, EndpointSlice,
   Pod, controller or port checks, webhook list, client, rules or matching,
-  or a policy binding. Missing or empty webhook lists and rules still stop
-  qualification. The job makes no admission request.
+  or a policy binding. Kubernetes permits a configuration to omit `webhooks`
+  or supply `[]`; either contributes zero hooks. An explicit `null`, a non-list
+  value or more than 500 hooks stops the check at `webhook-list`. Each hook
+  still needs nonempty rules. Missing or inactive Kyverno policy validation
+  blocks qualification with `kyverno-validation-webhook`. The job makes no
+  admission request.
 - **`workload-disruption`**: check `pdbs_without_headroom` alongside the Pod
   counts. `workloads.pdb_review` shows the first eight zero-allowance budgets
   in namespace/name order. All budgets count toward the gate. Compare
@@ -170,9 +176,19 @@ For a blocked run, read the node summaries before the final assertion:
   Pods and the `DisruptionAllowed` condition reason (`InsufficientPods`,
   `SyncFailed` or `unknown`). `deployment_candidates` lists same-namespace
   template label matches for the issuer, Typha, Calico controllers, CoreDNS,
-  Kyverno admission and Tigera operator. An empty list means no known match;
-  `null` means a detail was unavailable. Confirm actual Pod selection and
-  headroom before any disruption. Keep the budget in force.
+  Kyverno admission and Tigera operator.
+
+  `selected_pods` counts all Pods whose current labels match the budget in
+  its namespace, including host-network Pods. In `policy/v1`, an omitted or
+  null selector matches none and `{}` matches all. `selected_pod_owners`
+  groups those Pods by the same Deployment aliases after verifying both
+  controller references and UIDs from Pod to ReplicaSet to Deployment.
+  `unattributed` includes other workloads and unverified ownership. For
+  example, `selected_pods: 1` with `selected_pod_owners: {issuer: 1}` confirms
+  that the budget selected one issuer Pod at observation time. A `null`
+  diagnostic means that detail was unavailable. The counts do not establish
+  eviction safety. Keep the budget in force and verify headroom before any
+  disruption.
 
 Webhook matching conservatively considers resource groups, operations, scope
 and namespace selectors in `kube-system`, `tigera-operator`, `calico-system`

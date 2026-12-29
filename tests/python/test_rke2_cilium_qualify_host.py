@@ -19,6 +19,7 @@ IMAGES = {name: f"images.example.test:5000/{PRIVATE}/{name}:v1@sha256:{char * 64
 CONFIG = "/boot/config-6.12-fixture"
 MTU = "/var/lib/calico/mtu"
 MOUNTS = "/proc/self/mountinfo"
+FORWARD = "/proc/sys/net/ipv4/ip_forward"
 FIREWALL = ("systemctl", "show", "firewalld.service", "--property=LoadState,ActiveState,UnitFileState")
 NFT = ("nft", "-n", "-j", "list", "chains")
 IP = ("ip", "-j", "-4")
@@ -48,7 +49,7 @@ def guest(target):
     files = {
         "/proc/filesystems": "nodev\tcgroup2\nnodev\tbpf\n",
         MOUNTS: "2 1 0:1 / /sys/fs/cgroup rw,nosuid shared:2 - cgroup2 cgroup rw\n",
-        "/sys/fs/selinux/enforce": "1", "/proc/sys/net/ipv4/ip_forward": "1\n",
+        "/sys/fs/selinux/enforce": "1", FORWARD: "1\n",
         **{"/proc/net/" + proto: " sl local_address rem_address st tx_queue rx_queue\n"
            for proto in ("udp", "udp6", "tcp", "tcp6")},
     }
@@ -77,8 +78,17 @@ def guest(target):
             raise value
         return value if type(value) is str else json.dumps(value)
 
-    def virtual(path, mode):
+    class Sysctl(io.BytesIO):
+        def read(self, size=-1):
+            # Linux can reject a large /proc/sys read before returning even two bytes.
+            assert 0 < size <= 3
+            return super().read(size)
+
+    def virtual(path, mode, *, buffering=-1):
         assert mode == "rb"
+        if path == FORWARD:
+            assert buffering == 0  # Bound the underlying kernel read as well.
+            return Sysctl(files[path].encode())
         return io.BytesIO(files[path].encode())
 
     def getxattr(fd, name):
@@ -159,7 +169,7 @@ def test_ipv4_interface_and_all_five_preferred_routes_required(guest):
         assert guest.assess() == (dict(GOOD, peer_routes=4, min_mtu_bytes=0), ["incomplete-peer-routes"])
         route.clear()
         route.update(original)
-    guest.files["/proc/sys/net/ipv4/ip_forward"] = "0\n"
+    guest.files[FORWARD] = "0\n"
     guest.link["flags"].remove("LOWER_UP")
     assert set(guest.assess()[1]) == {"ipv4-forwarding-disabled", "node-ipv4-interface", "incomplete-peer-routes"}
     guest.link["flags"].append("LOWER_UP")
@@ -171,7 +181,10 @@ def test_route_failures_locate_the_read_or_validation_step(guest, target, monkey
     addresses = IP + ("address", "show")
     peer = IP + ("route", "get", PEERS[-1])
     for stage, source, key, value in (
-        ("forwarding-read", guest.files, "/proc/sys/net/ipv4/ip_forward", None),
+        ("forwarding-read", guest.files, FORWARD, None),
+        ("forwarding-read", guest.files, FORWARD, "1"),
+        ("forwarding-read", guest.files, FORWARD, "1\n0"),
+        ("forwarding-read", guest.files, FORWARD, "2\n"),
         ("address-command", guest.responses, addresses, FileNotFoundError(PRIVATE)),
         ("address-json", guest.responses, addresses, PRIVATE),
         ("address-records", guest.responses, addresses, [{"ifname": PRIVATE}]),

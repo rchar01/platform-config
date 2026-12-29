@@ -231,13 +231,32 @@ def scheduling(objects, cohort, blockers):
             "control_plane_candidates": eligible_servers}
 
 
-def pdb_review(obj, objects):
-    """Hints only: a template match cannot establish which Pods an eviction would affect."""
+def pdb_pod_owner(pod, objects):
+    """Only attribute a Pod to a known Deployment after verifying both controller UIDs."""
+    child = pod
+    try:
+        for kind in ("ReplicaSet", "Deployment"):
+            ref, = child["metadata"]["ownerReferences"]
+            parent = preflight.get(objects, kind, ref["name"], pod["metadata"]["namespace"])
+            profile.controller(child, parent)
+            child = parent
+        return PDB_DEPLOYMENTS.get(core.key(child), "unattributed")
+    except ERRORS:
+        return "unattributed"
+
+
+def pdb_review(obj, objects, pods):
+    """Compare actual Pod selection with template hints without changing the disruption gate."""
     meta, status = obj["metadata"], obj["status"]
 
     def count(field):
         value = status.get(field)
         return value if type(value) is int and 0 <= value < 2**31 else None
+
+    def selected(labels):
+        # policy/v1: a nil selector matches no Pods; {} matches every Pod in the namespace.
+        selector = obj["spec"].get("selector")
+        return selector is not None and selects(selector, labels)
 
     reason = "unknown"
     conditions = status.get("conditions")
@@ -246,18 +265,25 @@ def pdb_review(obj, objects):
                   and c.get("type") == "DisruptionAllowed" and c.get("status") == "False"]
         if len(denied) == 1 and denied[0] in ("InsufficientPods", "SyncFailed"):
             reason = denied[0]
+    try:
+        owners = Counter(pdb_pod_owner(pod, objects) for pod in pods
+                         if pod["metadata"]["namespace"] == meta["namespace"]
+                         and selected(pod["metadata"].get("labels", {})))
+        pod_count, pod_owners = sum(owners.values()), dict(sorted(owners.items()))
+    except ERRORS:
+        pod_count = pod_owners = None
     matches = []
     try:
-        selector = obj["spec"].get("selector")
         for key, label in PDB_DEPLOYMENTS.items():
             dep = objects.get(key)
-            if selector is not None and dep and dep["metadata"]["namespace"] == meta["namespace"]:
+            if dep and dep["metadata"]["namespace"] == meta["namespace"]:
                 labels = dep["spec"]["template"].get("metadata", {}).get("labels", {})
-                if selects(selector, labels):
+                if selected(labels):
                     matches.append(label)
     except ERRORS:
         matches = None  # An unreadable hint must not hide a confirmed zero allowance.
     return {"name_sha256": core.sha(meta["namespace"] + "/" + meta["name"]), "deployment_candidates": matches,
+            "selected_pods": pod_count, "selected_pod_owners": pod_owners,
             "current_healthy": count("currentHealthy"), "desired_healthy": count("desiredHealthy"),
             "expected_pods": count("expectedPods"), "reason": reason}
 
@@ -277,7 +303,7 @@ def workloads(api, objects, blockers):
         if status["disruptionsAllowed"] == 0:
             summary["pdbs_without_headroom"] += 1
             if summary["pdbs_without_headroom"] <= 8:
-                summary.setdefault("pdb_review", []).append(pdb_review(obj, objects))
+                summary.setdefault("pdb_review", []).append(pdb_review(obj, objects, api["Pod"]))
     for pod in api["Pod"]:
         meta, spec, status = pod["metadata"], pod["spec"], pod["status"]
         require(type(spec.get("hostNetwork", False)) is bool)
@@ -314,10 +340,15 @@ def workloads(api, objects, blockers):
 
 def selects(selector, labels):
     require(isinstance(selector, dict) and selector.keys() <= {"matchLabels", "matchExpressions"})
-    matches = all(labels.get(k) == v for k, v in selector.get("matchLabels", {}).items())
-    for expr in selector.get("matchExpressions", []):
+    required, expressions = selector.get("matchLabels", {}), selector.get("matchExpressions", [])
+    require(isinstance(expressions, list))
+    for mapping in (required, labels):
+        require(isinstance(mapping, dict) and all(isinstance(k, str) and k and isinstance(v, str)
+                                                  for k, v in mapping.items()))
+    matches = required.items() <= labels.items()
+    for expr in expressions:
         key, op, values = expr["key"], expr["operator"], expr.get("values", [])
-        require(op in ("In", "NotIn", "Exists", "DoesNotExist") and isinstance(values, list)
+        require(isinstance(key, str) and key and op in ("In", "NotIn", "Exists", "DoesNotExist") and isinstance(values, list)
                 and bool(values) == (op in ("In", "NotIn")) and all(isinstance(v, str) for v in values))
         matches &= {"In": labels.get(key) in values, "NotIn": labels.get(key) not in values,
                     "Exists": key in labels, "DoesNotExist": key not in labels}[op]
@@ -470,8 +501,9 @@ def _admission(api, objects, blockers, progress):
     validation = False
     for config in api["ValidatingWebhookConfiguration"] + api["MutatingWebhookConfiguration"]:
         progress.stage = "webhook-list"
-        require(isinstance(config["webhooks"], list) and 0 < len(config["webhooks"]) <= 500)
-        for hook in config["webhooks"]:
+        hooks = config.get("webhooks", [])
+        require(isinstance(hooks, list) and len(hooks) <= 500)
+        for hook in hooks:
             progress.stage = "webhook-client"
             client = hook["clientConfig"]
             require(("url" in client) != ("service" in client) and hook["failurePolicy"] in ("Fail", "Ignore"))
@@ -480,7 +512,7 @@ def _admission(api, objects, blockers, progress):
             progress.stage = "webhook-rules"
             if (config["kind"] == "ValidatingWebhookConfiguration"
                     and config["metadata"]["name"] == "kyverno-policy-validating-webhook-cfg"
-                    and not config["metadata"].get("deletionTimestamp") and len(config["webhooks"]) == 1
+                    and not config["metadata"].get("deletionTimestamp") and len(hooks) == 1
                     and hook["name"] == "validate-policy.kyverno.svc" and kyverno and closed
                     and isinstance(client.get("caBundle"), str) and client["caBundle"]
                     and client["service"].get("path") == "/policyvalidate" and client["service"].get("port") == 443

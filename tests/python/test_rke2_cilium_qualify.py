@@ -280,8 +280,10 @@ def test_pdb_review_only_reports_bounded_hints_for_blocked_budgets(api):
     assert blockers == ["workload-disruption"] and summary["pdbs"] == 3 and summary["pdbs_without_headroom"] == 2
     assert summary["pdb_review"] == [
         {"name_sha256": check.core.sha("kyverno/" + predecessor.POLICY), "deployment_candidates": ["kyverno-admission"],
+         "selected_pods": 0, "selected_pod_owners": {},
          "current_healthy": 1, "desired_healthy": 1, "expected_pods": 1, "reason": "InsufficientPods"},
         {"name_sha256": check.core.sha("private-namespace/private-budget"), "deployment_candidates": [],
+         "selected_pods": 0, "selected_pod_owners": {},
          "current_healthy": None, "desired_healthy": None, "expected_pods": None, "reason": "unknown"},
     ]
     predecessor.assert_sanitized(summary)
@@ -294,8 +296,67 @@ def test_pdb_review_only_reports_bounded_hints_for_blocked_budgets(api):
     summary = check.workloads(api, indexed(api), [])
     assert summary["pdbs_without_headroom"] == 10 and len(summary["pdb_review"]) == 8
     assert summary["pdb_review"][0]["deployment_candidates"] == []
-    assert summary["pdb_review"][1]["deployment_candidates"] is None
+    for field in ("deployment_candidates", "selected_pods", "selected_pod_owners"):
+        assert summary["pdb_review"][1][field] is None
     predecessor.assert_sanitized(summary)
+
+
+def test_pdb_selection_uses_pod_labels_and_both_controller_identities(api, monkeypatch):
+    ns = "bastion-system"
+    pdb = add(api, "PodDisruptionBudget", predecessor.POLICY, {}, ns,
+              status={"observedGeneration": 1, "disruptionsAllowed": 0})
+    pdb["metadata"]["generation"] = 1
+    dep = add(api, "Deployment", "bastion-token-issuer", {"template": {}}, ns)
+    rs = add(api, "ReplicaSet", predecessor.WORKLOAD, {}, ns)
+    pod = add(api, "Pod", predecessor.TOKEN, {}, ns, status=READY)
+    pod["metadata"]["labels"] = api["Pod"][0]["metadata"]["labels"] = {"app": "issuer"}
+    for child, parent in ((pod, rs), (rs, dep)):
+        child["metadata"]["ownerReferences"] = [{"controller": True, "apiVersion": "apps/v1", "kind": parent["kind"],
+                                                  "name": parent["metadata"]["name"], "uid": parent["metadata"]["uid"]}]
+    extra = add(api, "Pod", "other", {"hostNetwork": True}, ns, status=READY)
+
+    def selection():
+        blockers = []
+        review, = check.workloads(api, indexed(api), blockers)["pdb_review"]
+        assert blockers == ["workload-disruption"]
+        predecessor.assert_sanitized(review)
+        return review["selected_pods"], review["selected_pod_owners"]
+
+    assert selection() == (0, {})  # Omitted policy/v1 selector.
+    pdb["spec"]["selector"] = {"matchLabels": {"app": "issuer"}}
+    assert selection() == (1, {"issuer": 1})
+    pdb["spec"]["selector"] = {"matchExpressions": [{"key": "app", "operator": "Exists"}]}
+    assert selection() == (1, {"issuer": 1})
+    ref, = rs["metadata"]["ownerReferences"]
+    for bad in ({"uid": "stale"}, {"controller": 1}, {"apiVersion": "apps/v1beta1"}, {"kind": "DaemonSet"}):
+        with monkeypatch.context() as patch:
+            patch.setitem(rs["metadata"], "ownerReferences", [dict(ref, **bad)])
+            assert selection() == (1, {"unattributed": 1})
+    with monkeypatch.context() as patch:
+        patch.setitem(dep["metadata"], "name", predecessor.POLICY)
+        patch.setitem(ref, "name", predecessor.POLICY)
+        assert selection() == (1, {"unattributed": 1})
+    extra["metadata"]["ownerReferences"] = [dict(pod["metadata"]["ownerReferences"][0], uid="stale")]
+    pdb["spec"]["selector"] = {}
+    assert selection() == (2, {"issuer": 1, "unattributed": 1})
+    for selector in ({"matchLabels": {"missing": None}}, {"matchExpressions": {}}):
+        pdb["spec"]["selector"] = selector
+        assert selection() == (None, None)
+
+
+def test_optional_webhook_lists_do_not_replace_required_kyverno_validation(api):
+    required, = api["ValidatingWebhookConfiguration"]
+    add(api, "ValidatingWebhookConfiguration", "inactive")
+    add(api, "MutatingWebhookConfiguration", "empty", webhooks=[])
+    blockers = []
+    counts = check.admission(api, indexed(api), blockers)
+    assert counts["webhooks"] == counts["kyverno_webhooks"] == 1 and not blockers
+    del required["webhooks"]
+    for fields in ({}, {"webhooks": []}):
+        api["ValidatingWebhookConfiguration"][0] = dict(required, **fields)
+        blockers = []
+        counts = check.admission(api, indexed(api), blockers)
+        assert counts["webhooks"] == 0 and blockers == ["kyverno-validation-webhook"]
 
 
 def test_admission_failures_preserve_the_unknown_and_hide_object_data(api, evidence):
@@ -308,8 +369,9 @@ def test_admission_failures_preserve_the_unknown_and_hide_object_data(api, evide
         ("endpoint-pod", lambda a: a["EndpointSlice"][0]["endpoints"][0]["targetRef"].update(uid=predecessor.TOKEN)),
         ("endpoint-controller", lambda a: a["ReplicaSet"][-1]["metadata"]["ownerReferences"][0].update(uid=predecessor.TOKEN)),
         ("endpoint-port", lambda a: a["Service"][-1]["spec"]["ports"][0].update(targetPort=predecessor.TOKEN)),
-        ("webhook-list", lambda a: add(a, "MutatingWebhookConfiguration", predecessor.TOKEN)),
-        ("webhook-list", lambda a: a["ValidatingWebhookConfiguration"][0].update(webhooks=[])),
+        ("webhook-list", lambda a: add(a, "MutatingWebhookConfiguration", predecessor.TOKEN, webhooks=None)),
+        ("webhook-list", lambda a: a["ValidatingWebhookConfiguration"][0].update(webhooks={})),
+        ("webhook-list", lambda a: a["ValidatingWebhookConfiguration"][0].update(webhooks=[{}] * 501)),
         ("webhook-client", lambda a: a["ValidatingWebhookConfiguration"][0]["webhooks"][0].pop("clientConfig")),
         ("webhook-rules", lambda a: a["ValidatingWebhookConfiguration"][0]["webhooks"][0].pop("rules")),
         ("webhook-rules", lambda a: a["ValidatingWebhookConfiguration"][0]["webhooks"][0].update(rules=[])),
@@ -553,8 +615,10 @@ def test_shipped_qualification(shipped, api, case):
                                           "changed-chart-input" if case == "policy-input-drift" else "matches", inputs_only=True)
         for obj in specs:
             add(api, "NetworkPolicy", obj["metadata"]["name"], obj["spec"], obj["metadata"]["namespace"])
+        if case == "observed":
+            add(api, "MutatingWebhookConfiguration", predecessor.TOKEN)
         if case == "diagnostics":
-            add(api, "MutatingWebhookConfiguration", predecessor.TOKEN, webhooks=[])
+            add(api, "MutatingWebhookConfiguration", predecessor.TOKEN, webhooks=None)
             pdb = add(api, "PodDisruptionBudget", "private-budget", {"selector": {}}, "kyverno",
                       status={"observedGeneration": 1, "disruptionsAllowed": 0})
             pdb["metadata"]["generation"] = 1
@@ -603,6 +667,7 @@ def test_shipped_qualification(shipped, api, case):
         if case == "diagnostics":
             assert result.stdout.count("route_failure: peer-json") == result.stdout.count("route_peer: 3") == 6
             assert result.stdout.count("admission_failure: webhook-list") == result.stdout.count("pdb_review:") == 1
-            assert "kyverno-admission" in result.stdout and "workload-disruption" in result.stdout
+            assert "selected_pods: 1" in result.stdout and "kyverno-admission: 1" in result.stdout
+            assert "workload-disruption" in result.stdout
         assert {"late-disagreement": "server-evidence-disagreement", "blocked": "agent-image-cache-review",
                 "incomplete": "incomplete-cohort-evidence", "diagnostics": "incomplete-cohort-evidence"}[case] in result.stdout

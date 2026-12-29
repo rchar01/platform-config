@@ -269,7 +269,11 @@ def collect(io, address, peers, images):
     io.host_stage = "selinux"
     result.update(selinux_enforcing=_virtual("/sys/fs/selinux/enforce") == ["1"], calico_mtu_label=_label(io))
     io.host_stage = "forwarding-read"
-    result.update(ipv4_forwarding=_virtual("/proc/sys/net/ipv4/ip_forward") == ["1"], **_network(io, address, peers))
+    # Linux can reject large /proc/sys reads with ENOMEM. Read the toggle plus one overflow byte.
+    with open("/proc/sys/net/ipv4/ip_forward", "rb", buffering=0) as stream:
+        forwarding = stream.read(3)
+    _require(forwarding in (b"0\n", b"1\n"))
+    result.update(ipv4_forwarding=forwarding == b"1\n", **_network(io, address, peers))
     io.host_stage = "firewall"
     service = io.call(["systemctl", "show", "firewalld.service",
                        "--property=LoadState,ActiveState,UnitFileState"], timeout=5)
