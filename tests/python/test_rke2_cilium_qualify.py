@@ -34,6 +34,7 @@ MEMBERS = [{"host": h, "node": h, "address": NODES[h], "role": "server" if h in 
            for h in sorted(HOSTS)]
 READY = {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
 POD_RULE = {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE"], "resources": ["pods"]}
+GENERATION_LABEL = "generate.kyverno.io/policy-name"
 
 
 def add(api, kind, name, spec=None, namespace="", **kwargs):
@@ -105,7 +106,7 @@ def api(evidence, monkeypatch):
     dep = add(api, "Deployment", "kyverno-admission-controller", {"replicas": 1, "template": {"spec": {}}}, "kyverno",
               status=dict.fromkeys(("observedGeneration", "replicas", "updatedReplicas", "readyReplicas", "availableReplicas"), 1))
     dep["metadata"]["generation"] = 1
-    rs = add(api, "ReplicaSet", "replica", {}, "kyverno")
+    rs = add(api, "ReplicaSet", "replica", {"template": {"spec": {}}}, "kyverno")
     rs["metadata"]["ownerReferences"] = [{"kind": "Deployment", "apiVersion": "apps/v1", "controller": True,
                                            "name": dep["metadata"]["name"], "uid": dep["metadata"]["uid"]}]
     pod = add(api, "Pod", "admission", {"nodeName": HOSTS[-1], "containers": [{"name": "controller",
@@ -383,6 +384,105 @@ def test_optional_webhook_lists_do_not_replace_required_kyverno_validation(api):
         blockers = []
         counts = check.admission(api, indexed(api), blockers)
         assert counts["webhooks"] == 0 and blockers == ["kyverno-validation-webhook"]
+
+
+def add_generation_hook(api):
+    hook = {
+        "name": "protect-generation-labels.kyverno.svc", "failurePolicy": "Fail", "matchPolicy": "Equivalent",
+        "sideEffects": "None", "timeoutSeconds": 10, "admissionReviewVersions": ["v1"],
+        "clientConfig": {"caBundle": predecessor.POLICY, "service": {
+            "namespace": "kyverno", "name": "kyverno-svc", "path": "/protect-generation-labels", "port": 443}},
+        "rules": [{"apiGroups": ["*"], "apiVersions": ["*"], "resources": ["*/*"], "scope": "*",
+                   "operations": ["CREATE", "UPDATE"]}],
+        "namespaceSelector": {},
+        "objectSelector": {"matchExpressions": [{"key": GENERATION_LABEL, "operator": "Exists"}]},
+    }
+    return add(api, "ValidatingWebhookConfiguration", "kyverno-resource-validating-webhook-cfg", webhooks=[hook])
+
+
+def test_generation_review_counts_existing_objects_and_pod_templates_separately(api):
+    config = add_generation_hook(api)
+    hook, = config["webhooks"]
+    # Kyverno can register other policy hooks in the same configuration.
+    config["webhooks"].append(dict(hook, name=predecessor.WORKLOAD, rules=[POD_RULE], failurePolicy="Ignore"))
+    api["Node"][0]["metadata"]["labels"][GENERATION_LABEL] = ""
+    api["Pod"][0]["metadata"]["labels"] = {"app.kubernetes.io/managed-by": "kyverno"}
+    api["IPAMHandle"][0]["metadata"]["annotations"] = {GENERATION_LABEL: predecessor.TOKEN}
+    policy = add(api, "NetworkPolicy", predecessor.POLICY, {}, "private-namespace")
+    policy["metadata"]["labels"] = {GENERATION_LABEL: predecessor.WORKLOAD}
+    template = {"metadata": {"labels": {GENERATION_LABEL: predecessor.TOKEN}}, "spec": {}}
+    kinds = ("Deployment", "DaemonSet", "ReplicaSet", "Job", "StatefulSet")
+    add(api, "StatefulSet", "example", {"template": {}}, "other")
+    for kind in kinds:
+        api[kind][0]["spec"]["template"]["metadata"] = template["metadata"]
+    add(api, "CronJob", "example", {"jobTemplate": {"spec": {"template": template}}}, "other")
+
+    blockers = []
+    summary = check.admission(api, indexed(api), blockers)
+    assert blockers == ["bootstrap-admission-review"] and summary["fail_closed_candidates"] == 1
+    assert len(summary["webhook_review"][0]["request_matches"]) == 40
+    review = summary["kyverno_generation_protection"]
+    assert review["registration"] == "matched"
+    assert review["objects"] == {"total": len(indexed(api)), "matches": 2, "unknown": 0,
+                                 "matches_by_kind": {"NetworkPolicy": 1, "Node": 1}}
+    assert review["pod_templates"] == {"total": sum(len(api[k]) for k in kinds) + 1, "matches": 6, "unknown": 0,
+                                       "matches_by_kind": dict.fromkeys((*kinds, "CronJob"), 1)}
+    paths = {path.split("/", 2)[2] for path in ACTION.reader.PATHS.values()}
+    updates = {version + "/" + resource.split("/")[0] for _, version, resource, operations in check.REVIEW_REQUESTS
+               if "UPDATE" in operations}
+    assert review["uncollected_updates"] == sorted(updates - paths)
+    predecessor.assert_sanitized(summary)
+    assert GENERATION_LABEL not in json.dumps(summary) and "private-namespace" not in json.dumps(summary)
+
+
+def test_generation_review_distinguishes_incomplete_labels_from_absence(api):
+    config = add_generation_hook(api)
+    hook, = config["webhooks"]
+    del hook["namespaceSelector"], hook["rules"][0]["scope"]  # Before API defaulting.
+    api["Job"][0]["spec"]["template"]["metadata"] = {"labels": {GENERATION_LABEL: ""}}
+    api["IPAMHandle"][0]["metadata"]["labels"] = {GENERATION_LABEL: False}
+    api["ReplicaSet"][0]["spec"]["template"] = None
+    add(api, "CronJob", "example", {"jobTemplate": {"metadata": {"labels": {GENERATION_LABEL: predecessor.TOKEN}}}},
+        "other")
+    blockers = []
+    review = check.admission(api, indexed(api), blockers)["kyverno_generation_protection"]
+    assert blockers == ["bootstrap-admission-review"] and review["registration"] == "matched"
+    assert review["objects"]["unknown"] == 1 and review["objects"]["matches"] == 0
+    assert review["pod_templates"]["unknown"] == 2 and review["pod_templates"]["matches"] == 1
+    predecessor.assert_sanitized(review)
+
+
+def test_generation_review_requires_unique_pinned_registration_without_changing_gate(api):
+    config = add_generation_hook(api)
+    for change, expected, blocked in (
+        (lambda c, h: c["metadata"].update(name=predecessor.TOKEN), "absent", True),
+        (lambda c, h: h.update(name=predecessor.TOKEN), "absent", True),
+        (lambda c, h: c["webhooks"].append(h), "ambiguous", True),
+        (lambda c, h: c["metadata"].update(deletionTimestamp=predecessor.TOKEN), "mismatch", True),
+        (lambda c, h: h.update(objectSelector={}), "selector-mismatch", True),
+        (lambda c, h: h["objectSelector"]["matchExpressions"][0].update(operator="DoesNotExist"), "selector-mismatch", True),
+        (lambda c, h: h["objectSelector"].update(matchLabels={"x": predecessor.TOKEN}), "selector-mismatch", True),
+        (lambda c, h: h.update(namespaceSelector={"matchLabels": {"x": predecessor.POLICY}}), "mismatch", True),
+        (lambda c, h: h.update(matchConditions=[{"expression": predecessor.WORKLOAD}]), "mismatch", True),
+        (lambda c, h: h["clientConfig"]["service"].update(path="/policyvalidate"), "mismatch", True),
+        (lambda c, h: h["clientConfig"]["service"].update(port=443.0), "mismatch", True),
+        (lambda c, h: h.update(clientConfig={"url": predecessor.TOKEN}), "mismatch", True),
+        (lambda c, h: h["clientConfig"].update(caBundle=""), "mismatch", True),
+        (lambda c, h: h["rules"][0].update(resources=["*"]), "mismatch", True),
+        (lambda c, h: h["rules"].append(POD_RULE), "mismatch", True),
+        (lambda c, h: h.update(timeoutSeconds=10.0), "mismatch", True),
+        (lambda c, h: h.update(matchPolicy="Exact"), "mismatch", True),
+        (lambda c, h: h.update(failurePolicy="Ignore"), "mismatch", False),
+        (lambda c, h: h["rules"][0].update(operations=["CONNECT"]), "mismatch", False),
+    ):
+        candidate = deepcopy(config)
+        change(candidate, candidate["webhooks"][0])
+        api["ValidatingWebhookConfiguration"][-1] = candidate
+        blockers = []
+        summary = check.admission(api, indexed(api), blockers)
+        assert summary["kyverno_generation_protection"] == {"registration": expected}
+        assert blockers == (["bootstrap-admission-review"] if blocked else [])
+        predecessor.assert_sanitized(summary)
 
 
 def test_webhook_review_pairs_operations_with_matching_requests_and_redacts_inputs(api):
@@ -713,7 +813,9 @@ def test_generated_reader_uses_only_complete_local_gets(api, target, guest, monk
     assert snapshot(target.root) == before
 
 
-@pytest.mark.parametrize("case", ["observed", "late-disagreement", "blocked", "incomplete", "diagnostics", "policy-input-drift"])
+@pytest.mark.parametrize("case", [
+    "observed", "late-disagreement", "blocked", "incomplete", "diagnostics", "generation", "policy-input-drift",
+])
 def test_shipped_qualification(shipped, api, case):
     run, (variables, observations) = shipped
     for name in HOSTS[4:]:
@@ -739,6 +841,8 @@ def test_shipped_qualification(shipped, api, case):
             pdb = add(api, "PodDisruptionBudget", "private-budget", {"selector": {}, "maxUnavailable": 1}, "kyverno",
                       status={"observedGeneration": 1, "disruptionsAllowed": 1})
             pdb["metadata"]["generation"] = 1
+        if case == "generation":
+            add_generation_hook(api)
         if case == "diagnostics":
             add(api, "MutatingWebhookConfiguration", predecessor.TOKEN, webhooks=None)
             pdb = add(api, "PodDisruptionBudget", "private-budget", {"selector": {}}, "kyverno",
@@ -790,10 +894,17 @@ def test_shipped_qualification(shipped, api, case):
     else:
         result.assert_failure()
         assert "Overall: FAIL" in result.stdout
+        if case == "generation":
+            assert result.stdout.count("kyverno_generation_protection:") == 1
+            assert "registration: matched" in result.stdout and "observations_complete: true" in result.stdout
+            assert result.stdout.count("matches: 0") == 2 and "v1/secrets" in result.stdout
+            assert GENERATION_LABEL not in result.stdout and "protect-generation-labels" not in result.stdout
+            predecessor.assert_sanitized(result.stdout + result.stderr)
         if case == "diagnostics":
             assert result.stdout.count("route_failure: peer-json") == result.stdout.count("route_peer: 3") == 6
             assert result.stdout.count("admission_failure: webhook-list") == result.stdout.count("pdb_review:") == 1
             assert "selected_pods: 1" in result.stdout and "kyverno-admission: 1" in result.stdout
             assert "workload-disruption" in result.stdout
         assert {"late-disagreement": "server-evidence-disagreement", "blocked": "agent-image-cache-review",
+                "generation": "bootstrap-admission-review",
                 "incomplete": "incomplete-cohort-evidence", "diagnostics": "incomplete-cohort-evidence"}[case] in result.stdout

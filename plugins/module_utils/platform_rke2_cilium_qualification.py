@@ -25,6 +25,8 @@ OPERATOR_TOLERATIONS = {
     "node.kubernetes.io/not-ready", "node.cloudprovider.kubernetes.io/uninitialized", "node.cilium.io/agent-not-ready",
 }
 KYVERNO = "kyverno/kyverno-svc"
+GENERATION_HOOK = "protect-generation-labels.kyverno.svc"
+GENERATION_SELECTOR = {"matchExpressions": [{"key": "generate.kyverno.io/policy-name", "operator": "Exists"}]}
 BOOTSTRAP_NAMESPACES = ("kube-system", "tigera-operator", "calico-system")
 CHART_NAMESPACE = "cilium-secrets"
 REVIEW_LIMIT = 8
@@ -511,6 +513,70 @@ def webhook_review(config, hook, kyverno, labels):
             "namespace_selector_matches": namespaces, "request_matches": request_matches(hook["rules"], namespaces)}
 
 
+def generation_registration(hook):
+    """Compare the Kyverno v1.19.2 hook, allowing Kubernetes to default namespaceSelector and scope."""
+    client = hook["clientConfig"]
+    if not isinstance(client, dict) or len(hook["rules"]) != 1:
+        return False
+    bundle = client.get("caBundle")
+    if (not isinstance(bundle, str) or not bundle.strip() or type(client.get("service", {}).get("port")) is not int
+            or type(hook.get("timeoutSeconds")) is not int):
+        return False
+    observed = {"namespaceSelector": {}, "matchConditions": [], **hook}
+    observed["rules"] = [{"scope": "*", **hook["rules"][0]}]
+    return observed == {
+        "name": GENERATION_HOOK, "failurePolicy": "Fail", "matchPolicy": "Equivalent",
+        "sideEffects": "None", "timeoutSeconds": 10, "admissionReviewVersions": ["v1"],
+        "clientConfig": {"caBundle": bundle, "service": {
+            "namespace": "kyverno", "name": "kyverno-svc", "path": "/protect-generation-labels", "port": 443}},
+        "rules": [{"apiGroups": ["*"], "apiVersions": ["*"], "resources": ["*/*"], "scope": "*",
+                   "operations": ["CREATE", "UPDATE"]}],
+        "namespaceSelector": {}, "matchConditions": [], "objectSelector": GENERATION_SELECTOR,
+    }
+
+
+def generation_counts(objects, *, templates):
+    total = unknown = 0
+    matches = Counter()
+    for obj in objects.values():
+        kind = obj["kind"]
+        if templates and kind not in ("Deployment", "DaemonSet", "ReplicaSet", "StatefulSet", "Job", "CronJob"):
+            continue
+        total += 1
+        try:
+            if templates:
+                if kind == "CronJob":
+                    obj = obj["spec"]["jobTemplate"]
+                obj = obj["spec"]["template"]
+            if selects(GENERATION_SELECTOR, obj.get("metadata", {}).get("labels", {})):
+                matches[kind] += 1
+        except ERRORS:
+            unknown += 1
+    return {"total": total, "matches": sum(matches.values()), "unknown": unknown,
+            "matches_by_kind": dict(sorted(matches.items()))}
+
+
+def generation_review(objects):
+    """Inspect the dedicated hook independently of the bounded candidate sample and the admission gate."""
+    config = objects.get("ValidatingWebhookConfiguration//kyverno-resource-validating-webhook-cfg", {})
+    hooks = [hook for hook in config.get("webhooks", []) if hook.get("name") == GENERATION_HOOK]
+    if len(hooks) != 1:
+        return {"registration": "ambiguous" if hooks else "absent"}
+    hook, = hooks
+    if hook.get("objectSelector") != GENERATION_SELECTOR:
+        return {"registration": "selector-mismatch"}
+    if config["metadata"].get("deletionTimestamp") is not None or not generation_registration(hook):
+        return {"registration": "mismatch"}
+    return {
+        "registration": "matched",
+        "objects": generation_counts(objects, templates=False),
+        "pod_templates": generation_counts(objects, templates=True),
+        # REVIEW_REQUESTS with UPDATE but no corresponding list in the fixed reader.
+        "uncollected_updates": ["apiextensions.k8s.io/v1/customresourcedefinitions", "cilium.io/v2/ciliumnodes",
+                                "coordination.k8s.io/v1/leases", "v1/configmaps", "v1/secrets"],
+    }
+
+
 def kyverno_endpoints(api, objects, deployment, progress):
     progress.stage = "kyverno-service"
     service = preflight.get(objects, "Service", "kyverno-svc", "kyverno")
@@ -650,6 +716,7 @@ def _admission(api, objects, blockers, progress):
             labels[ns] = objects.get("Namespace//" + ns, {}).get("metadata", {}).get("labels")
         review = (kyverno_closed + other_closed + ignored)[:REVIEW_LIMIT]
         counts["webhook_review"] = [webhook_review(config, hook, kyverno, labels) for config, hook, kyverno in review]
+    counts["kyverno_generation_protection"] = generation_review(objects)
     progress.stage = "policy-binding"
     for binding in api["ValidatingAdmissionPolicyBinding"]:
         spec = binding["spec"]

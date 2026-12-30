@@ -191,6 +191,8 @@ For a blocked run, read the node summaries before the final assertion:
   The report checks direct rule matches, including wildcards. Review equivalent
   API versions when `match_policy` is `Equivalent`. True `object_selector` or
   `match_conditions` flags require separate evaluation of labels or CEL.
+  For `protect-generation-labels.kyverno.svc`, see the
+  [Kyverno generation label check](#kyverno-generation-label-check).
   Empty `request_matches` cannot clear the broader gate. A matching `Fail` hook
   may prevent bootstrap if its only endpoint depends on ordinary Pod networking,
   even when a policy would permit the request.
@@ -232,6 +234,34 @@ rules and UDP delivery, SELinux access under the real workload identities,
 image pulls, hook DNS and Service routing, issuer isolation, traffic recovery
 and independent rollback untested. Keep the [traffic suite](rke2-operations.md#workload-network-smoke)
 and [independent status](rke2-cilium-migration-status.md) separate.
+
+### Kyverno Generation Label Check
+
+Read `admission.kyverno_generation_protection` even if `webhook_review` reached
+its eight-entry limit. Kyverno `v1.19.2` [registers this webhook](https://github.com/kyverno/kyverno/blob/e63308f1e16c05cd009ac4864be6ec25c66b49be/pkg/controllers/webhook/generation_protection.go#L11-L37)
+independently of workload policies. Its rule covers CREATE and UPDATE across
+resources and subresources. The API server calls it only when the object has
+the `generate.kyverno.io/policy-name` label, including an empty value. For
+UPDATE, [either the old or the new object can match](https://github.com/k3s-io/kubernetes/blob/e062a219b4ebf46380fd00920a3fb2ce4df59a82/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/object/matcher.go#L50-L61).
+
+`registration: matched` means `kyverno-resource-validating-webhook-cfg`
+contains exactly one `protect-generation-labels.kyverno.svc` entry with the
+pinned selector, rules, Service route and admission settings. The check requires
+a nonempty CA bundle; it cannot establish TLS trust or reachability. Review the
+registration for `absent`, `ambiguous`, `selector-mismatch` or `mismatch`.
+Only a match produces counts:
+
+- `objects` covers every object in the [existing API lists](../roles/rke2/files/cilium_qualify.py)
+  across all namespaces and cluster scope. `pod_templates` separately covers
+  Deployments, DaemonSets, ReplicaSets, StatefulSets, Jobs and CronJobs.
+  Each reports `total`, `matches`, `matches_by_kind` and `unknown`. A template
+  match describes labels a controller could put on a Pod. Unreadable labels
+  or missing templates count as `unknown` and prevent a conclusion of absence.
+- `uncollected_updates` lists reviewed UPDATE targets without direct collection:
+  CRDs, CiliumNodes, Leases, ConfigMaps and Secrets. No additional reads occur.
+
+Zero matches cannot establish the labels on future requests, including changes
+made during admission. The diagnostic never clears `bootstrap-admission-review`.
 
 ## What Is Observed
 
