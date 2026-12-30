@@ -73,7 +73,6 @@ def allocations(api, order):
 
 @pytest.fixture
 def api(evidence, monkeypatch):
-    monkeypatch.setattr(policies, "CANDIDATES", TUNNELS[:3])
     monkeypatch.setattr(check.preflight, "CHARTS", SYNTHETIC_DIGESTS)
     snapshot = evidence[1][SERVERS[0]]["cluster"]
     api = {kind: [] for kind in ACTION.reader.PATHS}
@@ -174,24 +173,83 @@ def test_only_allowlisted_failure_stages_cross_action_boundary(api, evidence):
         indexed(api)
 
 
-def test_six_consistent_owner_permutations_remain_distinguishable(api):
-    for i in range(7):
-        add(api, "NetworkPolicy", "bastion-token-issuer" if not i else f"other-{i}", {}, "bastion-system")
-    reference = {"nodes": NODES, "pool": "10.42.0.0/16", "candidates": TUNNELS[:3], "policies": {
-        "bastion-system/" + o["metadata"]["name"]: policies.ACTION.policy.spec_digest({}) for o in api["NetworkPolicy"]}}
+def policy_reference(api):
+    for i in range(4):
+        add(api, "NetworkPolicy", f"runner-{i}", {}, f"namespace-{i}")
+    return {"nodes": NODES, "pool": "10.42.0.0/16", "policies": {
+        f"namespace-{i}/runner-{i}": check.policy.digest({}) for i in range(4)}}
+
+
+def test_all_six_tunnel_owners_are_verified_and_distinguishable(api):
+    reference = policy_reference(api)
+    snapshot = SimpleNamespace(listing=lambda path, kind: api[kind], Rejected=ValueError)
     seen = set()
-    for owners in permutations(SERVERS):
-        allocations(api, [*owners, *HOSTS[3:]])
-        previous = policies.ACTION.policy.observe(SimpleNamespace(listing=lambda path, kind: api[kind], Rejected=ValueError),
-                                                  reference)
-        assert previous["issuer_sources"] == ["tunnel"] * 3
+    for owners in permutations(HOSTS):
+        allocations(api, owners)
+        ip = f"10.42.{owners.index(HOSTS[-1])}.2"
+        api["Pod"][-1]["status"].update(podIP=ip, podIPs=[{"ip": ip}])
+        report = policies.ACTION.policy.observe(snapshot, reference)
+        assert policies.ACTION.validate_report(report)
         blockers = []
         current = check.ownership(api, indexed(api), MEMBERS, reference, blockers)
-        assert not blockers and current["issuer_tunnel_owners"] == [sorted(HOSTS).index(n) + 1 for n in owners]
+        assert not blockers and current["policies"] == report["policies"]
+        assert current["tunnel_owners"] == report["tunnel_owners"] == [sorted(HOSTS).index(n) + 1 for n in owners]
+        assert current["tunnel_mapping_sha256"] == report["tunnel_mapping_sha256"]
         assert current["allocated_tunnels"] == 6 and current["allocated_pods"] == 1
         assert not any(v in json.dumps(current) for v in (*TUNNELS, *HOSTS, *NODES.values(), "cni-handle"))
         seen.add(current["tunnel_ownership_sha256"])
-    assert len(seen) == 6
+    assert len(seen) == 720
+
+
+def test_ownership_binds_addresses_and_nodes_independently_of_list_order(api):
+    reference = policy_reference(api)
+    snapshot = SimpleNamespace(listing=lambda path, kind: api[kind], Rejected=ValueError)
+
+    def evidence():
+        report = policies.ACTION.policy.observe(snapshot, reference)
+        current = check.ownership(api, indexed(api), MEMBERS, reference, [])
+        assert policies.ACTION.validate_report(report)
+        assert all(current[key] == value for key, value in report.items())
+        return current
+
+    original = evidence()
+    # Moving one tunnel within its block leaves all six ordinal positions unchanged.
+    api["Node"][0]["metadata"]["annotations"][policies.TUNNEL] = "10.42.0.3"
+    block = api["IPAMBlock"][0]["spec"]
+    block["allocations"][1], block["allocations"][3] = None, 0
+    block["unallocated"].remove(3)
+    block["unallocated"].append(1)
+    moved = evidence()
+    assert moved["tunnel_owners"] == original["tunnel_owners"]
+    assert moved["tunnel_mapping_sha256"] != original["tunnel_mapping_sha256"]
+    assert moved["tunnel_ownership_sha256"] != original["tunnel_ownership_sha256"]
+    for rows in api.values():
+        rows.reverse()
+    assert evidence() == moved
+    api["Node"][0]["metadata"]["uid"] = "replacement"
+    replacement = evidence()
+    assert replacement["tunnel_mapping_sha256"] != moved["tunnel_mapping_sha256"]
+    assert replacement["tunnel_ownership_sha256"] != moved["tunnel_ownership_sha256"]
+    indexed(api)["Namespace//kube-system"]["metadata"]["uid"] = "other-cluster"
+    assert evidence()["tunnel_ownership_sha256"] != replacement["tunnel_ownership_sha256"]
+
+
+def test_unadvertised_seventh_vxlan_allocation_blocks_both_checks(api):
+    reference = policy_reference(api)
+    block = api["IPAMBlock"][0]["spec"]
+    block["allocations"][3] = 0
+    block["unallocated"].remove(3)
+    api["IPAMHandle"][0]["spec"]["block"][block["cidr"]] = 2
+    snapshot = SimpleNamespace(listing=lambda path, kind: api[kind], Rejected=ValueError)
+    report = policies.ACTION.policy.observe(snapshot, reference)
+    assert report["policies"]["matched"] == 4 and report["tunnel_owners"] is None
+    assert not policies.ACTION.validate_report(report)
+    with pytest.raises(ValueError):
+        check.ownership(api, indexed(api), MEMBERS, reference, [])
+
+
+def test_incomplete_allocation_evidence_fails_closed(api):
+    reference = policy_reference(api)
     for fault in ("annotation", "affinity", "affinity-type", "slot", "handle", "handle-key", "orphan", "free", "duplicate-pod"):
         bad = deepcopy(api)
         if fault == "annotation":
@@ -329,14 +387,14 @@ def test_pdb_spec_diagnostics_are_typed_and_do_not_decide_headroom(api):
 
 
 def test_pdb_selection_uses_pod_labels_and_both_controller_identities(api, monkeypatch):
-    ns = "bastion-system"
+    ns = "calico-system"
     pdb = add(api, "PodDisruptionBudget", predecessor.POLICY, {}, ns,
               status={"observedGeneration": 1, "disruptionsAllowed": 0})
     pdb["metadata"]["generation"] = 1
-    dep = add(api, "Deployment", "bastion-token-issuer", {"template": {}}, ns)
+    dep = indexed(api)["Deployment/calico-system/calico-typha"]
     rs = add(api, "ReplicaSet", predecessor.WORKLOAD, {}, ns)
     pod = add(api, "Pod", predecessor.TOKEN, {}, ns, status=READY)
-    pod["metadata"]["labels"] = api["Pod"][0]["metadata"]["labels"] = {"app": "issuer"}
+    pod["metadata"]["labels"] = api["Pod"][0]["metadata"]["labels"] = {"app": "typha"}
     for child, parent in ((pod, rs), (rs, dep)):
         child["metadata"]["ownerReferences"] = [{"controller": True, "apiVersion": "apps/v1", "kind": parent["kind"],
                                                   "name": parent["metadata"]["name"], "uid": parent["metadata"]["uid"]}]
@@ -350,10 +408,10 @@ def test_pdb_selection_uses_pod_labels_and_both_controller_identities(api, monke
         return review["selected_pods"], review["selected_pod_owners"]
 
     assert selection() == (0, {})  # Omitted policy/v1 selector.
-    pdb["spec"]["selector"] = {"matchLabels": {"app": "issuer"}}
-    assert selection() == (1, {"issuer": 1})
+    pdb["spec"]["selector"] = {"matchLabels": {"app": "typha"}}
+    assert selection() == (1, {"typha": 1})
     pdb["spec"]["selector"] = {"matchExpressions": [{"key": "app", "operator": "Exists"}]}
-    assert selection() == (1, {"issuer": 1})
+    assert selection() == (1, {"typha": 1})
     ref, = rs["metadata"]["ownerReferences"]
     for bad in ({"uid": "stale"}, {"controller": 1}, {"apiVersion": "apps/v1beta1"}, {"kind": "DaemonSet"}):
         with monkeypatch.context() as patch:
@@ -365,7 +423,7 @@ def test_pdb_selection_uses_pod_labels_and_both_controller_identities(api, monke
         assert selection() == (1, {"unattributed": 1})
     extra["metadata"]["ownerReferences"] = [dict(pod["metadata"]["ownerReferences"][0], uid="stale")]
     pdb["spec"]["selector"] = {}
-    assert selection() == (2, {"issuer": 1, "unattributed": 1})
+    assert selection() == (2, {"typha": 1, "unattributed": 1})
     for selector in ({"matchLabels": {"missing": None}}, {"matchExpressions": {}}):
         pdb["spec"]["selector"] = selector
         assert selection() == (None, None)
@@ -420,7 +478,7 @@ def test_generation_review_counts_existing_objects_and_pod_templates_separately(
     blockers = []
     summary = check.admission(api, indexed(api), blockers)
     assert blockers == ["bootstrap-admission-review"] and summary["fail_closed_candidates"] == 1
-    assert len(summary["webhook_review"][0]["request_matches"]) == 40
+    assert len(summary["webhook_review"][0]["request_matches"]) == 38
     review = summary["kyverno_generation_protection"]
     assert review["registration"] == "matched"
     assert review["objects"] == {"total": len(indexed(api)), "matches": 2, "unknown": 0,
@@ -507,7 +565,7 @@ def test_webhook_review_pairs_operations_with_matching_requests_and_redacts_inpu
         "name_sha256": check.core.sha(f"MutatingWebhookConfiguration/{predecessor.TOKEN}/{predecessor.WORKLOAD}"),
         "object_selector": True, "match_conditions": True,
         "namespace_selector_matches": {"kube-system": False, "tigera-operator": True, "calico-system": False,
-                                       "cilium-secrets": False, "kyverno": False, "bastion-system": None},
+                                        "cilium-secrets": False, "kyverno": False},
         "request_matches": {"tigera-operator/v1/pods": ["CREATE"], "tigera-operator/batch/v1/jobs": ["CREATE"],
                             "cluster/apiextensions.k8s.io/v1/customresourcedefinitions": ["DELETE"]},
     }
@@ -538,10 +596,9 @@ def test_webhook_review_is_bounded_and_keeps_conservative_blockers(api):
     assert "CREATE" in matches["kube-system/apps/v1/daemonsets"]
     assert "CREATE" in matches["cilium-secrets/rbac.authorization.k8s.io/v1/roles"]
     assert "CREATE" in matches["kyverno/v1/pods"]
-    # No bastion namespace object in this fixture. Empty and omitted selectors need no labels.
     for row in others:
-        assert row["namespace_selector_matches"]["bastion-system"] is True
-        assert "UPDATE" in row["request_matches"]["bastion-system/networking.k8s.io/v1/networkpolicies"]
+        assert "bastion-system" not in row["namespace_selector_matches"]
+        assert not any(k.startswith("bastion-system/") for k in row["request_matches"])
     predecessor.assert_sanitized(summary)
     for hook in ignored[:8]:
         hook["failurePolicy"] = "Fail"
@@ -554,8 +611,6 @@ def test_webhook_review_is_bounded_and_keeps_conservative_blockers(api):
 
 def test_webhook_review_respects_scope_subresources_and_namespace_object_labels(api):
     base = api["ValidatingWebhookConfiguration"][0]["webhooks"][0]
-    ns = add(api, "Namespace", "bastion-system")
-    ns["metadata"]["labels"] = {"kubernetes.io/metadata.name": "bastion-system"}
     hook = dict(base, failurePolicy="Ignore", rules=[
         dict(POD_RULE, scope="Cluster", resources=["*"], operations=["*"]),
         dict(POD_RULE, scope="Namespaced", resources=["*/status"], operations=["UPDATE"]),
@@ -568,7 +623,6 @@ def test_webhook_review_respects_scope_subresources_and_namespace_object_labels(
     assert row["request_matches"] == {
         "cluster/v1/nodes": ["UPDATE"], "cilium-secrets/v1/namespaces": ["CREATE"],
         "tigera-operator/v1/namespaces": ["DELETE"], "kube-system/v1/services/status": ["UPDATE"],
-        "bastion-system/networking.k8s.io/v1/networkpolicies": ["UPDATE"],
     }
     hook["namespaceSelector"] = {"matchLabels": {"kubernetes.io/metadata.name": "kyverno"}}
     row, = check.admission(api, indexed(api), blockers)["webhook_review"]
@@ -699,7 +753,8 @@ def test_qualification_requires_all_rows_and_matching_server_views(api):
     assert check.report(MEMBERS, rows)["observations_complete"] is False
 
 
-def test_refuse_before_connectivity(repo_root, isolated_test_dir, command_runner):
+@pytest.mark.parametrize("route", [ROUTE, policies.ROUTE])
+def test_refuse_before_connectivity(repo_root, isolated_test_dir, command_runner, route):
     for i, fault in enumerate(("not-ci", "extra", "missing-agent", "five-servers", "transport-override")):
         inventory = cohort()
         if fault == "missing-agent":
@@ -712,7 +767,7 @@ def test_refuse_before_connectivity(repo_root, isolated_test_dir, command_runner
             transport["rke2_cni"] = "cilium"
         root = isolated_test_dir / str(i)
         root.mkdir()
-        result, calls = run_launcher(repo_root, root, command_runner, ROUTE, fake=STUB, values=transport,
+        result, calls = run_launcher(repo_root, root, command_runner, route, fake=STUB, values=transport,
                                      args=("--node", "server1") if fault == "extra" else (),
                                      environment=CI | {"GITLAB_CI": "false" if fault == "not-ci" else "true",
                                                        "INVENTORY": json.dumps(inventory), "TRANSPORT": json.dumps(transport)})
@@ -814,14 +869,11 @@ def test_generated_reader_uses_only_complete_local_gets(api, target, guest, monk
 
 
 @pytest.mark.parametrize("case", [
-    "observed", "late-disagreement", "blocked", "incomplete", "diagnostics", "generation", "policy-input-drift",
+    "observed", "late-disagreement", "blocked", "incomplete", "diagnostics", "generation", "policy-input-drift", "retained-policy",
 ])
 def test_shipped_qualification(shipped, api, case):
     run, (variables, observations) = shipped
-    for name in HOSTS[4:]:
-        variables[name] = dict(variables["agent1"], ansible_host=NODES[name])
-        obs = observations[name] = deepcopy(observations["agent1"])
-        obs["config"] = obs["config"].replace("agent1", name).replace(NODES["agent1"], NODES[name])
+    policies.six_nodes(variables, observations)
     for row in variables.values():
         row.update(rke2_rpm_el_major="10", rke2_kube_vip_enabled=True, rke2_kube_vip_api_vip=VIP, rke2_tls_sans=[VIP])
 
@@ -829,8 +881,7 @@ def test_shipped_qualification(shipped, api, case):
         if case == "observed":
             inventory["all"]["vars"]["rke2_external_kong"] = dict(
                 EXTERNAL_KONG, release="private-release", namespace="private-namespace")
-        path, specs = policies.setup_case(root, inventory, hostvars,
-                                          "changed-chart-input" if case == "policy-input-drift" else "matches", inputs_only=True)
+        path, specs = policies.setup_case(root, inventory, hostvars, case, inputs_only=True)
         for obj in specs:
             add(api, "NetworkPolicy", obj["metadata"]["name"], obj["spec"], obj["metadata"]["namespace"])
         if case == "observed":
@@ -874,13 +925,15 @@ def test_shipped_qualification(shipped, api, case):
     reads = [e["host"] for e in events if e.get("kind") == "qualify"]
     assert not any(word in result.stdout + result.stderr for word in (
         *TUNNELS, *NODES.values(), "198.51.100.7", "foreign-private-uid", "cni-handle",
-        "private-release", "private-namespace", "private-budget"))
+        "private-release", "private-namespace", "private-budget", "bastion-token-issuer", "issuer_tunnel_owners",
+        "issuer-and-workload-traffic"))
     if case == "policy-input-drift":
         result.assert_failure()
         assert not reads and "reviewed-policy-inputs" in result.stdout
         return
     assert sorted(reads) == sorted(HOSTS), result.diagnostics()
-    assert "issuer_tunnel_owners" in result.stdout and "migration_authorized: false" in result.stdout, result.diagnostics()
+    assert "tunnel_owners:" in result.stdout and "migration_authorized: false" in result.stdout, result.diagnostics()
+    assert "matched: 4" in result.stdout and "allocated_tunnels: 6" in result.stdout
     if case == "observed":
         result.assert_success()
         assert result.stdout.count("webhook_review:") == result.stdout.count("pdb_review:") == 1
@@ -906,5 +959,5 @@ def test_shipped_qualification(shipped, api, case):
             assert "selected_pods: 1" in result.stdout and "kyverno-admission: 1" in result.stdout
             assert "workload-disruption" in result.stdout
         assert {"late-disagreement": "server-evidence-disagreement", "blocked": "agent-image-cache-review",
-                "generation": "bootstrap-admission-review",
+                "generation": "bootstrap-admission-review", "retained-policy": "calico-policy-drift",
                 "incomplete": "incomplete-cohort-evidence", "diagnostics": "incomplete-cohort-evidence"}[case] in result.stdout

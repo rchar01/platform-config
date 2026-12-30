@@ -1,5 +1,5 @@
 ---
-- name: Compare Calico predecessor policies and observe issuer source addresses
+- name: Compare Deployment Runner policies and verify Calico tunnel ownership
   hosts: rke2_cluster
   gather_facts: false
   become: true
@@ -23,18 +23,18 @@
       ansible.builtin.assert:
         that: rke2_calico_policy_scope.observed is sameas true
 
-    - name: Compare the reviewed policies and address owners through the bootstrap API
+    - name: Check all policies and six tunnel allocations through the bootstrap API
       platform_rke2_calico_policy_check: {}
       register: rke2_calico_policy_observation
       no_log: true
       when: inventory_hostname == rke2_calico_policy_leader
 
-    - name: Report only policy counts and issuer source classes in reviewed order
+    - name: Report policy counts, tunnel owner positions and the mapping digest
       ansible.builtin.debug:
         msg: "{{ rke2_calico_policy_observation.report }}"
       when: inventory_hostname == rke2_calico_policy_leader
 
-    - name: Require matching policies and complete issuer address evidence
+    - name: Require four matching Runner policies and six verified tunnel owners
       ansible.builtin.assert:
         that: hostvars[rke2_calico_policy_leader].rke2_calico_policy_observation.complete is sameas true
         fail_msg: >-

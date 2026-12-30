@@ -23,7 +23,7 @@ requirements:
 COUNTERS = ("ok", "changed", "failures", "unreachable", "skipped", "rescued", "ignored")
 CNI_ASSERTIONS = {
     "cilium-migration-preflight": "Require complete unblocked observations without authorizing migration",
-    "calico-policy-check": "Require matching policies and complete issuer address evidence",
+    "calico-policy-check": "Require four matching Runner policies and six verified tunnel owners",
     "cilium-migration-status": "Require complete node status observations without accepting migration",
     "cilium-migration-qualify": "Require all six passive observations and no qualification blockers",
 }

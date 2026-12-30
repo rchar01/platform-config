@@ -78,7 +78,7 @@ cannot authorize migration or prove completion.
 | `rke2-ingress-none-plan` | `rke2-ingress-none-apply` | All servers: [journaled Traefik removal](../rke2-ingress-none.md), serial restarts and teardown verification. |
 | `rke2-ingress-none-status` | `rke2-ingress-none-recover` | Inspect retained ingress records; separately authorized forward recovery only. |
 | `rke2-cilium-migration-preflight` | — | Full [Calico predecessor](../rke2-cilium-migration.md) and server quorum inspection. |
-| `rke2-calico-policy-check` | — | All nodes: ping and inventory checks, then [live policy comparison](../rke2-cilium-migration.md#calico-policy-check) through the first server. |
+| `rke2-calico-policy-check` | — | Three servers and three agents: inventory and ping, then [four Runner policies and six tunnel owners](../rke2-cilium-migration.md#calico-policy-check) through the first server. |
 | `rke2-cilium-migration-status` | — | [Three servers and three agents](../rke2-cilium-migration-status.md): independent observations, possibly partial. |
 | `rke2-cilium-migration-qualify` | — | [Passive Cilium prerequisites](../rke2-cilium-migration.md#passive-qualification) on all six Calico nodes, including admission dependencies and tunnel ownership. |
 | `rke2-calico-mtu-canary-plan` | `rke2-calico-mtu-canary-apply` | One selected server: [MTU file SELinux policy](../rke2-calico-mtu-canary.md) and protected transaction evidence. |

@@ -31,7 +31,6 @@ BOOTSTRAP_NAMESPACES = ("kube-system", "tigera-operator", "calico-system")
 CHART_NAMESPACE = "cilium-secrets"
 REVIEW_LIMIT = 8
 PDB_DEPLOYMENTS = {
-    "Deployment/bastion-system/bastion-token-issuer": "issuer",
     "Deployment/calico-system/calico-kube-controllers": "calico-controllers",
     "Deployment/calico-system/calico-typha": "typha",
     "Deployment/kube-system/rke2-coredns-rke2-coredns": "coredns",
@@ -127,7 +126,7 @@ def ownership(api, objects, cohort, reference, blockers):
     # Reuse the policy reader against these exact lists. A second GET could mix two allocation generations.
     snapshot = SimpleNamespace(listing=lambda path, kind: api[kind])
     counts = policy.compare_policies(snapshot, reference["policies"])
-    if counts["matched"] != 7 or counts["unexpected"]:
+    if counts["matched"] != policy.POLICY_COUNT or counts["unexpected"]:
         blockers.append("calico-policy-drift")
     nodes, pool = reference["nodes"], ipaddress.IPv4Network(reference["pool"])
     tunnels = policy.tunnel_addresses(snapshot, nodes, pool)
@@ -136,31 +135,22 @@ def ownership(api, objects, cohort, reference, blockers):
         status = pod["status"]
         if not pod["spec"].get("hostNetwork") and status["phase"] in ("Pending", "Running") and status.get("podIP"):
             require(pods[status["podIP"]] is not None)
-    blocks = policy.allocation_blocks(snapshot, nodes, pool)
+    blocks, allocated = policy.allocations(snapshot, nodes, pool)
+    evidence = policy.tunnel_evidence(tunnels, pods, allocated)
     affinities = {}
     for obj in api["BlockAffinity"]:
         spec = obj["spec"]
         require(not obj["metadata"].get("deletionTimestamp") and spec["state"] == "confirmed"
                 and spec["deleted"] == "false" and spec.get("type", "host") == "host" and spec["cidr"] not in affinities)
         affinities[spec["cidr"]] = "host:" + spec["node"]
-    require(affinities == {str(net): block["affinity"] for net, block in blocks.items()})
+    require(affinities == blocks)
 
-    allocated, handles = set(), Counter()
-    for subnet, block in blocks.items():
-        require(subnet.prefixlen == 26)
-        free = block["unallocated"]
-        require(all(type(i) is int for i in free)
-                and sorted(free) == [i for i, index in enumerate(block["allocations"]) if index is None])
-        for i, index in enumerate(block["allocations"]):
-            if index is None:
-                continue
-            address = str(subnet[i])
-            require(policy.classify(address, tunnels, pods, {subnet: block}) in ("pod", "tunnel"))
-            handle = block["attributes"][index]["handle_id"]
-            require(isinstance(handle, str) and handle)
-            handles[handle, str(subnet)] += 1
-            allocated.add(address)
-    require(allocated == set(tunnels) | {ip for ip, owner in pods.items() if owner is not None})
+    handles = Counter()
+    require(allocated.keys() == tunnels.keys() | {ip for ip, owner in pods.items() if owner is not None})
+    for address, (cidr, handle, owner) in allocated.items():
+        if address not in tunnels:
+            require(pods[address] == (owner.get("namespace"), owner.get("pod"), owner["node"]))
+        handles[handle, cidr] += 1
     reported, handle_ids = {}, set()
     for obj in api["IPAMHandle"]:
         spec = obj["spec"]
@@ -172,15 +162,10 @@ def ownership(api, objects, cohort, reference, blockers):
             require(type(count) is int and count > 0 and key not in reported)
             reported[key] = count
     require(reported == handles)
-    candidates = reference["candidates"]
-    require(len(set(candidates)) == len(candidates) == 3 and set(candidates) <= tunnels.keys())
-    # Ordinals refer to lexically sorted inventory names. Bind the undisclosed six-node mapping and issuer order too.
-    ordinal = {m["node"]: i for i, m in enumerate(cohort, 1)}
     namespace = preflight.get(objects, "Namespace", "kube-system")
-    issuer = preflight.get(objects, "NetworkPolicy", "bastion-token-issuer", "bastion-system")
-    binding = [namespace["metadata"]["uid"], issuer["metadata"]["uid"], cohort, tunnels, candidates]
+    binding = [namespace["metadata"]["uid"], cohort, evidence["tunnel_mapping_sha256"]]
     return {"policies": counts, "allocated_pods": len(allocated) - len(tunnels), "allocated_tunnels": len(tunnels),
-            "issuer_tunnel_owners": [ordinal[tunnels[ip]] for ip in candidates], "tunnel_ownership_sha256": core.sha(binding)}
+            **evidence, "tunnel_ownership_sha256": core.sha(binding)}
 
 
 def tolerates(toleration, taint):
@@ -463,8 +448,6 @@ REVIEW_REQUESTS = (
     ("kube-system", "apps/v1", "replicasets", ("CREATE", "UPDATE")),
     ("kyverno", "apps/v1", "deployments", ("UPDATE",)),
     ("kyverno", "v1", "pods", ("CREATE", "DELETE")),
-    ("bastion-system", "networking.k8s.io/v1", "networkpolicies", ("UPDATE",)),
-    ("bastion-system", "v1", "pods", ("CREATE", "DELETE")),
 )
 
 
@@ -712,8 +695,7 @@ def _admission(api, objects, blockers, progress):
         blockers.append("kyverno-validation-webhook")
     if counts["bootstrap_candidates"]:
         labels = dict(zip((*BOOTSTRAP_NAMESPACES, CHART_NAMESPACE), namespaces))
-        for ns in ("kyverno", "bastion-system"):
-            labels[ns] = objects.get("Namespace//" + ns, {}).get("metadata", {}).get("labels")
+        labels["kyverno"] = objects.get("Namespace//kyverno", {}).get("metadata", {}).get("labels")
         review = (kyverno_closed + other_closed + ignored)[:REVIEW_LIMIT]
         counts["webhook_review"] = [webhook_review(config, hook, kyverno, labels) for config, hook, kyverno in review]
     counts["kyverno_generation_protection"] = generation_review(objects)
@@ -734,7 +716,7 @@ def _admission(api, objects, blockers, progress):
 def report(cohort, observations):
     summary = {"observations_complete": False, "migration_authorized": False, "status": "blocked",
                "untested": ["udp-8472-and-path-mtu", "selinux-runtime-access", "registry-pulls",
-                            "bootstrap-admission-and-service-paths", "issuer-and-workload-traffic", "independent-recovery"]}
+                            "bootstrap-admission-and-service-paths", "workload-traffic", "independent-recovery"]}
     try:
         require(len(cohort) == len(observations) == 6)
         views = set()

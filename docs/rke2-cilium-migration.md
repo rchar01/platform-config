@@ -51,40 +51,40 @@ file on the nodes. Exclude concurrent lifecycle work and out-of-band changes.
 ## Calico Policy Check
 
 Select `rke2-calico-policy-check` in a separately bound protected web pipeline.
-It uses the same inventory, connectivity and zero-change gates as the preflight.
-After cohort admission, only the canonical bootstrap server reads the API:
+It requires three servers and three agents, full connectivity and zero changes.
+After cohort admission, only the first inventory server reads the API:
 four bounded, strict-TLS GETs for Kubernetes NetworkPolicies, Nodes, Pods and
 Calico IPAMBlocks. It uses no service credentials on the Runner.
 
-The controller renders the four Deployment Runner policies from their existing
-template and effective inventory. The bastion template supplies the API-endpoint
-policy and applies its ordinary namespace and empty-ingress normalization to the
-two chart policies. The private checkout supplies those two reviewed chart
-specs in `calico-policy-charts.json` beside `hosts.yml`, bound to the inventory
-archive SHA-256 and exact native values bytes. Regenerate and review them from
-the corresponding pinned archives when either input changes. The CI job needs
-neither Helm nor the archives.
+The controller renders exactly four Deployment Runner policies from the
+[role template](../roles/rke2_gitlab_deployment_runners/templates/resources.yaml.j2)
+and effective inventory: one manager and one job namespace for each of `apps`
+and `platform`. The four namespaces must be distinct. Neither this check nor
+qualification reads bastion settings, chart references or native values files.
 
 `policies` reports **matched, changed, missing and unexpected** counts by
 namespace/name and complete `networking.k8s.io/v1` spec. Mapping key order
-doesn't affect comparison; list order and scalar types do. Unreadable policy
-evidence reports `null`. `issuer_sources` lists three classes in the order of
-the Pod-range `/32`s in the issuer's `networkPolicy.apiServerProxyCIDRs`.
-The other three entries must match the three control-plane addresses.
+doesn't affect comparison; list order and scalar types do. Require four
+matches and zero drift across the entire cluster. Any fifth policy, including
+a retained bastion policy, fails the check.
 
-| Class | Required evidence on the IPv4 VXLAN-Always predecessor |
-| --- | --- |
-| `pod` | One current non-host-network Pod with that address and matching IPAM slot namespace, Pod name and node. |
-| `tunnel` | Node `projectcalico.org/IPv4VXLANTunnelAddr` and matching allocated slot with VXLAN type, node and handle. |
-| `neither` | No Pod or tunnel claim and an unallocated slot or no containing block in the complete list. |
-| `unknown` | Evidence is incomplete, stale, malformed or conflicting, including failed or paginated reads. |
+Each Node's name and InternalIP must match inventory. Require six distinct
+Node UIDs and six unique `projectcalico.org/IPv4VXLANTunnelAddr` addresses
+in the Pod range. The check requires `/26` blocks, validates each free list
+and requires exactly six VXLAN allocations. Each must agree with the Node
+annotation, allocation type, handle and block affinity. Any conflicting
+Pod claim fails the check.
 
-Drift or an unknown fails the check. A transport failure appears in the phase
-summary; native inventory and SSH diagnostics are suppressed. Raw policies,
-names of unexpected objects and addresses are never part of the assessment.
-The lists are separate API reads: this is a point-in-time ownership check, not
-packet-source attribution, proof of issuer isolation, positive API proxy access
-or migration authorization.
+`tunnel_owners` lists the six owners in **ascending numeric IPv4 address
+order**. Each number is the owner's one-based position in the lexically
+sorted Kubernetes Node names. Compare `tunnel_mapping_sha256` across both
+jobs to detect changes to the addresses, Node names or Node UIDs even when
+the owner positions stay the same.
+
+Missing, paginated, malformed or conflicting evidence leaves the affected
+field `null` and fails the check. The protected log omits policy bodies,
+unexpected names and addresses. These separate reads establish ownership at
+observation time. They cannot establish traffic delivery or authorize migration.
 The [Calico 3.32 Node conversion](https://github.com/projectcalico/calico/blob/v3.32.0/libcalico-go/lib/backend/k8s/resources/node.go)
 and [IPAM allocation model](https://github.com/projectcalico/calico/blob/v3.32.0/libcalico-go/lib/backend/model/block.go)
 define the fields used here.
@@ -117,19 +117,18 @@ the protected job log. The first inventory server also reports cluster results:
 | `host` networking | IPv4 forwarding, one active node interface and five local route lookups with the expected device and source. `min_mtu_bytes` is the minimum interface or route MTU; below 1500 triggers review (1450 after IPv4 VXLAN overhead). Zero means incomplete routes. Review firewalld and nftables base-chain policies and conflicts on UDP 8472 and TCP 9879, 9234 and 9963. |
 | `host` image cache | All nodes check local CRI repository digests for the three [canonical profile](#pinned-cilium-configuration) images. The bootstrap Job selects `docker.io/rancher/klipper-helm:v0.10.0-build20260513` by tag. One CRI record must bind that tag to the Linux/amd64 manifest `sha256:25e559f85ec31a9414dfb95ad6d22229ab3f9dd1cb5049be4d4b62f2ac6efa6d`. An index digest alone needs review. No pull is attempted. |
 | `network` | Installed Calico chart sources and controllers, IPv4 ranges, distinct Node `/24`s, Calico `/26` blocks, ready kube-proxy Pods, kube-vip configuration and rollout, DNS and API Service addresses. Retained ingress resources block qualification. |
-| `ownership` | Seven exact NetworkPolicy specs, six unique Node tunnels, Pod owners, allocation slots, free lists, block affinities and handle counts. No allocation is inferred from a Kubernetes PodCIDR. |
+| `ownership` | Four exact Deployment Runner NetworkPolicy specs, six unique Node tunnels, Pod owners, allocation slots, free lists, block affinities and handle counts. No allocation is inferred from a Kubernetes PodCIDR. |
 | `scheduling` | Require six uncordoned Linux nodes and two distinct operator hostname domains after hard taints and chart tolerations. Both existing bootstrap Jobs must select at least one common control-plane node and tolerate its hard taints. Check host networking and Klipper tag on both Jobs. These checks cannot predict scheduler capacity or future Job specs. |
 | `admission` | Kyverno admission rollout, Service and EndpointSlice ports, ready Pod ownership through the ReplicaSet and Deployment, and policy validation rules for creating and updating Policies and ClusterPolicies. Review fail-closed webhook rules and denying admission policy bindings that may affect bootstrap or retirement. |
 | `workloads` | Host- and Pod-network Pods, readiness, controller ownership, active Job Pods, `emptyDir` and other storage use, StatefulSets, claims, volumes, attachments, disruption budgets and current headroom. Resolve a retained traffic-test namespace separately. |
 
-`issuer_tunnel_owners` lists **one-based positions in the six inventory names
-sorted lexically**, in the order of the three Pod-range issuer `/32`s. Keep the
-private revision and protected job link together. `tunnel_ownership_sha256`
-binds the cluster and issuer UIDs, cohort, all six tunnel assignments and
-ordered issuer addresses. Reassigning two tunnels changes the evidence even
-when the policy check still reports three `tunnel` entries. The digest cannot
-restore an address. A future writer must independently retain and verify
-pre-retirement ownership before any destructive action.
+`ownership` repeats the [policy check's](#calico-policy-check) owner positions
+and mapping digest. `tunnel_ownership_sha256` also binds that mapping to the
+`kube-system` namespace UID and reviewed cohort. Establish a fresh baseline
+with this revision: older digests included the retired issuer policy UID.
+Keep the private revision and protected job link together. Independently
+retain and verify the actual pre-retirement assignments before any destructive
+action. The digests and positions cannot restore addresses.
 
 Qualification expects each `IPAMHandle.spec.block` key to be the canonical
 block CIDR and each count to match the allocated slots for that handle.
@@ -205,8 +204,8 @@ For a blocked run, read the node summaries before the final assertion:
   (integer or percentage) and `unhealthy_pod_eviction_policy` with the current
   `disruptions_allowed`, healthy and expected counts, and `DisruptionAllowed`
   reason (`InsufficientPods`, `SyncFailed`, `SufficientPods` or `unknown`).
-  `deployment_candidates` lists same-namespace template label matches for the
-  issuer, Typha, Calico controllers, CoreDNS, Kyverno admission and Tigera
+  `deployment_candidates` lists same-namespace template label matches for
+  Typha, Calico controllers, CoreDNS, Kyverno admission and the Tigera
   operator.
 
   `selected_pods` counts all Pods whose current labels match the budget in
@@ -215,8 +214,8 @@ For a blocked run, read the node summaries before the final assertion:
   groups those Pods by the same Deployment aliases after verifying both
   controller references and UIDs from Pod to ReplicaSet to Deployment.
   `unattributed` includes other workloads and unverified ownership. For
-  example, `selected_pods: 1` with `selected_pod_owners: {issuer: 1}` confirms
-  that the budget selected one issuer Pod at observation time. A `null`
+  example, `selected_pods: 1` with `selected_pod_owners: {typha: 1}` confirms
+  that the budget selected one Typha Pod at observation time. A `null`
   diagnostic means the field is absent or unavailable. A positive allowance
   can fall to zero after one eviction. Keep each budget in force and verify
   headroom before any disruption.
@@ -225,13 +224,13 @@ Webhook matching conservatively considers resource groups, operations, scope
 and namespace selectors in `kube-system`, `tigera-operator`, `calico-system`
 and the proposed `cilium-secrets` namespace. The pinned chart creates that
 namespace and installs RBAC there. A pre-existing namespace blocks the check.
-For these candidates the report also checks `kyverno` and `bastion-system`.
+For these candidates the report also checks `kyverno`.
 An empty or omitted namespace selector matches without a label lookup. A
 selector that needs unavailable labels returns `null`. These additional
 comparisons do not expand the gate. A Ready endpoint today cannot demonstrate
 availability during Pod network loss. Passive checks also leave effective path MTU, firewall
 rules and UDP delivery, SELinux access under the real workload identities,
-image pulls, hook DNS and Service routing, issuer isolation, traffic recovery
+image pulls, hook DNS and Service routing, policy enforcement, traffic recovery
 and independent rollback untested. Keep the [traffic suite](rke2-operations.md#workload-network-smoke)
 and [independent status](rke2-cilium-migration-status.md) separate.
 
@@ -415,11 +414,10 @@ passes an [unqualified cluster selector](https://github.com/cilium/cilium/blob/v
 in this mode. Require no ClusterMesh peers or configuration, including the
 agent's optional `cilium-clustermesh` Secret.
 [`policyCIDRMatchMode: [nodes]`](https://github.com/cilium/cilium/blob/v1.19.3/Documentation/security/policy/layer3.rst#L453-L470)
-lets CIDR rules match nodes across **all** policies. Neither option identifies the process making
-a connection. Keep the existing [issuer trust boundary](../roles/k8s_bastion_access/README.md#native-proxy-trust-boundary);
-do not carry Calico tunnel `/32`s into successor policy. Qualify narrowly
-reviewed API-server sources, authorized proxy health, blocked direct Pod
-access and API egress on the Cilium datapath before ending the write freeze.
+lets CIDR rules match nodes across **all** policies. Neither option identifies
+the process making a connection. Do not carry Calico tunnel `/32`s into
+successor policy. Verify required Runner egress and isolation on the Cilium
+datapath before ending the write freeze.
 
 [The offline render test](../tests/python/test_rke2_cilium_profile.py) takes
 `PLATFORM_CONFIG_TEST_HELM` (the Klipper image's Helm `v3.20.2`) and
@@ -429,7 +427,7 @@ archive). It checks both digests before rendering, compares the complete set of
 container. Omitting the profile leaves all three images without digest pins,
 `policy-default-local-cluster: "true"` and an empty `policy-cidr-match-mode`.
 Review the source, chart, rendered objects and runtime checks together before
-an RKE2 upgrade. The render does not establish issuer reachability.
+an RKE2 upgrade.
 
 Run inside an isolated test container with both reviewed artifacts mounted
 read-only at `/proof`. The standard wrapper does not mount these files:
@@ -487,7 +485,7 @@ The [verifier](../plugins/module_utils/platform_rke2_cilium_profile.py) and
 The [offline guard tests](../tests/python/test_rke2_cilium_guard.py) use
 synthetic observations. The containerd image references, socket access,
 configuration projection and API defaults still require guest qualification.
-The profile proves neither packet delivery nor issuer isolation.
+The profile proves neither packet delivery nor workload isolation.
 
 Keep the writer freeze in force. Only a separately reviewed migration writer
 may publish the customization and record, retain independent attempt evidence,
@@ -499,8 +497,8 @@ effects and review the failed stage; never create a record manually. Keep raw
 API, Helm, configuration and runtime data out of reports.
 
 After an approved handoff, review **zero predicted changes** on a fresh
-`rke2-converge-plan` even when the job succeeds. Deployment and live traffic,
-issuer and recovery checks require separate approval. The Calico preflight and
+`rke2-converge-plan` even when the job succeeds. Deployment, live traffic,
+policy and recovery checks require separate approval. The Calico preflight and
 [independent status observation](rke2-cilium-migration-status.md) stay separate.
 
 ### Review a BGP Configuration Blocker
@@ -561,6 +559,7 @@ PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
   tests/python/test_rke2_cilium_preflight_operation.py \
   tests/python/test_rke2_cilium_preflight.py \
   tests/python/test_rke2_cilium_preflight_target.py \
+  tests/python/test_rke2_calico_policy_check.py \
   tests/python/test_rke2_cilium_qualify.py \
   tests/python/test_rke2_cilium_qualify_host.py
 ```
@@ -576,7 +575,7 @@ rollout qualification.
 The Job ownership matrix covers both Calico charts, strict native boolean flags,
 foreign UID/name/GVK, incomplete or additional references, and the shipped
 playbook's sanitized rejection of a foreign Job on the final server.
-The qualification tests also cover the six possible issuer tunnel-owner
-permutations, the local GET allowlist, host evidence types, admission and
+The policy and qualification tests cover all 720 permutations of the six
+tunnel owners, the local GET allowlist, host evidence types, admission and
 storage blockers, conflicting server observations and suppression of addresses
 and private ingress inventory values.

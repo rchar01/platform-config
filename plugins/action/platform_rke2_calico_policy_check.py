@@ -1,12 +1,8 @@
-"""Render the reviewed policy set on the controller; disclose only validated counts/classes."""
+"""Render the four Runner policies and validate the bounded tunnel evidence."""
 
-import hashlib
-import ipaddress
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 
@@ -25,20 +21,8 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNERS = ROOT / "roles/rke2_gitlab_deployment_runners"
-BASTION = ROOT / "roles/k8s_bastion_access/templates/cluster-services.yml.j2"
-CHARTS = {"issuer": ("bootstrap-token-issuer", "bastion-token-issuer"),
-          "controller": ("bootstrap-cert-controller", "bastion-csr-approver")}
 API = "networking.k8s.io/v1"
 require = policy.require
-
-
-def read_file(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 1024 * 1024)
-        data = stream.read(info.st_size + 1)
-        require(len(data) == info.st_size)
-        return data
 
 
 def render(path, variables):
@@ -57,74 +41,27 @@ def runner_policies(leader):
     instances = [{key: row[key] for key in ("profile", "manager_namespace", "job_namespace")}
                  for row in leader["rke2_gitlab_deployment_runners"]]
     require(sorted(row["profile"] for row in instances) == ["apps", "platform"])
+    namespaces = [row[key] for row in instances for key in ("manager_namespace", "job_namespace")]
+    require(all(isinstance(ns, str) and ns and "/" not in ns for ns in namespaces)
+            and len(set(namespaces)) == policy.POLICY_COUNT)
     images = {p: [dr["job_image"]] + dr[p + "_additional_job_images"] for p in ("apps", "platform")}
     documents = render(RUNNERS / "templates/resources.yaml.j2", {"_dr": dr, "_dr_instances": instances, "_dr_job_images": images})
     return [doc for doc in documents if doc["kind"] == "NetworkPolicy"]
-
-
-def bastion_policies(bastion, inventory):
-    require(bastion["k8s_bastion_enable_issuer_convergence"] is True
-            and bastion["k8s_bastion_enable_controller_convergence"] is True)
-    private_config = inventory.parent.parent
-    lock = inventory / "calico-policy-charts.json"
-    values_dir = private_config / "files/k8s-bastion" / inventory.name
-    paths = {component: values_dir / (chart + "-native.values.yaml") for component, (chart, _) in CHARTS.items()}
-    # The protected job already establishes a clean checkout at CI_COMMIT_SHA.
-    # Ignored/untracked files are not a reviewed reference, even if they parse.
-    subprocess.run(["git", "-C", private_config, "ls-files", "--error-unmatch", "--",
-                    *(path.relative_to(private_config) for path in (lock, *paths.values()))],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
-    reference = json.loads(read_file(lock))
-    require(reference.keys() == CHARTS.keys())
-    charts = []
-    for component, (_, name) in CHARTS.items():
-        prefix = "k8s_bastion_" + component
-        path = paths[component]
-        require(Path(os.path.abspath(bastion[prefix + "_values_src"])) == path)
-        values = read_file(path)
-        row = reference[component]
-        require(row.keys() == {"chart_sha256", "values_sha256", "spec"}
-                and re.fullmatch(r"[0-9a-f]{64}", row["chart_sha256"])
-                and row["chart_sha256"] == bastion[prefix + "_chart_sha256"]
-                and row["values_sha256"] == hashlib.sha256(values).hexdigest())
-        charts.append({"kind": "NetworkPolicy", "apiVersion": API, "metadata": {"name": name}, "spec": row["spec"]})
-        if component == "issuer":
-            network = preflight.core.documents(values.decode())[0]["networkPolicy"]
-            require(network.get("allowedIngressNamespaces", []) == [])
-            sources = network["apiServerProxyCIDRs"]
-            peers = [peer for rule in row["spec"]["ingress"] for peer in rule["from"]]
-            require(peers == [{"ipBlock": {"cidr": cidr}} for cidr in sources])
-    # Use the same namespace and empty-ingress normalization as ordinary native staging.
-    objects = render(BASTION, {"k8s_bastion_enable_controller_convergence": False,
-                               "k8s_bastion_cluster_api_endpoints": bastion["k8s_bastion_cluster_api_endpoints"],
-                               "k8s_bastion_cluster_rendered": charts})[0]["items"]
-    return [obj for obj in objects if obj["kind"] == "NetworkPolicy"], sources
 
 
 def request(task_vars):
     groups, hosts = task_vars["groups"], task_vars["hostvars"]
     require(task_vars["ansible_limit"] == "rke2_cluster" and task_vars["inventory_hostname"] == groups["rke2_servers"][0])
     cohort, network = preflight.inventory(groups, hosts, task_vars["ansible_play_hosts_all"], task_vars["rke2_cilium_defaults"])
-    bastion_host, = groups["k8s_bastion"]
+    require(len(groups["rke2_servers"]) == len(groups["rke2_agents"]) == 3 and len(cohort) == policy.TUNNEL_COUNT)
     runner = runner_policies(hosts[groups["rke2_servers"][0]])
-    bastion, sources = bastion_policies(hosts[bastion_host], Path(task_vars["inventory_dir"]).resolve())
     expected = {}
-    for obj in runner + bastion:
+    for obj in runner:
         require(obj["apiVersion"] == API)
-        expected[obj["metadata"]["namespace"] + "/" + obj["metadata"]["name"]] = policy.spec_digest(obj["spec"])
-    require(len(runner) == 4 and len(bastion) == 3 and len(expected) == 7)
-    addresses = []
-    for cidr in sources:
-        addr = ipaddress.IPv4Network(cidr)
-        require(addr.prefixlen == 32 and str(addr) == cidr)
-        addresses.append(str(addr.network_address))
-    pool = ipaddress.IPv4Network(network["cluster-cidr"])
-    candidates = [addr for addr in addresses if ipaddress.IPv4Address(addr) in pool]
-    servers = {member["address"] for member in cohort if member["role"] == "server"}
-    require(len(addresses) == len(set(addresses)) == 6 and len(candidates) == len(servers) == 3
-            and set(addresses) - set(candidates) == servers)
+        expected[obj["metadata"]["namespace"] + "/" + obj["metadata"]["name"]] = policy.digest(obj["spec"])
+    require(len(runner) == len(expected) == policy.POLICY_COUNT)
     return {"policies": expected, "nodes": {m["node"]: m["address"] for m in cohort},
-            "pool": str(pool), "candidates": candidates}
+            "pool": network["cluster-cidr"]}
 
 
 def probe_source():
@@ -136,21 +73,25 @@ def probe_source():
 
 
 def validate_report(report):
-    require(isinstance(report, dict) and report.keys() == {"policies", "issuer_sources"})
-    counts, classes = report["policies"], report["issuer_sources"]
-    require(isinstance(classes, list) and len(classes) == 3 and all(c in policy.CLASSES for c in classes))
+    require(isinstance(report, dict) and report.keys() == policy.EMPTY_REPORT.keys())
+    counts, owners, mapping = report["policies"], report["tunnel_owners"], report["tunnel_mapping_sha256"]
+    require((owners is None) == (mapping is None))
+    if owners is not None:
+        require(isinstance(mapping, str) and re.fullmatch("[0-9a-f]{64}", mapping)
+                and isinstance(owners, list) and all(type(i) is int for i in owners)
+                and sorted(owners) == list(range(1, policy.TUNNEL_COUNT + 1)))
     if counts is not None:
         require(isinstance(counts, dict) and counts.keys() == {"matched", "changed", "missing", "unexpected"}
                 and all(type(value) is int and 0 <= value <= 500 for value in counts.values())
-                and counts["matched"] + counts["changed"] + counts["missing"] == 7
+                and counts["matched"] + counts["changed"] + counts["missing"] == policy.POLICY_COUNT
                 and counts["matched"] + counts["changed"] + counts["unexpected"] <= 500)
-    return counts is not None and counts["matched"] == 7 and counts["unexpected"] == 0 and "unknown" not in classes
+    return counts is not None and counts["matched"] == policy.POLICY_COUNT and counts["unexpected"] == 0 and owners is not None
 
 
 class ActionModule(ActionBase):
     def run(self, tmp=None, task_vars=None):
         result = super().run(tmp, task_vars)
-        result.update(changed=False, complete=False, report={"policies": None, "issuer_sources": ["unknown"] * 3})
+        result.update(changed=False, complete=False, report=policy.EMPTY_REPORT.copy())
         errors = (AnsibleError, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError,
                   subprocess.SubprocessError)
         try:
@@ -166,7 +107,7 @@ class ActionModule(ActionBase):
                 "stdin_add_newline": False, "expand_argument_vars": False,
             }, task_vars=task_vars)
             require(not raw.get("failed") and type(raw.get("rc")) is int and raw["rc"] == 0 and len(raw["stdout"]) <= 512)
-            report = json.loads(raw["stdout"])
+            report = json.loads(raw["stdout"], object_pairs_hook=policy.unique)
             complete = validate_report(report)
             return dict(result, report=report, complete=complete)
         except errors:

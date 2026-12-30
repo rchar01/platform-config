@@ -10,7 +10,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Added `rke2-cilium-migration-qualify` for passive checks of six Calico
-  nodes, Cilium bootstrap dependencies, issuer tunnel ownership and workload
+  nodes, Cilium bootstrap dependencies, tunnel ownership and workload
   disruption risks. It cannot authorize or perform migration.
 - Added an isolated GitLab plan and manual apply for temporary `tcpdump` and
   `traceroute` installations on RKE2 workers. Cleanup preserves preinstalled
@@ -32,6 +32,11 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking Changes
 
+- `rke2-calico-policy-check` and `rke2-cilium-migration-qualify` now require
+  four Deployment Runner policies and six verified Calico tunnel owners.
+  `tunnel_owners` replaces the issuer-specific fields. Establish a fresh
+  [ownership baseline](docs/rke2-cilium-migration.md#passive-qualification)
+  before comparing qualification digests.
 - Replaced the registry PKI command surface with the fixed
   `registry-pki-request-publish` and `registry-pki-response-activate` routes;
   activation remains free of operator-supplied coordinates.

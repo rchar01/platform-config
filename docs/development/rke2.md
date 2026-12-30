@@ -63,8 +63,9 @@ optional workflows outside ordinary convergence. Exclude concurrent changes.
   served v1 CRD defaults and no BGP peers or filters. Empty or omitted specs
   still block. Preserve actual counts, independent blockers, fixed path
   layouts, bounded labels and allowlisted failures at both ends.
-  Keep four typed policy reads, exact private specs and issuer order. Never
-  equate Calico IPAM with PodCIDRs. Require per-host final assertions.
+  Keep four typed policy reads, exactly four Deployment Runner specs and six
+  verified tunnel owners in numeric address order. Never equate Calico IPAM
+  with PodCIDRs. Require per-host final assertions.
 - [Status](../rke2-cilium-migration-status.md) collects independent service,
   selector, file and local strict-TLS evidence across three servers and three
   agents without up-front ping. Report partial evidence before final gates.
@@ -72,8 +73,8 @@ optional workflows outside ordinary convergence. Exclude concurrent changes.
 - [Qualification](../rke2-cilium-migration.md#passive-qualification) requires
   the six-node Calico inventory, strict local API reads, agreement on all three
   servers and zero changes. Inspect servers directly: delegated task labels can
-  disclose SSH addresses. Preserve the canonical image pins, issuer source
-  order and exact allocation owners. Keep active tests and recovery separate.
+  disclose SSH addresses. Preserve the canonical image pins, Node identities
+  and exact allocation owners. Keep active tests and recovery separate.
 - [MTU canary](../rke2-calico-mtu-canary.md): only one selected server does
   target I/O. Preserve complete cohort, identical paths, clean source/private/
   image/project/pipeline identity, 1800-second plans and original UUID.
