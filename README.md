@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="assets/brand/platform-config-forge-avatar-transparent-512.png" width="160" alt="platform-config logo">
+  <img src="assets/brand/platform-config-forge-avatar-transparent-512.png" width="160" alt="">
 </div>
 
-# platform-config
+# Platform Config
 
 Ansible playbooks and roles for configuring existing Linux hosts, storage,
 Kubernetes clusters and platform services. Engineers use this repository to
@@ -10,8 +10,7 @@ review proposed changes, apply approved configurations and check the result.
 The public checkout includes examples and tests you can use without access to
 a running environment.
 
-**[Getting started](docs/getting-started.md)** · [Documentation](docs/README.md) ·
-[Operator runbook](docs/operator-runbook.md) · [Contributing](docs/development.md)
+[Documentation](docs/README.md) · [News](NEWS.md) · [Changelog](CHANGELOG.md)
 
 ## Scope
 
@@ -27,16 +26,16 @@ shows how the controller, inventory, playbooks and roles fit together.
 
 ## Requirements
 
-Install Git, Make and Podman on the workstation. The container supplies Ansible,
-collections, Python dependencies and linters. The initial build and submodule
-checkout need access to their sources. For bastion work, use the
+Install Git, Bash, Make and Podman on the workstation. The container supplies
+Ansible, collections, Python dependencies and linters. The initial build and
+submodule checkout need access to their sources. For bastion work, use the
 [pinned runtime](vendor/README.md).
 
 ## Quick Start
 
 From the repository root, initialize the checkout and run local checks:
 
-```bash
+```sh
 git submodule update --init --recursive
 make deps
 make help
@@ -47,7 +46,7 @@ PLATFORM_CONFIG_CONTAINER_PROFILE=test ./scripts/in-container \
 
 Expect the documentation check to pass and Ansible to print the playbook
 name. The syntax check parses a public example without connecting to hosts.
-See [first steps](docs/getting-started.md) and [troubleshooting](docs/troubleshooting.md).
+See [Getting Started](docs/getting-started.md) and [Troubleshooting](docs/troubleshooting.md).
 
 ## Verification
 
@@ -69,8 +68,9 @@ default to `playbooks/site.yml`. Earlier plays can change hosts before blocked
 monitoring or pristine-only OpenBao staging stops the run. Never apply
 `playbooks/openbao.yml` to an initialized or active cluster.
 
-For real environments, start with [private configuration](docs/private-workflow.md)
-and [managed-host prerequisites](docs/development.md#managed-host-requirements).
+For real environments, start with the [operator runbook](docs/operator-runbook.md),
+[private configuration](docs/private-workflow.md) and
+[managed-host prerequisites](docs/development.md#managed-host-requirements).
 Confirm the environment, selected hosts, lifecycle phase and approvals in the
 [operation catalog](docs/operations/README.md). Some smoke tests write data.
 
@@ -101,10 +101,10 @@ apply verifies the etcd image in the dedicated XFS store.
 
 ## Documentation
 
-Use the [documentation index](docs/README.md), [role catalog](docs/roles.md)
-or [glossary](docs/glossary.md). Automated contributors should read
-[AGENTS.md](AGENTS.md).
+Use the [role catalog](docs/roles.md) or [glossary](docs/glossary.md) for
+reference. Read the [development guide](docs/development.md) before
+contributing. Automated contributors should also read [AGENTS.md](AGENTS.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT License](LICENSE)
