@@ -27,6 +27,7 @@ OPERATOR_TOLERATIONS = {
 KYVERNO = "kyverno/kyverno-svc"
 BOOTSTRAP_NAMESPACES = ("kube-system", "tigera-operator", "calico-system")
 CHART_NAMESPACE = "cilium-secrets"
+REVIEW_LIMIT = 8
 PDB_DEPLOYMENTS = {
     "Deployment/bastion-system/bastion-token-issuer": "issuer",
     "Deployment/calico-system/calico-kube-controllers": "calico-controllers",
@@ -245,9 +246,22 @@ def pdb_pod_owner(pod, objects):
         return "unattributed"
 
 
+def pdb_limit(value):
+    if type(value) is int and 0 <= value < 2**31:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}%", value) and int(value[:-1]) <= 100:
+        return value
+    return None
+
+
 def pdb_review(obj, objects, pods):
     """Compare actual Pod selection with template hints without changing the disruption gate."""
     meta, status = obj["metadata"], obj["status"]
+    spec = obj["spec"] if isinstance(obj.get("spec"), dict) else {}
+    minimum, maximum = spec.get("minAvailable"), spec.get("maxUnavailable")
+    if minimum is not None and maximum is not None:
+        minimum = maximum = None
+    unhealthy = spec.get("unhealthyPodEvictionPolicy")
 
     def count(field):
         value = status.get(field)
@@ -261,10 +275,11 @@ def pdb_review(obj, objects, pods):
     reason = "unknown"
     conditions = status.get("conditions")
     if isinstance(conditions, list):
-        denied = [c.get("reason") for c in conditions if isinstance(c, dict)
-                  and c.get("type") == "DisruptionAllowed" and c.get("status") == "False"]
-        if len(denied) == 1 and denied[0] in ("InsufficientPods", "SyncFailed"):
-            reason = denied[0]
+        decisions = [(c.get("status"), c.get("reason")) for c in conditions if isinstance(c, dict)
+                     and c.get("type") == "DisruptionAllowed"]
+        if len(decisions) == 1 and decisions[0] in (
+                ("False", "InsufficientPods"), ("False", "SyncFailed"), ("True", "SufficientPods")):
+            reason = decisions[0][1]
     try:
         owners = Counter(pdb_pod_owner(pod, objects) for pod in pods
                          if pod["metadata"]["namespace"] == meta["namespace"]
@@ -283,6 +298,9 @@ def pdb_review(obj, objects, pods):
     except ERRORS:
         matches = None  # An unreadable hint must not hide a confirmed zero allowance.
     return {"name_sha256": core.sha(meta["namespace"] + "/" + meta["name"]), "deployment_candidates": matches,
+            "min_available": pdb_limit(minimum), "max_unavailable": pdb_limit(maximum),
+            "unhealthy_pod_eviction_policy": unhealthy if unhealthy in ("IfHealthyBudget", "AlwaysAllow") else None,
+            "disruptions_allowed": count("disruptionsAllowed"),
             "selected_pods": pod_count, "selected_pod_owners": pod_owners,
             "current_healthy": count("currentHealthy"), "desired_healthy": count("desiredHealthy"),
             "expected_pods": count("expectedPods"), "reason": reason}
@@ -295,15 +313,16 @@ def workloads(api, objects, blockers):
                "attachments": len(api["VolumeAttachment"]), "pdbs": len(api["PodDisruptionBudget"]),
                "pdbs_without_headroom": 0, "host_network": 0, "pod_network": 0, "unready": 0,
                "unmanaged": 0, "job_pods": 0, "empty_dir": 0, "storage_dependent": 0}
-    for obj in sorted(api["PodDisruptionBudget"], key=core.key):
+    budgets = sorted(api["PodDisruptionBudget"], key=lambda obj: (obj["status"]["disruptionsAllowed"] != 0, core.key(obj)))
+    for i, obj in enumerate(budgets):
         status = obj["status"]
         require(type(status["observedGeneration"]) is int and type(obj["metadata"]["generation"]) is int
                 and status["observedGeneration"] == obj["metadata"]["generation"]
                 and type(status["disruptionsAllowed"]) is int and status["disruptionsAllowed"] >= 0)
         if status["disruptionsAllowed"] == 0:
             summary["pdbs_without_headroom"] += 1
-            if summary["pdbs_without_headroom"] <= 8:
-                summary.setdefault("pdb_review", []).append(pdb_review(obj, objects, api["Pod"]))
+        if i < REVIEW_LIMIT:
+            summary.setdefault("pdb_review", []).append(pdb_review(obj, objects, api["Pod"]))
     for pod in api["Pod"]:
         meta, spec, status = pod["metadata"], pod["spec"], pod["status"]
         require(type(spec.get("hostNetwork", False)) is bool)
@@ -398,6 +417,98 @@ def candidates(match, namespaces, field):
     if not rules and field == "resourceRules":
         return {"Cluster", "Namespaced"} if selected else {"Cluster"}
     return possible
+
+
+# Selected requests for diagnosis only. Keep the broader TARGETS gate independent.
+# Namespace, apiVersion, resource and relevant admission operations.
+REVIEW_REQUESTS = (
+    ("kube-system", "helm.cattle.io/v1", "helmcharts", ("CREATE", "UPDATE", "DELETE")),
+    ("kube-system", "helm.cattle.io/v1", "helmchartconfigs", ("CREATE", "UPDATE")),
+    ("kube-system", "k3s.cattle.io/v1", "addons", ("CREATE", "UPDATE", "DELETE")),
+    ("kube-system", "batch/v1", "jobs", ("CREATE", "DELETE")),
+    ("tigera-operator", "batch/v1", "jobs", ("CREATE", "DELETE")),
+    ("tigera-operator", "v1", "pods", ("CREATE", "DELETE")),
+    ("tigera-operator", "apps/v1", "deployments", ("UPDATE", "DELETE")),
+    ("tigera-operator", "v1", "namespaces", ("DELETE",)),
+    ("calico-system", "v1", "pods", ("CREATE", "DELETE")),
+    ("calico-system", "v1", "services", ("UPDATE", "DELETE")),
+    ("calico-system", "apps/v1", "daemonsets", ("UPDATE", "DELETE")),
+    ("calico-system", "apps/v1", "deployments", ("UPDATE", "DELETE")),
+    ("cluster", "crd.projectcalico.org/v1", "ipamblocks", ("UPDATE", "DELETE")),
+    ("cluster", "crd.projectcalico.org/v1", "ipamhandles", ("UPDATE", "DELETE")),
+    ("cluster", "crd.projectcalico.org/v1", "blockaffinities", ("UPDATE", "DELETE")),
+    ("cluster", "operator.tigera.io/v1", "installations", ("UPDATE", "DELETE")),
+    ("cluster", "apiextensions.k8s.io/v1", "customresourcedefinitions", ("CREATE", "UPDATE", "DELETE")),
+    ("cluster", "v1", "nodes", ("UPDATE",)),
+    ("cluster", "v1", "nodes/status", ("UPDATE",)),
+    ("cluster", "cilium.io/v2", "ciliumnodes", ("CREATE", "UPDATE")),
+    ("cluster", "rbac.authorization.k8s.io/v1", "clusterroles", ("CREATE", "UPDATE", "DELETE")),
+    ("cluster", "rbac.authorization.k8s.io/v1", "clusterrolebindings", ("CREATE", "UPDATE", "DELETE")),
+    (CHART_NAMESPACE, "v1", "namespaces", ("CREATE",)),
+    (CHART_NAMESPACE, "rbac.authorization.k8s.io/v1", "roles", ("CREATE", "UPDATE")),
+    (CHART_NAMESPACE, "rbac.authorization.k8s.io/v1", "rolebindings", ("CREATE", "UPDATE")),
+    ("kube-system", "v1", "pods", ("CREATE", "DELETE")),
+    ("kube-system", "v1", "serviceaccounts", ("CREATE", "UPDATE", "DELETE")),
+    ("kube-system", "v1", "secrets", ("CREATE", "UPDATE", "DELETE")),
+    ("kube-system", "v1", "configmaps", ("CREATE", "UPDATE", "DELETE")),
+    ("kube-system", "v1", "services", ("UPDATE",)),
+    ("kube-system", "v1", "services/status", ("UPDATE",)),
+    ("kube-system", "coordination.k8s.io/v1", "leases", ("CREATE", "UPDATE")),
+    ("kube-system", "rbac.authorization.k8s.io/v1", "roles", ("CREATE", "UPDATE")),
+    ("kube-system", "rbac.authorization.k8s.io/v1", "rolebindings", ("CREATE", "UPDATE")),
+    ("kube-system", "apps/v1", "daemonsets", ("CREATE", "UPDATE")),
+    ("kube-system", "apps/v1", "deployments", ("CREATE", "UPDATE")),
+    ("kube-system", "apps/v1", "replicasets", ("CREATE", "UPDATE")),
+    ("kyverno", "apps/v1", "deployments", ("UPDATE",)),
+    ("kyverno", "v1", "pods", ("CREATE", "DELETE")),
+    ("bastion-system", "networking.k8s.io/v1", "networkpolicies", ("UPDATE",)),
+    ("bastion-system", "v1", "pods", ("CREATE", "DELETE")),
+)
+
+
+def request_matches(rules, namespaces):
+    """Intersect each rule separately. Do not infer equivalent versions or evaluate CEL."""
+    matches = {}
+    for rule in rules:
+        groups, versions = set(rule["apiGroups"]), set(rule["apiVersions"])
+        resources = set(rule["resources"])
+        verbs = set(rule["operations"])
+        for ns, api, resource, operations in REVIEW_REQUESTS:
+            group, _, version = api.rpartition("/")
+            scope = "Cluster" if ns == "cluster" or resource == "namespaces" else "Namespaced"
+            if (rule.get("scope", "*") not in ("*", scope) or (ns != "cluster" and not namespaces[ns])
+                    or not groups.intersection({"*", group}) or not versions.intersection({"*", version})):
+                continue
+            parent, _, sub = resource.partition("/")
+            if not resources.intersection({resource, parent + "/*", "*/*", "*/" + sub if sub else "*"}):
+                continue
+            selected = operations if "*" in verbs else verbs.intersection(operations)
+            if selected:
+                matches.setdefault(f"{ns}/{api}/{resource}", set()).update(selected)
+    return {key: sorted(ops) for key, ops in sorted(matches.items())}
+
+
+def webhook_review(config, hook, kyverno, labels):
+    selector = hook.get("namespaceSelector", {})
+    unrestricted = not selector.get("matchLabels") and not selector.get("matchExpressions")
+    namespaces = {}
+    for ns, values in labels.items():
+        if unrestricted:
+            namespaces[ns] = True
+            continue
+        try:
+            require(values["kubernetes.io/metadata.name"] == ns)
+            namespaces[ns] = selects(selector, values)
+        except ERRORS:
+            namespaces[ns] = None  # Supplemental namespace evidence can be unavailable.
+    kind, name = config["kind"], hook.get("name")
+    digest = core.sha(f"{kind}/{config['metadata']['name']}/{name}") if isinstance(name, str) and name else None
+    policy = hook.get("matchPolicy", "Equivalent")
+    return {"kind": kind, "name_sha256": digest, "kyverno": kyverno, "failure_policy": hook["failurePolicy"],
+            "match_policy": policy if policy in ("Exact", "Equivalent") else None,
+            "object_selector": hook.get("objectSelector", {}) != {},
+            "match_conditions": hook.get("matchConditions", []) != [],
+            "namespace_selector_matches": namespaces, "request_matches": request_matches(hook["rules"], namespaces)}
 
 
 def kyverno_endpoints(api, objects, deployment, progress):
@@ -499,7 +610,9 @@ def _admission(api, objects, blockers, progress):
               "kyverno_fail_closed_candidates": 0, "denying_policy_candidates": 0}
     require(type(counts["kyverno_host_network"]) is bool)
     validation = False
-    for config in api["ValidatingWebhookConfiguration"] + api["MutatingWebhookConfiguration"]:
+    kyverno_closed, other_closed, ignored = [], [], []
+    configs = api["ValidatingWebhookConfiguration"] + api["MutatingWebhookConfiguration"]
+    for config in sorted(configs, key=core.key):
         progress.stage = "webhook-list"
         hooks = config.get("webhooks", [])
         require(isinstance(hooks, list) and len(hooks) <= 500)
@@ -526,8 +639,17 @@ def _admission(api, objects, blockers, progress):
                 counts["bootstrap_candidates"] += 1
                 counts["fail_closed_candidates"] += closed
                 counts["kyverno_fail_closed_candidates"] += kyverno and closed
+                bucket = (kyverno_closed if kyverno else other_closed) if closed else ignored
+                if len(bucket) < REVIEW_LIMIT:
+                    bucket.append((config, hook, kyverno))
     if not validation:
         blockers.append("kyverno-validation-webhook")
+    if counts["bootstrap_candidates"]:
+        labels = dict(zip((*BOOTSTRAP_NAMESPACES, CHART_NAMESPACE), namespaces))
+        for ns in ("kyverno", "bastion-system"):
+            labels[ns] = objects.get("Namespace//" + ns, {}).get("metadata", {}).get("labels")
+        review = (kyverno_closed + other_closed + ignored)[:REVIEW_LIMIT]
+        counts["webhook_review"] = [webhook_review(config, hook, kyverno, labels) for config, hook, kyverno in review]
     progress.stage = "policy-binding"
     for binding in api["ValidatingAdmissionPolicyBinding"]:
         spec = binding["spec"]

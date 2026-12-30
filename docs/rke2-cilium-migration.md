@@ -168,15 +168,44 @@ For a blocked run, read the node summaries before the final assertion:
   still needs nonempty rules. Missing or inactive Kyverno policy validation
   blocks qualification with `kyverno-validation-webhook`. The job makes no
   admission request.
+- **`bootstrap-admission-review`**: check `fail_closed_candidates` and
+  `denying_policy_candidates` separately. The latter counts native Kubernetes
+  validating admission policy bindings. The job does not list Kyverno policies.
+  `admission.webhook_review` shows up to eight candidate hooks, starting with
+  `Fail` hooks targeting `kyverno/kyverno-svc`, then other `Fail` hooks, then
+  `Ignore` hooks. All candidates count. To identify a hook privately, compare
+  `name_sha256` with the SHA-256 of UTF-8 `kind/configuration-name/webhook-name`
+  without a trailing newline. Use the reported configuration `kind` verbatim.
+
+  `namespace_selector_matches` shows which namespace labels match. For each
+  candidate, `request_matches` lists the matching operations for
+  [selected requests](../plugins/module_utils/platform_rke2_cilium_qualification.py)
+  by namespace, API version and resource. For example, `CREATE` under
+  `tigera-operator/batch/v1/jobs` or `tigera-operator/v1/pods` warrants review
+  of the Calico uninstall hook. Check `kube-system` for the Helm Jobs, Cilium
+  agent and operator. The `cluster` prefix covers cluster-scoped resources
+  independent of namespace labels. For Namespace objects, the prefix names
+  the Namespace itself: `cilium-secrets` for creation or `tigera-operator`
+  for deletion. The namespace selector applies to those labels.
+
+  The report checks direct rule matches, including wildcards. Review equivalent
+  API versions when `match_policy` is `Equivalent`. True `object_selector` or
+  `match_conditions` flags require separate evaluation of labels or CEL.
+  Empty `request_matches` cannot clear the broader gate. A matching `Fail` hook
+  may prevent bootstrap if its only endpoint depends on ordinary Pod networking,
+  even when a policy would permit the request.
 - **`workload-disruption`**: check `pdbs_without_headroom` alongside the Pod
-  counts. `workloads.pdb_review` shows the first eight zero-allowance budgets
-  in namespace/name order. All budgets count toward the gate. Compare
+  counts. `workloads.pdb_review` shows up to eight budgets, zero allowance
+  first, then positive allowance, in namespace/name order within each group.
+  Every zero allowance blocks qualification. Compare
   `name_sha256` privately with the SHA-256 of UTF-8 `namespace/name` without
-  a trailing newline. Review current and desired healthy counts, expected
-  Pods and the `DisruptionAllowed` condition reason (`InsufficientPods`,
-  `SyncFailed` or `unknown`). `deployment_candidates` lists same-namespace
-  template label matches for the issuer, Typha, Calico controllers, CoreDNS,
-  Kyverno admission and Tigera operator.
+  a trailing newline. Compare the configured `min_available` or `max_unavailable`
+  (integer or percentage) and `unhealthy_pod_eviction_policy` with the current
+  `disruptions_allowed`, healthy and expected counts, and `DisruptionAllowed`
+  reason (`InsufficientPods`, `SyncFailed`, `SufficientPods` or `unknown`).
+  `deployment_candidates` lists same-namespace template label matches for the
+  issuer, Typha, Calico controllers, CoreDNS, Kyverno admission and Tigera
+  operator.
 
   `selected_pods` counts all Pods whose current labels match the budget in
   its namespace, including host-network Pods. In `policy/v1`, an omitted or
@@ -186,17 +215,19 @@ For a blocked run, read the node summaries before the final assertion:
   `unattributed` includes other workloads and unverified ownership. For
   example, `selected_pods: 1` with `selected_pod_owners: {issuer: 1}` confirms
   that the budget selected one issuer Pod at observation time. A `null`
-  diagnostic means that detail was unavailable. The counts do not establish
-  eviction safety. Keep the budget in force and verify headroom before any
-  disruption.
+  diagnostic means the field is absent or unavailable. A positive allowance
+  can fall to zero after one eviction. Keep each budget in force and verify
+  headroom before any disruption.
 
 Webhook matching conservatively considers resource groups, operations, scope
 and namespace selectors in `kube-system`, `tigera-operator`, `calico-system`
 and the proposed `cilium-secrets` namespace. The pinned chart creates that
 namespace and installs RBAC there. A pre-existing namespace blocks the check.
-Object selectors, match conditions, exclusions and CEL decisions still require
-review. A Ready endpoint today cannot demonstrate availability during Pod
-network loss. Likewise, passive checks leave effective path MTU, firewall
+For these candidates the report also checks `kyverno` and `bastion-system`.
+An empty or omitted namespace selector matches without a label lookup. A
+selector that needs unavailable labels returns `null`. These additional
+comparisons do not expand the gate. A Ready endpoint today cannot demonstrate
+availability during Pod network loss. Passive checks also leave effective path MTU, firewall
 rules and UDP delivery, SELinux access under the real workload identities,
 image pulls, hook DNS and Service routing, issuer isolation, traffic recovery
 and independent rollback untested. Keep the [traffic suite](rke2-operations.md#workload-network-smoke)

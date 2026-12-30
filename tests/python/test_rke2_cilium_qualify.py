@@ -258,7 +258,7 @@ def test_dependency_review_and_unknowns(api):
             assess(broken)
 
 
-def test_pdb_review_only_reports_bounded_hints_for_blocked_budgets(api):
+def test_pdb_review_includes_available_budgets_but_prioritizes_blockers(api):
     labels = {"app": predecessor.WORKLOAD}
     api["Deployment"][-1]["spec"]["template"]["metadata"] = {"labels": labels}
     status = {"observedGeneration": 1, "disruptionsAllowed": 0, "currentHealthy": 1, "desiredHealthy": 1,
@@ -271,20 +271,30 @@ def test_pdb_review_only_reports_bounded_hints_for_blocked_budgets(api):
         obj["metadata"]["generation"] = 1
         return obj
 
-    budget("kyverno", "available", disruptionsAllowed=1)
+    available = budget("kyverno", "available", disruptionsAllowed=1, desiredHealthy=0,
+                       conditions=[{"type": "DisruptionAllowed", "status": "True", "reason": "SufficientPods"}])
+    available["spec"] = {"selector": {}, "maxUnavailable": "25%", "unhealthyPodEvictionPolicy": "AlwaysAllow"}
     blocked = budget("kyverno", predecessor.POLICY)
-    budget("private-namespace", "private-budget", currentHealthy=True, desiredHealthy=-1,
-           expectedPods=predecessor.TOKEN, conditions=[{"type": "DisruptionAllowed", "reason": predecessor.TOKEN}])
+    blocked["spec"]["minAvailable"] = 1
+    unknown = budget("private-namespace", "private-budget", currentHealthy=True, desiredHealthy=-1,
+                     expectedPods=predecessor.TOKEN, conditions=[{"type": "DisruptionAllowed", "reason": predecessor.TOKEN}])
+    unknown["spec"].update(maxUnavailable=predecessor.WORKLOAD, unhealthyPodEvictionPolicy=predecessor.TOKEN)
     blockers = []
     summary = check.workloads(api, indexed(api), blockers)
     assert blockers == ["workload-disruption"] and summary["pdbs"] == 3 and summary["pdbs_without_headroom"] == 2
     assert summary["pdb_review"] == [
         {"name_sha256": check.core.sha("kyverno/" + predecessor.POLICY), "deployment_candidates": ["kyverno-admission"],
+         "min_available": 1, "max_unavailable": None, "unhealthy_pod_eviction_policy": None, "disruptions_allowed": 0,
          "selected_pods": 0, "selected_pod_owners": {},
          "current_healthy": 1, "desired_healthy": 1, "expected_pods": 1, "reason": "InsufficientPods"},
         {"name_sha256": check.core.sha("private-namespace/private-budget"), "deployment_candidates": [],
+         "min_available": None, "max_unavailable": None, "unhealthy_pod_eviction_policy": None, "disruptions_allowed": 0,
          "selected_pods": 0, "selected_pod_owners": {},
          "current_healthy": None, "desired_healthy": None, "expected_pods": None, "reason": "unknown"},
+        {"name_sha256": check.core.sha("kyverno/available"), "deployment_candidates": ["kyverno-admission"],
+         "min_available": None, "max_unavailable": "25%", "unhealthy_pod_eviction_policy": "AlwaysAllow",
+         "disruptions_allowed": 1, "selected_pods": 1, "selected_pod_owners": {"kyverno-admission": 1},
+         "current_healthy": 1, "desired_healthy": 0, "expected_pods": 1, "reason": "SufficientPods"},
     ]
     predecessor.assert_sanitized(summary)
     blocked["spec"]["selector"] = {"matchLabels": {"app": "different"}}
@@ -295,10 +305,26 @@ def test_pdb_review_only_reports_bounded_hints_for_blocked_budgets(api):
     api["PodDisruptionBudget"].reverse()
     summary = check.workloads(api, indexed(api), [])
     assert summary["pdbs_without_headroom"] == 10 and len(summary["pdb_review"]) == 8
+    assert all(row["disruptions_allowed"] == 0 for row in summary["pdb_review"])
     assert summary["pdb_review"][0]["deployment_candidates"] == []
     for field in ("deployment_candidates", "selected_pods", "selected_pod_owners"):
         assert summary["pdb_review"][1][field] is None
     predecessor.assert_sanitized(summary)
+
+
+def test_pdb_spec_diagnostics_are_typed_and_do_not_decide_headroom(api):
+    pdb = add(api, "PodDisruptionBudget", "available", {}, "kyverno",
+              status={"observedGeneration": 1, "disruptionsAllowed": 1})
+    pdb["metadata"]["generation"] = 1
+    for spec, expected in (
+        ({"maxUnavailable": 0}, (None, 0)), ({"minAvailable": "100%"}, ("100%", None)),
+        ({"minAvailable": 1, "maxUnavailable": 1}, (None, None)),
+        *(({"minAvailable": value}, (None, None)) for value in (True, -1, 2**31, "1", "101%", "0" * 500 + "%", [])),
+    ):
+        pdb["spec"] = spec
+        blockers = []
+        row, = check.workloads(api, indexed(api), blockers)["pdb_review"]
+        assert not blockers and (row["min_available"], row["max_unavailable"]) == expected
 
 
 def test_pdb_selection_uses_pod_labels_and_both_controller_identities(api, monkeypatch):
@@ -357,6 +383,96 @@ def test_optional_webhook_lists_do_not_replace_required_kyverno_validation(api):
         blockers = []
         counts = check.admission(api, indexed(api), blockers)
         assert counts["webhooks"] == 0 and blockers == ["kyverno-validation-webhook"]
+
+
+def test_webhook_review_pairs_operations_with_matching_requests_and_redacts_inputs(api):
+    base = api["ValidatingWebhookConfiguration"][0]["webhooks"][0]
+    ns = next(o for o in api["Namespace"] if o["metadata"]["name"] == "tigera-operator")
+    ns["metadata"]["labels"]["review"] = predecessor.TOKEN
+    hook = dict(base, name=predecessor.WORKLOAD, matchPolicy="Exact",
+                namespaceSelector={"matchLabels": {"review": predecessor.TOKEN}},
+                objectSelector={"matchLabels": {"private": predecessor.WORKLOAD}},
+                matchConditions=[{"name": "private", "expression": predecessor.POLICY}],
+                rules=[POD_RULE, dict(POD_RULE, apiGroups=["batch"], resources=["jobs"]),
+                       dict(POD_RULE, apiVersions=["v2"], operations=["DELETE"]),
+                       dict(POD_RULE, apiGroups=["apiextensions.k8s.io"], resources=["customresourcedefinitions"],
+                            operations=["DELETE"], scope="Cluster")])
+    add(api, "MutatingWebhookConfiguration", predecessor.TOKEN, webhooks=[hook])
+    blockers = []
+    summary = check.admission(api, indexed(api), blockers)
+    assert blockers == ["bootstrap-admission-review"] and summary["bootstrap_candidates"] == 1
+    row, = summary["webhook_review"]
+    assert row == {
+        "kind": "MutatingWebhookConfiguration", "kyverno": True, "failure_policy": "Fail", "match_policy": "Exact",
+        "name_sha256": check.core.sha(f"MutatingWebhookConfiguration/{predecessor.TOKEN}/{predecessor.WORKLOAD}"),
+        "object_selector": True, "match_conditions": True,
+        "namespace_selector_matches": {"kube-system": False, "tigera-operator": True, "calico-system": False,
+                                       "cilium-secrets": False, "kyverno": False, "bastion-system": None},
+        "request_matches": {"tigera-operator/v1/pods": ["CREATE"], "tigera-operator/batch/v1/jobs": ["CREATE"],
+                            "cluster/apiextensions.k8s.io/v1/customresourcedefinitions": ["DELETE"]},
+    }
+    predecessor.assert_sanitized(summary)
+
+
+def test_webhook_review_is_bounded_and_keeps_conservative_blockers(api):
+    base = api["ValidatingWebhookConfiguration"][0]["webhooks"][0]
+    ignored = [dict(base, name=f"private-{i}", failurePolicy="Ignore", clientConfig={"url": predecessor.TOKEN},
+                    rules=[dict(POD_RULE, resources=["*/*"], apiGroups=["*"], operations=["*"], apiVersions=["*"])])
+               for i in range(10)]
+    ignored[0]["namespaceSelector"] = {"matchLabels": {}, "matchExpressions": []}
+    add(api, "MutatingWebhookConfiguration", predecessor.POLICY, webhooks=ignored)
+    # The chart creates RBAC in cilium-secrets, but no Pods. A conservative match must still block.
+    closed = dict(base, name=predecessor.WORKLOAD, rules=[POD_RULE],
+                  namespaceSelector={"matchLabels": {"kubernetes.io/metadata.name": "cilium-secrets"}})
+    add(api, "ValidatingWebhookConfiguration", predecessor.TOKEN, webhooks=[closed])
+    blockers = []
+    summary = check.admission(api, indexed(api), blockers)
+    assert blockers == ["bootstrap-admission-review"]
+    assert summary["bootstrap_candidates"] == 11 and summary["kyverno_fail_closed_candidates"] == 1
+    first, *others = summary["webhook_review"]
+    assert first["kyverno"] and first["failure_policy"] == "Fail" and first["request_matches"] == {}
+    assert first["namespace_selector_matches"]["cilium-secrets"] is True
+    assert not first["object_selector"] and not first["match_conditions"]
+    assert len(others) == 7 and all(row["failure_policy"] == "Ignore" and not row["kyverno"] for row in others)
+    matches = others[0]["request_matches"]
+    assert "CREATE" in matches["kube-system/apps/v1/daemonsets"]
+    assert "CREATE" in matches["cilium-secrets/rbac.authorization.k8s.io/v1/roles"]
+    assert "CREATE" in matches["kyverno/v1/pods"]
+    # No bastion namespace object in this fixture. Empty and omitted selectors need no labels.
+    for row in others:
+        assert row["namespace_selector_matches"]["bastion-system"] is True
+        assert "UPDATE" in row["request_matches"]["bastion-system/networking.k8s.io/v1/networkpolicies"]
+    predecessor.assert_sanitized(summary)
+    for hook in ignored[:8]:
+        hook["failurePolicy"] = "Fail"
+    summary = check.admission(api, indexed(api), [])
+    assert summary["bootstrap_candidates"] == 11 and summary["fail_closed_candidates"] == 9
+    first, *others = summary["webhook_review"]
+    assert first["kyverno"] and len(others) == 7
+    assert all(row["failure_policy"] == "Fail" and not row["kyverno"] for row in others)
+
+
+def test_webhook_review_respects_scope_subresources_and_namespace_object_labels(api):
+    base = api["ValidatingWebhookConfiguration"][0]["webhooks"][0]
+    ns = add(api, "Namespace", "bastion-system")
+    ns["metadata"]["labels"] = {"kubernetes.io/metadata.name": "bastion-system"}
+    hook = dict(base, failurePolicy="Ignore", rules=[
+        dict(POD_RULE, scope="Cluster", resources=["*"], operations=["*"]),
+        dict(POD_RULE, scope="Namespaced", resources=["*/status"], operations=["UPDATE"]),
+        dict(POD_RULE, apiGroups=["networking.k8s.io"], resources=["networkpolicies"], operations=["UPDATE"]),
+    ])
+    add(api, "ValidatingWebhookConfiguration", "example", webhooks=[hook])
+    blockers = []
+    row, = check.admission(api, indexed(api), blockers)["webhook_review"]
+    assert not blockers and row["match_policy"] == "Equivalent"
+    assert row["request_matches"] == {
+        "cluster/v1/nodes": ["UPDATE"], "cilium-secrets/v1/namespaces": ["CREATE"],
+        "tigera-operator/v1/namespaces": ["DELETE"], "kube-system/v1/services/status": ["UPDATE"],
+        "bastion-system/networking.k8s.io/v1/networkpolicies": ["UPDATE"],
+    }
+    hook["namespaceSelector"] = {"matchLabels": {"kubernetes.io/metadata.name": "kyverno"}}
+    row, = check.admission(api, indexed(api), blockers)["webhook_review"]
+    assert not blockers and row["request_matches"] == {"cluster/v1/nodes": ["UPDATE"]}
 
 
 def test_admission_failures_preserve_the_unknown_and_hide_object_data(api, evidence):
@@ -617,6 +733,12 @@ def test_shipped_qualification(shipped, api, case):
             add(api, "NetworkPolicy", obj["metadata"]["name"], obj["spec"], obj["metadata"]["namespace"])
         if case == "observed":
             add(api, "MutatingWebhookConfiguration", predecessor.TOKEN)
+            base = api["ValidatingWebhookConfiguration"][0]["webhooks"][0]
+            add(api, "MutatingWebhookConfiguration", predecessor.POLICY,
+                webhooks=[dict(base, name=predecessor.WORKLOAD, failurePolicy="Ignore", rules=[POD_RULE])])
+            pdb = add(api, "PodDisruptionBudget", "private-budget", {"selector": {}, "maxUnavailable": 1}, "kyverno",
+                      status={"observedGeneration": 1, "disruptionsAllowed": 1})
+            pdb["metadata"]["generation"] = 1
         if case == "diagnostics":
             add(api, "MutatingWebhookConfiguration", predecessor.TOKEN, webhooks=None)
             pdb = add(api, "PodDisruptionBudget", "private-budget", {"selector": {}}, "kyverno",
@@ -657,6 +779,10 @@ def test_shipped_qualification(shipped, api, case):
     assert "issuer_tunnel_owners" in result.stdout and "migration_authorized: false" in result.stdout, result.diagnostics()
     if case == "observed":
         result.assert_success()
+        assert result.stdout.count("webhook_review:") == result.stdout.count("pdb_review:") == 1
+        assert "kube-system/v1/pods" in result.stdout and "failure_policy: Ignore" in result.stdout
+        assert "max_unavailable: 1" in result.stdout and "disruptions_allowed: 1" in result.stdout
+        predecessor.assert_sanitized(result.stdout + result.stderr)
         for host in HOSTS:
             role = "server" if host in SERVERS else "agent"
             rows = [line.split()[2:] for line in result.stdout.splitlines() if line.split()[:2] == [host, role]]
